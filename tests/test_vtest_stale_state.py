@@ -20,6 +20,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import common as C            # noqa: E402
 import evaluate as E          # noqa: E402
 import stage_v1               # noqa: E402
+import stage_v2               # noqa: E402
 
 HB = {'at': 100.0, 'heartbeat': True, 'ok': True, 'mem': {'current': 100, 'anon': 60, 'file': 30, 'kernel': 10}}
 STALE = {'at': 50.0, 'violation': 'memory_high', 'detail': 'sustained for 60 s ... (written by an earlier scenario)'}
@@ -116,6 +117,48 @@ class FreshClock(unittest.TestCase):
         ctx.probe.assert_not_called()
         ctx.env.sleep.assert_not_called()
         ctx.dataset.assert_not_called()
+
+
+class FreshClockLead(unittest.TestCase):
+    """The baseline phase runs before the publication phase, so a clock that would reach the window during the baseline is already too late."""
+    WINDOW = FreshClock.WINDOW
+
+    def test_a_clock_that_reaches_the_window_during_the_baseline_is_invalid(self):
+        row = stage_v1.clock_fresh_row(150.0, self.WINDOW, lead_s=60)
+        self.assertEqual((row[0], row[1]), ('V1.clock_fresh', 'invalid'))
+
+    def test_a_clock_that_stays_clear_of_the_window_through_the_baseline_is_fine(self):
+        self.assertIsNone(stage_v1.clock_fresh_row(139.0, self.WINDOW, lead_s=60))
+        self.assertIsNone(stage_v1.clock_fresh_row(None, self.WINDOW, lead_s=60))
+
+    def test_the_run_passes_the_baseline_length_as_the_lead(self):
+        import inspect
+        self.assertIn('cfg["baseline_s"]', inspect.getsource(stage_v1.run).split('clock_fresh_row')[1].split('\n')[0])
+
+
+class V2aPicksOnlyNewTripEvidence(unittest.TestCase):
+    OLD = 'trip-20261122T010000Z-memory_high'
+    NEW = 'trip-20261122T031500Z-memory_high'
+
+    def test_a_folder_left_by_an_earlier_stage_is_not_picked(self):
+        self.assertEqual(stage_v2.new_trip_evidence_dir([self.OLD, self.NEW], [self.OLD]), self.NEW)
+
+    def test_nothing_new_means_no_evidence_not_the_old_one(self):
+        self.assertIsNone(stage_v2.new_trip_evidence_dir([self.OLD], [self.OLD]))
+
+    def test_the_latest_of_several_new_folders_is_chosen_whatever_the_listing_order(self):
+        newer = 'trip-20261122T040000Z-memory_high'
+        self.assertEqual(stage_v2.new_trip_evidence_dir([newer, self.NEW, self.OLD], [self.OLD]), newer)
+
+    def test_other_kinds_and_other_files_are_ignored(self):
+        names = ['trip-20261122T050000Z-plateau', 'released', 'notes.txt', self.NEW]
+        self.assertEqual(stage_v2.new_trip_evidence_dir(names, []), self.NEW)
+
+    def test_v2a_snapshots_the_folder_before_the_load_starts(self):
+        import inspect
+        src = inspect.getsource(stage_v2.run)
+        self.assertIn('evid_before', src)
+        self.assertLess(src.index('evid_before ='), src.index('ctx.loader('))
 
 
 if __name__ == '__main__':
