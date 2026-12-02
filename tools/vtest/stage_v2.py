@@ -140,6 +140,13 @@ def evaluate_v2b(kills, journal, pre, post, tl, latch, inv_before, inv_after, pa
     return rows
 
 
+def new_trip_evidence_dir(names, before, suffix="memory_high"):
+    """The newest `trip-<UTC time>-<suffix>` folder in `names` that was not in `before`, or None. The evidence folder is kept from install on, so an earlier stage's
+    (or the smoke's) trip folders are still there; folder names sort by time."""
+    fresh = sorted(n for n in names if n not in set(before) and n.startswith("trip-") and n.endswith(suffix))
+    return fresh[-1] if fresh else None
+
+
 def run(ctx):
     import sampler as SM
     cfg, rec, env = ctx.cfg, ctx.rec, ctx.env
@@ -152,6 +159,7 @@ def run(ctx):
     mx = ctx.limit_of("daemon")
     base_pin = E.median([r["pinned"] for r in E.readable(base)]) or 0
     target = int(0.93 * mx - base_pin)
+    evid_before = list(env.listdir(GUARD + "/evidence")) if env.exists(GUARD + "/evidence") else []
     t0 = ctx.now()
     ld = ctx.loader("anon", "daemon", "v2a_anon", target_bytes=target, rate_bps=cfg["plateau_rate"])
     ctx.mark("V2a.plateau", target=target, loader_pid=ld.pid())
@@ -167,10 +175,8 @@ def run(ctx):
     pos_a, ta = ctx.position(), ctx.now()
     env.sleep(15)
     pause = {"pause_file": ctx.paused(), "pos_a": pos_a, "pos_b": ctx.position(), "dt": ctx.now() - ta}
-    evid = None
-    for d in env.listdir(GUARD + "/evidence"):
-        if d.startswith("trip-") and d.endswith("memory_high") and env.exists("%s/evidence/%s/evidence.json" % (GUARD, d)):
-            evid = json.loads(env.read("%s/evidence/%s/evidence.json" % (GUARD, d)))
+    d_new = new_trip_evidence_dir([d for d in env.listdir(GUARD + "/evidence") if env.exists("%s/evidence/%s/evidence.json" % (GUARD, d))], evid_before)
+    evid = json.loads(env.read("%s/evidence/%s/evidence.json" % (GUARD, d_new))) if d_new else None
     ld.stop()
     ctx.mark("V2a.release_load")
     env.sleep(20)

@@ -42,15 +42,16 @@ def watch_for_stage(before, after):
     return E.summarize_watch(judged), ("V1.prior_violations_excluded", "info", detail, {"prior": prior[:5]}, False)
 
 
-def clock_fresh_row(position, window):
+def clock_fresh_row(position, window, lead_s=0):
     """None, or an `invalid` row: the broadcast clock is already at or past the start of the first window, so the publication phase can never be judged (an
-    earlier run on this install left the daemon's clock running). Waiting cannot help; the install must be made again."""
-    if position is None or position < window["start_s"]:
+    earlier run on this install left the daemon's clock running). Waiting cannot help; the install must be made again. `lead_s` is the time the stage still
+    spends before the publication phase (the baseline), during which the clock keeps running."""
+    if position is None or position + lead_s < window["start_s"]:
         return None
     return ("V1.clock_fresh", "invalid",
-            "the broadcast clock is at %.0f s, at or past the start of the fixture's first window (%.0f s): the publication phase could not be judged. An earlier run on this install left the "
+            "the broadcast clock is at %.0f s (plus %.0f s of baseline before the publication phase), at or past the start of the fixture's first window (%.0f s): the publication phase could not be judged. An earlier run on this install left the "
             "daemon's clock running. Start from a fresh install (`vtest.py teardown --yes`, then `install` and, if the alerts are used, `install-alerts`; evidence is kept) or run V1 before "
-            "anything else has run the daemon" % (position, window["start_s"]), {"position": position, "window_start": window["start_s"]})
+            "anything else has run the daemon" % (position, lead_s, window["start_s"]), {"position": position, "lead_s": lead_s, "window_start": window["start_s"]})
 
 
 def evaluate_v1(load, base, probes, before, after, latch, loader, watch, position_moved, cfg):
@@ -145,7 +146,7 @@ def run(ctx):
     watch0 = ctx.watch_lines()                                      # the monitor's log as it was when this stage began (see watch_for_stage)
     ctx.ensure_baseline()
     plan0 = P.first_window(json.loads(env.read(store + "/plan.json") or "{}"), json.loads(env.read(store + "/builds.json") or "{}"), B.DELAY_S, B.SEG_S)
-    stale = clock_fresh_row(ctx.position(), plan0) if plan0 else None
+    stale = clock_fresh_row(ctx.position(), plan0, lead_s=cfg["baseline_s"]) if plan0 else None
     if stale:
         rec.check(*stale)
         rec.stop_if_failed()
