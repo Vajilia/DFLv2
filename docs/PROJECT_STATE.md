@@ -2,6 +2,18 @@
 
 This is the one document that says where the project stands. Other documents are history or reference. Sanitized: no hosts, machine ids, credentials or hashes of private evidence. Updated at the end of each milestone.
 
+## Final local preparation check (2026-12-02; complete, no VM)
+
+Requested after the evidence review; the owner accepted the diagnosis. **`m1-q1` stays FAILED.** Checkout for the next session: **`c0ea1dfa72adb2cf3e131bc766fbb5717b61e538`** (branch `fix/vtest-stale-run-state-2026-12-02`; later commits are docs only). CI on exactly that revision: run 46859091631 (https://github.com/Vajilia/DFLv2/actions/runs/46859091631) passed, every step (unit and property tests, specification hash, 30-season run, soaks, restart recovery, spatial smoke).
+
+* **Corrected order.** Smoke (`m2-v5-smoke`) → `archive` → export and checksum-verify → `stop-helpers --yes` → `teardown --yes` → `install` → `install-alerts` → `preflight` → `run --stages V0,V1 --run-id m2-q1` as one invocation → the rest of Phase B. Run ids use `m2-` so `m1-q1` is never reused.
+* **Fresh clock after reinstall: verified locally.** Fixture build leaves no clock; the first daemon `run` creates it at 0; removing the root and rebuilding leaves none again. `install` starts nothing and `install-alerts` starts only the poll timer, so nothing advances the clock before V0. Expected V1 publish position in `run --stages V0,V1` is about 75 s against a window start of 200 s (margin about 125 s). V1 now also refuses to start if the clock plus its 60 s baseline would reach the window.
+* **Stage-transition audit (logs, counters, latches, clocks, retained evidence).** V0 starts the clock only; V3, V4 and V5 already compare against snapshots taken at their start (V5 baselines incident ids and the sink offset per scenario). One more demonstrated defect: **V2a** picked the last `trip-…-memory_high` folder in the whole evidence folder, so a folder left by the smoke or an earlier stage could be read as V2a's own. It now snapshots the folder before the load and takes only the newest new one (`new_trip_evidence_dir`). Nothing else changed; no speculative edits. Tests first (red `7a5f3d0`, then green `c0ea1df`).
+* **Smoke archives survive reinstall.** `teardown --yes` keeps the evidence and export folders and the alert state; it removes the state folder, so the per-archive records there go. A later `teardown --include-evidence` then refuses, which is a protective refusal, not data loss. Export and verify every archive before reinstalling anyway.
+* **Suites run:** every `test_vtest*`, `test_alert_release_config`, `test_replay_tools`, harness selftest, `pin-check` (code under test is the pinned tree). `affected` still names V0 to V5: no earlier pass carries over.
+* **Remaining real-system limits.** The reinstall path has not run after a real run; V1's publication phase has no valid result for candidate 5 yet; V2 to V5 qualifying have not run on candidate 5; one 1-vCPU machine; the V1 margin is an estimate from the local simulation, not a measurement.
+* **Not touched:** candidate and pin, engine, criteria, production, Sacramento (deferred, unmerged), any VM or purchase.
+
 ## Evidence review of the first candidate-5 session (2026-12-02)
 
 Record: `docs/V1_STALE_STATE_REVIEW_2026-12-02.md`. The 2026-11-22/23 session (one VM, destroyed) ran candidate 5 with harness `ee7bd7e966dc3309c30b8437484c162f39fcc1d3`: **V5 smoke passed** (non-qualifying), **qualifying V0 passed**, **V1 failed**, V2 onward did not run. Both archives were verified (checksums equal the machine's records; every manifest item re-hashed; `complete: true`). Those results are historical and stay as recorded; **`m1-q1` stays FAILED**.
@@ -43,7 +55,7 @@ For the provisioning session. Everything is prepared; this session buys nothing 
 | Part | Value |
 |---|---|
 | Candidate (code under test) | `512dd1eedc62d013f184377b81b198f53224e7ee` (candidate 5, pinned in `tools/vtest/PIN`), branch `integration/launch-candidate-5-2026-11-22`. Candidate 4 `205f891` stays recorded in `docs/CANDIDATE_HISTORY.md`, unchanged |
-| Harness | **Corrected 2026-12-02:** code revision `a78fc083236b521d397c9f3b88fe90649d943dcd` on branch `fix/vtest-stale-run-state-2026-12-02` (descends from `prep/candidate-5-2026-11-22`, so candidate 5 is its ancestor; docs-only commits after it are equally valid; run `pin-check` first). It changes only `tools/vtest/evaluate.py`, `tools/vtest/stage_v1.py` and adds a test file. The previous revision `ee7bd7e966dc3309c30b8437484c162f39fcc1d3` ran the 2026-11-22/23 session (its results are historical). Earlier logic revision `5a97dad` |
+| Harness | **Corrected 2026-12-02:** code revision `c0ea1dfa72adb2cf3e131bc766fbb5717b61e538` on branch `fix/vtest-stale-run-state-2026-12-02` (descends from `prep/candidate-5-2026-11-22`, so candidate 5 is its ancestor; docs-only commits after it are equally valid; run `pin-check` first). It changes only `tools/vtest/evaluate.py`, `tools/vtest/stage_v1.py`, `tools/vtest/stage_v2.py` and adds a test file (`a78fc08` was the first correction; `c0ea1df` adds the two changes from the final preparation check). The previous revision `ee7bd7e966dc3309c30b8437484c162f39fcc1d3` ran the 2026-11-22/23 session (its results are historical). Earlier logic revision `5a97dad` |
 | Alert package | `alerts/RELEASE_MANIFEST.json` (git blob `1c0920b6d9637a69c6f4ffb9506437f4da68cfec`), unchanged and matching |
 | Production | untouched. Not accessed in Milestone 1 |
 
@@ -84,7 +96,7 @@ The purchase of a validation machine is made by the provisioning session (ChatGP
 
 **Evidence route (settled): private SSH/SCP to the Chromebook; no Spaces key.** The machine holds no credential. The Chromebook (or ChatGPT's Desktop Commander session on it) pulls each archive over SSH as root with `scp root@<vm>:/srv/dfl-vtest/export/evidence-<run>.tar.gz <dir>/` and computes `sha256sum` itself. The check is against the digest `vtest.py archive` printed on the machine (taken from a separate `sha256sum` on the machine) and the digest in `/srv/dfl-vtest/state/archive-<run>.json`. The Chromebook then reads `EVIDENCE_MANIFEST.json` out of the archive and requires `"complete": true`. An archive counts as exported only after both checks. Only if SSH/SCP proves unavailable does the Spaces tool (`tools/vtest/export_evidence.py`, bucket-scoped key, hidden prompt) become the fallback. Archives stay private; nothing is committed.
 
-**Run ids** use the prefix `m1-` so they cannot be confused with the historical `q3b`, `smoke-5` and similar. The reboot stages do not depend on a particular id.
+**Run ids** use the prefix `m2-` for the next session so they cannot be confused with the historical `q3b`, `smoke-5` or the first candidate-5 session's `m1-` ids (`m1-q1` is a FAILED record and must never be reused or overwritten). The reboot stages do not depend on a particular id.
 
 **S0 setup (about 35 min).**
 ```
@@ -92,7 +104,7 @@ sudo touch /etc/dfl-vtest-disposable
 sudo apt-get install -y git python3 strace util-linux e2fsprogs
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin dfl-vtest
 git clone https://github.com/Vajilia/DFLv2 && cd DFLv2
-git checkout a78fc083236b521d397c9f3b88fe90649d943dcd   # corrected harness (branch fix/vtest-stale-run-state-2026-12-02; a docs-only head is equally valid); candidate 5 is its ancestor
+git checkout c0ea1dfa72adb2cf3e131bc766fbb5717b61e538   # final prepared harness (branch fix/vtest-stale-run-state-2026-12-02; a docs-only head is equally valid); candidate 5 is its ancestor
 python3 tools/vtest/vtest.py pin-check            # must pass
 sudo python3 tools/vtest/vtest.py preflight       # must end READY
 sudo python3 tools/vtest/vtest.py plan
@@ -101,21 +113,21 @@ sudo python3 tools/vtest/vtest.py install-alerts  # checks alerts/RELEASE_MANIFE
 ```
 (`git rev-parse HEAD` must print the SHA above, or a later docs-only commit of that branch; `pin-check` must pass.) Read `STATE/alerts_install.json` and the effective settings before running anything.
 
-**Phase A: narrow V5 smoke (non-qualifying).** `sudo python3 tools/vtest/vtest.py run --stages V5 --smoke --run-id m1-v5-smoke` (about 0.9 h), then `archive --run-id m1-v5-smoke` (exit 0 required), export and verify. Pass means the stage passes, the manifest says `complete: true`, and these exist in the archive: `V5/attribution_{monitor_stopped,daemon_start_limit,monitor_exit2,delivery_failure}.json`, `V5/alert_sandbox.json`, `V5/alert_journal_timestamped.txt`, `V5/alert_journal_status.json`, `V5/alert_journal.txt`. Any failure, missing item or exit other than 0: export, destroy, stop for review.
+**Phase A: narrow V5 smoke (non-qualifying).** `sudo python3 tools/vtest/vtest.py run --stages V5 --smoke --run-id m2-v5-smoke` (about 0.9 h), then `archive --run-id m2-v5-smoke` (exit 0 required), export and verify. Pass means the stage passes, the manifest says `complete: true`, and these exist in the archive: `V5/attribution_{monitor_stopped,daemon_start_limit,monitor_exit2,delivery_failure}.json`, `V5/alert_sandbox.json`, `V5/alert_journal_timestamped.txt`, `V5/alert_journal_status.json`, `V5/alert_journal.txt`. Any failure, missing item or exit other than 0: export, destroy, stop for review.
 
-**Step B0 (added 2026-12-02): make the install again before any qualifying run.** After Phase A's archive is verified and exported: `sudo python3 tools/vtest/vtest.py stop-helpers --yes`, `sudo python3 tools/vtest/vtest.py teardown --yes` (keeps the evidence and export folders), then `sudo python3 tools/vtest/vtest.py install`, `sudo python3 tools/vtest/vtest.py install-alerts`, `sudo python3 tools/vtest/vtest.py preflight`. This gives V1 a fresh broadcast clock and monitor log (the first session's V1 failed because the smoke's state was still there). Not exercised after a run before; if it fails, stop, export and destroy.
+**Step B0 (added 2026-12-02; checked locally 2026-12-02): make the install again before any qualifying run.** After Phase A's archive is verified and exported: `sudo python3 tools/vtest/vtest.py stop-helpers --yes`, `sudo python3 tools/vtest/vtest.py teardown --yes` (keeps the evidence and export folders), then `sudo python3 tools/vtest/vtest.py install`, `sudo python3 tools/vtest/vtest.py install-alerts`, `sudo python3 tools/vtest/vtest.py preflight`. This gives V1 a fresh broadcast clock and monitor log (the first session's V1 failed because the smoke's state was still there). **Then run V0 and V1 in one invocation straight away (`m2-q1`); start the daemon, a sampler or any other stage in between and the clock is spent.** Not exercised after a run on a real machine; if it fails, stop, export and destroy.
 
-**Phase B: only if Phase A passed and the next stage fits before T0+8 h.** Order matters: the reboot checks must follow `m1-q3` immediately (V5 and every stage's baseline release any latch, which would destroy the state the reboot is judged against). The poll timer is started, not enabled, so `install-alerts` is run again before the final V5 only, not between the reboot stages.
+**Phase B: only if Phase A passed and the next stage fits before T0+8 h.** Order matters: the reboot checks must follow `m2-q3` immediately (V5 and every stage's baseline release any latch, which would destroy the state the reboot is judged against). The poll timer is started, not enabled, so `install-alerts` is run again before the final V5 only, not between the reboot stages.
 
 | Run | Command (all `sudo python3 tools/vtest/vtest.py ...`) | Estimate |
 |---|---|---|
-| m1-q1 | `run --stages V0,V1 --run-id m1-q1`, then archive, export | 66 min + export |
-| m1-q2 | `run --stages V2,V3 --run-id m1-q2`, archive, export | 42 min + export |
-| m1-q3 | `run --stages V4 --run-id m1-q3`, archive, export (before the reboot) | 36 min + export |
-| m1-q4-clean | `sudo reboot`; start nothing; `run --stages V4 --after-reboot --run-id m1-q4-clean`, archive, export | about 15 min |
-| m1-q5-capture | `run --stages V4 --capture-reboot-state --run-id m1-q5-capture` (units running and held) | about 20 min with q5-hard |
-| m1-q5-hard | provider hard reset (or `echo b > /proc/sysrq-trigger`); start nothing; `run --stages V4 --after-hard-reset --run-id m1-q5-hard`, archive, export | |
-| m1-q6 | `install-alerts` again, then `run --stages V5 --run-id m1-q6`, archive, export | 54 min + export |
+| m2-q1 | `run --stages V0,V1 --run-id m2-q1`, then archive, export | 66 min + export |
+| m2-q2 | `run --stages V2,V3 --run-id m2-q2`, archive, export | 42 min + export |
+| m2-q3 | `run --stages V4 --run-id m2-q3`, archive, export (before the reboot) | 36 min + export |
+| m2-q4-clean | `sudo reboot`; start nothing; `run --stages V4 --after-reboot --run-id m2-q4-clean`, archive, export | about 15 min |
+| m2-q5-capture | `run --stages V4 --capture-reboot-state --run-id m2-q5-capture` (units running and held) | about 20 min with q5-hard |
+| m2-q5-hard | provider hard reset (or `echo b > /proc/sysrq-trigger`); start nothing; `run --stages V4 --after-hard-reset --run-id m2-q5-hard`, archive, export | |
+| m2-q6 | `install-alerts` again, then `run --stages V5 --run-id m2-q6`, archive, export | 54 min + export |
 
 Each export is about 10 min. Expected timeline with nothing failing: Phase A ends near T0+1:40, Phase B near T0+6:40, leaving about 1 h 20 min before the testing cutoff. After the last export is verified, destroy only this machine. If a run reports `DO NOT CLEAN UP THE HOST` (archive exit 3), export what exists anyway, then destroy; execution ends for review. Failed runs are not retried on the same machine.
 
