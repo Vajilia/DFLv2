@@ -33,6 +33,26 @@ DEFAULTS = {"qualifying": {"baseline_s": 60, "duration_s": 2400, "need_above_s":
             "smoke": {"baseline_s": 15, "duration_s": 150, "need_above_s": 60, "probes": 4, "margin_frac": 0.10, "publish_slack_s": 180}}
 
 
+def watch_for_stage(before, after):
+    """-> (summary of the monitor's log lines written since the stage began, an info row naming any violation lines that were already in the log). The
+    monitor's log is kept from install on, so an earlier run on the same install (a V5 smoke injects a `memory_high` on purpose) must not be judged as V1's."""
+    judged, prior = E.stage_watch(before, after)
+    detail = ("none" if not prior else "%d violation line(s) written before this stage began and NOT judged here: %s"
+              % (len(prior), "; ".join("%s at %s" % (l.get("violation"), l.get("at")) for l in prior[:5])))
+    return E.summarize_watch(judged), ("V1.prior_violations_excluded", "info", detail, {"prior": prior[:5]}, False)
+
+
+def clock_fresh_row(position, window):
+    """None, or an `invalid` row: the broadcast clock is already at or past the start of the first window, so the publication phase can never be judged (an
+    earlier run on this install left the daemon's clock running). Waiting cannot help; the install must be made again."""
+    if position is None or position < window["start_s"]:
+        return None
+    return ("V1.clock_fresh", "invalid",
+            "the broadcast clock is at %.0f s, at or past the start of the fixture's first window (%.0f s): the publication phase could not be judged. An earlier run on this install left the "
+            "daemon's clock running. Start from a fresh install (`vtest.py teardown --yes`, then `install` and, if the alerts are used, `install-alerts`; evidence is kept) or run V1 before "
+            "anything else has run the daemon" % (position, window["start_s"]), {"position": position, "window_start": window["start_s"]})
+
+
 def evaluate_v1(load, base, probes, before, after, latch, loader, watch, position_moved, cfg):
     """-> list of (id, status, detail, data[, required]). Pure."""
     rows = []
@@ -122,7 +142,13 @@ def run(ctx):
     B = P.load_broadcast(ctx.tree)
     store = ROOT_DIR + "/store"
     cg = ctx.cg("daemon")
+    watch0 = ctx.watch_lines()                                      # the monitor's log as it was when this stage began (see watch_for_stage)
     ctx.ensure_baseline()
+    plan0 = P.first_window(json.loads(env.read(store + "/plan.json") or "{}"), json.loads(env.read(store + "/builds.json") or "{}"), B.DELAY_S, B.SEG_S)
+    stale = clock_fresh_row(ctx.position(), plan0) if plan0 else None
+    if stale:
+        rec.check(*stale)
+        rec.stop_if_failed()
     smp = ctx.sampler("daemon", "daemon_cgroup")
     prb = ctx.probe("broadcast_probe")
     ctx.mark("V1.baseline", seconds=cfg["baseline_s"])
@@ -163,10 +189,11 @@ def run(ctx):
     ctx.save("segment_inventory_publish.json", live_p)
     ctx.save("journal_daemon_publish.txt", jp)
     lat_p, _ = ctx.latch()
-    watch_p = E.summarize_watch(ctx.watch_lines())
+    watch_p, prior_row = watch_for_stage(watch0, ctx.watch_lines())
     rows_p = judge_publish_phase(B, jsonl_read(prb.log), jsonl_read(store + "/clock_log.jsonl"), live_p, window, tp0, tp1, reached, lat_p, watch_p["violations"], jp)
     if abort:
         rows_p.insert(0, ("V1.aborted", "fail", abort, None))
+        rows_p.append(prior_row)
         for p_ in (prb, smp):
             p_.stop()
         ctx.mark("V1.evaluate")
@@ -217,7 +244,8 @@ def run(ctx):
     ctx.save("monitor_watch.log", env.read(GUARD + "/watch.log") or "")
     ctx.save("monitor_trips.jsonl", env.read(GUARD + "/trips.jsonl") or "")
     ctx.mark("V1.evaluate")
-    rows = rows_p + evaluate_v1(load, base, probes, before, after, lat, loader, E.summarize_watch(ctx.watch_lines()), E.moved(pos0, pos1, 1.5), cfg)
+    rows = rows_p + evaluate_v1(load, base, probes, before, after, lat, loader, watch_for_stage(watch0, ctx.watch_lines())[0], E.moved(pos0, pos1, 1.5), cfg)
+    rows.append(prior_row)
     rows += judge_stress_phase(B, jsonl_read(prb.log), jsonl_read(store + "/clock_log.jsonl"), live_c, window, t0, t1, pos1, jc)
     if abort:
         rows.insert(0, ("V1.aborted", "fail", abort, None))

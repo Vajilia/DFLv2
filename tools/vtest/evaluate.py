@@ -109,6 +109,16 @@ def summarize_watch(lines):
     return {"violations": [l for l in lines if "violation" in l], "heartbeats": len(hb), "mem_lines": len(mem), "mem_consistent": len(ok)}
 
 
+def stage_watch(before, after):
+    """The monitor's log is append-only and kept from install on, so a stage that judges it must judge what was written since the stage began (as V2 to V4 do
+    with `trips.jsonl`). -> (lines written since `before`, violation lines that were already there). If `after` is not an extension of `before` (the log was
+    truncated or rewritten) nothing is excluded: every line is judged."""
+    before, after = list(before or []), list(after or [])
+    if after[:len(before)] != before:
+        return after, []
+    return after[len(before):], [l for l in before if "violation" in l]
+
+
 def loader_summary(recs, now, alive):
     """What a loader says it did: ground truth for the checks."""
     ticks = [r for r in recs if r.get("event") in ("tick", "at_target", "end")]
