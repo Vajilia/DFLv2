@@ -2,6 +2,16 @@
 
 This is the one document that says where the project stands. Other documents are history or reference. Sanitized: no hosts, machine ids, credentials or hashes of private evidence. Updated at the end of each milestone.
 
+## Evidence review of the first candidate-5 session (2026-12-02)
+
+Record: `docs/V1_STALE_STATE_REVIEW_2026-12-02.md`. The 2026-11-22/23 session (one VM, destroyed) ran candidate 5 with harness `ee7bd7e966dc3309c30b8437484c162f39fcc1d3`: **V5 smoke passed** (non-qualifying), **qualifying V0 passed**, **V1 failed**, V2 onward did not run. Both archives were verified (checksums equal the machine's records; every manifest item re-hashed; `complete: true`). Those results are historical and stay as recorded; **`m1-q1` stays FAILED**.
+
+* **Diagnosis.** The `memory_high` record V1 failed on was written at 04:51:53 UTC by the monitor during the V5 smoke's `monitor_exit2` scenario, which injects it on purpose (immutable guard folder plus an anonymous-memory load); V1 began 50 minutes later. V1 read the monitor's whole log since install, so it counted a record from outside its window. The same smoke left the broadcast clock running (3046 s at V1, first window 200 to 878 s), so V1's publication phase could not be judged (`V1.publish.deadline` invalid). V1's own window shows no latch, no violation and healthy cache-stress checks: **no candidate defect is shown, and V1 is still not a pass** (publication phase unjudged).
+* **Harness correction (pushed, CI below).** V1 now judges only monitor-log lines written since it began (earlier violations listed in an info row, never dropped; a violation in the window still fails) and records `V1.clock_fresh` invalid at once if the clock is already past the first window. Tests first (`tests/test_vtest_stale_state.py`, red then green). Criteria, thresholds, candidate, pin and `affected` are unchanged; `affected --recorded ee7bd7e…` still names V0 to V5, so no earlier pass carries over (including this session's V0 and smoke).
+* **Run order.** After a smoke, the install must be made again before the qualifying runs (archive and export first, then `teardown --yes`, `install`, `install-alerts`), or run qualifying stages before the smoke. The reinstall path is documented but was not exercised after a run.
+* **Remaining uncertainty.** V1's publication phase has no valid result for candidate 5; V2 to V5 qualifying have not run; the reinstall path is untested after a run; one machine only.
+* **Not touched:** candidate (`512dd1e`) and its pin, engine, criteria, production, the Sacramento features (deferred, unmerged), any VM purchase.
+
 ## Candidate 5 package (2026-11-22, authorized 08:17 PST; complete)
 
 Candidate 4 (`205f891`) plus the two confirmed baseline engine fixes, as **candidate 5 (`512dd1e`)**, pinned on a preparation lineage. Work record: `docs/BASELINE_DEFECTS_2026-11-22.md`; history: `docs/CANDIDATE_HISTORY.md`. The Sacramento cap and upgrade-policy features are **deferred, not rejected**, unmerged and not in candidate 5 (branch `feature/sacramento-cap-2026-11-22`). Nothing has been run under systemd for candidate 5. Nothing in candidate 4's validation record is a result for candidate 5.
@@ -17,7 +27,7 @@ Candidate 4 (`205f891`) plus the two confirmed baseline engine fixes, as **candi
 
 For the provisioning session. Everything is prepared; this session buys nothing and creates no machine. Code under test: candidate 5 `512dd1e`. Run from the head of `prep/candidate-5-2026-11-22` (see Revisions). Limits unchanged from the owner's correction of 01:17 PST: one new machine, spend ceiling $2, no snapshots or backups, testing stops at T0+8 h, verified export and destruction by T0+9 h, evidence by private SSH/SCP, one use, production untouched, no credentials entered by this session. The plan below is the one to follow; its S0 checkout now names the preparation branch head. Every old pass is void for candidate 5, so a Phase A pass is the first evidence for it.
 
-**Recommended next action:** the owner authorizes the provisioning session to create the one machine and run Phase A (the narrow V5 smoke) of the plan below against candidate 5, then Phase B only if Phase A passes and time allows.
+**Superseded in part (2026-12-02): see the evidence review above.** The harness now has a correction, and between the smoke and the qualifying runs the install is made again (Phase B, step B0). **Recommended next action:** the owner gives a separate purchase authorization for one new disposable VM (same limits: $2, testing stops at T0+8 h, verified export and destruction by T0+9 h, one use), and the provisioning session repeats the plan below from the corrected harness revision (Revisions), with step B0 added.
 
 ## Milestone 1 clock
 
@@ -33,13 +43,13 @@ For the provisioning session. Everything is prepared; this session buys nothing 
 | Part | Value |
 |---|---|
 | Candidate (code under test) | `512dd1eedc62d013f184377b81b198f53224e7ee` (candidate 5, pinned in `tools/vtest/PIN`), branch `integration/launch-candidate-5-2026-11-22`. Candidate 4 `205f891` stays recorded in `docs/CANDIDATE_HISTORY.md`, unchanged |
-| Harness | Logic `5a97dad140c7ea4f3c9007c623ef2553a5a31691` (CI run 44514172644 passed), unchanged since: `tools/vtest` differs from it only in `PIN`. The commit a run is made from is the head of `prep/candidate-5-2026-11-22` (tests and docs fixed at `1fbbfebf89f2a7c012018b1acf8ffbe8d89271d1`; later docs-only commits are equally valid; run `pin-check` first) |
+| Harness | **Corrected 2026-12-02:** code revision `a78fc083236b521d397c9f3b88fe90649d943dcd` on branch `fix/vtest-stale-run-state-2026-12-02` (descends from `prep/candidate-5-2026-11-22`, so candidate 5 is its ancestor; docs-only commits after it are equally valid; run `pin-check` first). It changes only `tools/vtest/evaluate.py`, `tools/vtest/stage_v1.py` and adds a test file. The previous revision `ee7bd7e966dc3309c30b8437484c162f39fcc1d3` ran the 2026-11-22/23 session (its results are historical). Earlier logic revision `5a97dad` |
 | Alert package | `alerts/RELEASE_MANIFEST.json` (git blob `1c0920b6d9637a69c6f4ffb9506437f4da68cfec`), unchanged and matching |
 | Production | untouched. Not accessed in Milestone 1 |
 
 `vtest.py affected --recorded 5a97dad` names **V0 to V5** for repeat (the pin moved, so every stage is affected) and `--recorded 9bc3197` does too. One new, complete run under this single release configuration (candidate 5, this harness, this alert package) is needed; old passes do not carry over.
 
-## Validation results (nothing has been re-run in Milestone 1; every result below is for candidate 4 or earlier; candidate 5 has no result)
+## Validation results (candidate 5 rows are from the 2026-11-22/23 session; the rows before them are candidate 4 or earlier)
 
 | Check | Status | Notes |
 |---|---|---|
@@ -48,8 +58,11 @@ For the provisioning session. Everything is prepared; this session buys nothing 
 | V4 reboot checks (q4-clean, q5-capture, q5-hard) | **NOT RUN** | |
 | V5 smoke, harness `aef65af` (2026-11-16/17) | **FAILED**, stays failed | Latch attribution not preserved |
 | V5 smoke, harness `aaddb43` (2026-11-19) | **FAILED**, stays failed | Evidence collection fault (journal query); fixed in `5a97dad` |
-| V5 on `5a97dad` | **NOT RUN** | Next step; see the plan |
-| Any run under the full release configuration | **NOT RUN** | |
+| V5 smoke on candidate 5, harness `ee7bd7e` (`m1-v5-smoke`) | **PASSED** (non-qualifying), archive verified complete | Harness since changed: does not carry over under `affected` |
+| Qualifying V0 on candidate 5, harness `ee7bd7e` (`m1-q1`) | **PASSED** | Same |
+| Qualifying V1 on candidate 5, harness `ee7bd7e` (`m1-q1`) | **FAILED**, stays failed | Stale monitor-log record from the smoke and a clock left running by it; no candidate defect shown; publication phase unjudged. `docs/V1_STALE_STATE_REVIEW_2026-12-02.md` |
+| V2, V3, V4 (incl. reboot checks), qualifying V5 on candidate 5 | **NOT RUN** | The run stopped at V1 |
+| Any complete run under the full release configuration | **NOT RUN** | |
 
 Evidence is private and never in GitHub. Raw archives for the failed runs are held by the owner's private export route; the sanitized records are `docs/V5_LATCH_ATTRIBUTION_2026-11-17.md` and `docs/LAUNCH_ROADMAP_EVIDENCE.md`.
 
@@ -61,7 +74,7 @@ Not proven: that the candidate with the alert package passes V4 and V5 on a real
 
 ## The one blocker
 
-The purchase of the validation machine is made by the provisioning session (ChatGPT, through its DigitalOcean connection), not by this session. Everything else is prepared. The limits below were corrected by the owner on 2026-11-22 01:17 PST.
+The purchase of a validation machine is made by the provisioning session (ChatGPT, through its DigitalOcean connection), not by this session, and each machine needs the owner's own purchase authorization (the 2026-11-22 15:34 PST authorization was for one machine, one use, now spent). Everything else is prepared. The limits below were corrected by the owner on 2026-11-22 01:17 PST.
 
 ## Validation plan (re-read against the actual CLI, preflight and stage code on 2026-11-22)
 
@@ -79,16 +92,18 @@ sudo touch /etc/dfl-vtest-disposable
 sudo apt-get install -y git python3 strace util-linux e2fsprogs
 sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin dfl-vtest
 git clone https://github.com/Vajilia/DFLv2 && cd DFLv2
-git checkout prep/candidate-5-2026-11-22         # the head; run pin-check next (candidate 5 is its ancestor; harness logic is 5a97dad's)
+git checkout a78fc083236b521d397c9f3b88fe90649d943dcd   # corrected harness (branch fix/vtest-stale-run-state-2026-12-02; a docs-only head is equally valid); candidate 5 is its ancestor
 python3 tools/vtest/vtest.py pin-check            # must pass
 sudo python3 tools/vtest/vtest.py preflight       # must end READY
 sudo python3 tools/vtest/vtest.py plan
 sudo python3 tools/vtest/vtest.py install         # starts nothing
 sudo python3 tools/vtest/vtest.py install-alerts  # checks alerts/RELEASE_MANIFEST.json before writing; records effective settings
 ```
-(Any docs-only successor of `1fbbfeb` on that branch is equally valid; `pin-check` must pass.) Read `STATE/alerts_install.json` and the effective settings before running anything.
+(`git rev-parse HEAD` must print the SHA above, or a later docs-only commit of that branch; `pin-check` must pass.) Read `STATE/alerts_install.json` and the effective settings before running anything.
 
 **Phase A: narrow V5 smoke (non-qualifying).** `sudo python3 tools/vtest/vtest.py run --stages V5 --smoke --run-id m1-v5-smoke` (about 0.9 h), then `archive --run-id m1-v5-smoke` (exit 0 required), export and verify. Pass means the stage passes, the manifest says `complete: true`, and these exist in the archive: `V5/attribution_{monitor_stopped,daemon_start_limit,monitor_exit2,delivery_failure}.json`, `V5/alert_sandbox.json`, `V5/alert_journal_timestamped.txt`, `V5/alert_journal_status.json`, `V5/alert_journal.txt`. Any failure, missing item or exit other than 0: export, destroy, stop for review.
+
+**Step B0 (added 2026-12-02): make the install again before any qualifying run.** After Phase A's archive is verified and exported: `sudo python3 tools/vtest/vtest.py stop-helpers --yes`, `sudo python3 tools/vtest/vtest.py teardown --yes` (keeps the evidence and export folders), then `sudo python3 tools/vtest/vtest.py install`, `sudo python3 tools/vtest/vtest.py install-alerts`, `sudo python3 tools/vtest/vtest.py preflight`. This gives V1 a fresh broadcast clock and monitor log (the first session's V1 failed because the smoke's state was still there). Not exercised after a run before; if it fails, stop, export and destroy.
 
 **Phase B: only if Phase A passed and the next stage fits before T0+8 h.** Order matters: the reboot checks must follow `m1-q3` immediately (V5 and every stage's baseline release any latch, which would destroy the state the reboot is judged against). The poll timer is started, not enabled, so `install-alerts` is run again before the final V5 only, not between the reboot stages.
 
