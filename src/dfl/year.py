@@ -22,7 +22,7 @@ from .resolver import PlaceholderResolver
 
 
 class Universe:
-    def __init__(self, tables, seed=1, reckless=2, engine=True, profile="tight", spatial=True, archive=False):
+    def __init__(self, tables, seed=1, reckless=2, engine=True, profile="tight", spatial=True, archive=False, scouting_edge=None):
         self.tpl = league.Template(tables)
         self.clubs = sorted(t["team_city"] for t in self.tpl.teams)
         self.profile = profile
@@ -31,6 +31,8 @@ class Universe:
         priority = self.clubs[-settings["priority_clubs"]:] if settings["priority_clubs"] else ()
         self.world = World(self.clubs, seed=seed, reckless=self.clubs[:reckless], year=league.FOUNDING_YEAR, engine_injuries=engine,
                            priority=priority, cap=settings["cap"])
+        if scouting_edge:                                 # EXPERIMENT: {club: factor <= 1} on the club's player-evaluation error; None (default) is the shipped league
+            self.world.scout_mult = {c: float(f) for c, f in scouting_edge.items()}
         self.state = self.tpl.initial_state()
         self.resolver = LedgerEngine(self.world, spatial=spatial) if engine else PlaceholderResolver()
         self.rng = random.Random(f"{seed}|league")

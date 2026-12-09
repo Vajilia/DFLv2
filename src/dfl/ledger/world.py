@@ -51,6 +51,7 @@ def ask(player):
 
 
 class World:
+    scout_mult = {}             # EXPERIMENT (Sacramento scouting study): club id -> factor on that club's player-evaluation error; empty (the default) changes nothing
     waiver_priority = None      # club ids, first claim first: set by the league that owns the calendar and the standings (year.Universe); None: by id
 
     def __init__(self, cids, seed=1, reckless=(), year=2000, tables=None, engine_injuries=False, priority=(), cap=None):
@@ -147,6 +148,7 @@ class World:
             sd *= 1 - S["evl_effect"] * (evl - 50) / 50
             if p.club == cid:
                 sd *= S["own_factor"]
+            sd *= self.scout_mult.get(cid, 1.0)
             sd = max(S["min_sd"], sd)
             z = rng_for(self.creator.seed, "scout", cid, p.pid, self.L.year).gauss(0, 1)
             v = self._views[key] = self.rating[p.pid] + self.tables.scouting_bias.get(p.pos, 0.0) + sd * z
