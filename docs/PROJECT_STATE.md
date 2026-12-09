@@ -34,6 +34,14 @@ Authorized by the owner on 2026-12-09: factual feeds for box scores, player and 
 | Narrative layer proposal | **Written, awaiting owner approval; nothing implemented** | `docs/NARRATIVE_LAYER_PROPOSAL.md`: three options, recommended option A, architecture, scope, ten measurable criteria |
 | Open owner decision | Whether Tour and Bowl games count toward career totals | The format publishes groups separately so either is possible |
 
+## Backlog progress (2026-12-09)
+
+| Item | State | Evidence |
+|---|---|---|
+| Sacramento scouting advantage | **Experiment built and pre-registered; stage-1 run started, no results yet** | Branch `experiment/sacramento-scouting-2026-12-09` (from candidate 5, not merged, default behavior unchanged). Opt-in factor on one club's player-evaluation error; 3 tests pass; pre-registration with arms, seeds, horizon and decision criteria in `docs/SCOUTING_STUDY_PREREGISTRATION.md` on that branch. A 4-league plumbing pilot (not evidence) ran. Aggregate-only reporting. Nothing adopted; needs the owner's approval |
+| Viewer and broadcast (Issue #1) | **Plan written; not started** | `docs/VIEWER_ARCHITECTURE_PLAN.md`: four owner decisions needed first, including a conflict between variable game length and the existing fixed-slot design |
+| Issue #2 | Read; see its own notes | Not yet actioned beyond the items above |
+
 Details: `docs/RECORDS_VERIFICATION_M2.md`. Not run: any real-machine validation of this branch; full regression suite (about 108 minutes) on this branch.
 
 ## Final local preparation check (2026-12-02; complete, no VM)
