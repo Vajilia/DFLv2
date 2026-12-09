@@ -2,6 +2,23 @@
 
 This is the one document that says where the project stands. Other documents are history or reference. Sanitized: no hosts, machine ids, credentials or hashes of private evidence. Updated at the end of each milestone.
 
+## Reconciliation and local re-verification (2026-12-09; complete, no VM, no code change)
+
+A new session reconciled the owner's handoff references against GitHub and re-ran the CI steps locally from a clean checkout (Python 3.13, 2 CPUs, running as root, full history). Nothing outside this document was changed.
+
+* **References checked.** The repository has 42 branches. `fix/vtest-stale-run-state-2026-12-02` is the newest of them (all others last changed on or before 2026-11-22). The prepared checkout `c0ea1df` and candidate 5 `512dd1e` are both ancestors of its head `fcc0d35`; the only change from `c0ea1df` to `fcc0d35` is this file. `main` is outdated (Edition 8.7, 2026-10-22) and is not the working line. `pin-check`: OK (the code under test is the pinned tree).
+* **Results on `fcc0d35` (local, one run each, same commands as CI).**
+  * Unit and property tests (`python3 -I -m unittest discover -s tests`): **1,966 tests, OK, 4 skipped** (6,473 s). CI reports 93 skipped because it is not root; this run was root with a full-history clone, so far fewer tests were skipped.
+  * Specification hash and Season 1 tables (`tools/validate.py data/season1 --doc docs/spec/DFL_Design_Document_Ed8.61.md`): 75 passed, 0 failed; document hash matches the stamp.
+  * 30-season run (placeholder resolver, seed 1): 0 validator failures.
+  * Ledger soak (3 league years, seed 1): PASS, 0 legal-move failures, 0 forfeits, final digest `4de4c35d…7d5a`.
+  * Full-league soak (3 league years, seed 1, real calendar and engine): PASS, 0 legal-move failures, 0 forfeits, final digest `a1c60d85…1639` (2,013 s).
+  * Restart recovery (1 year, 4 kills, play level): PASS; journal, final-state and archive digests identical for uninterrupted, resumed and restored runs.
+  * Spatial engine smoke (20 games, seed 1): completed; five band misses (`ypc`, `ot_rate`, `tie_rate`, `home_win`, `margin_sd`) in a 20-game sample. CI treats these as informational; this is not a calibration result, and the full calibration is still run by hand.
+* **Unchanged by this session.** Candidate, pin, engine, criteria, alerts, production, the Sacramento features (deferred, unmerged), any VM or purchase. `m1-q1` stays FAILED. Every earlier validation row in this document still stands as written.
+* **Not run.** Anything on a real machine (V0 to V5 on candidate 5 under the corrected harness), the 100-year hand soaks and the full spatial calibration.
+* **Next actionable step.** Nothing remaining in the prepared scope can be advanced without the owner. It waits on (1) the owner's separate purchase authorization for one disposable validation VM (limits as in the handoff below; the provisioning session buys it) and (2) the owner's decision whether the Milestone 2 work package (below) is now authorized; it is still marked proposed.
+
 ## Final local preparation check (2026-12-02; complete, no VM)
 
 Requested after the evidence review; the owner accepted the diagnosis. **`m1-q1` stays FAILED.** Checkout for the next session: **`c0ea1dfa72adb2cf3e131bc766fbb5717b61e538`** (branch `fix/vtest-stale-run-state-2026-12-02`; later commits are docs only). CI on exactly that revision: run 46859091631 (https://github.com/Vajilia/DFLv2/actions/runs/46859091631) passed, every step (unit and property tests, specification hash, 30-season run, soaks, restart recovery, spatial smoke).
