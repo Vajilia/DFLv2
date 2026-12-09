@@ -31,7 +31,7 @@ Authorized by the owner on 2026-12-09: factual feeds for box scores, player and 
 | Awards | **Proposed, not implemented** | Only Tiaras, rings and halls exist; the feed spec forbids exporting them until a rule for committed past results is added |
 | Draft history | **Not recorded by the league** | Needs a recording change to the engine or ledger, which is a baseline change needing the owner's approval and revalidation |
 | Profile and search integration | **Not done; found a conflict** | Preview is `site/template.html` in `Vajilia/DFL`. It uses overall rating (`ovr`), traits and salary, including an overall filter and sort. The DFLv2 feed forbids overall, so the preview must be rebuilt on the public feed, not ported. Stats files are keyed to the feed's ids and abbreviations |
-| Narrative layer proposal | Not started | |
+| Narrative layer proposal | **Written, awaiting owner approval; nothing implemented** | `docs/NARRATIVE_LAYER_PROPOSAL.md`: three options, recommended option A, architecture, scope, ten measurable criteria |
 | Open owner decision | Whether Tour and Bowl games count toward career totals | The format publishes groups separately so either is possible |
 
 Details: `docs/RECORDS_VERIFICATION_M2.md`. Not run: any real-machine validation of this branch; full regression suite (about 108 minutes) on this branch.
