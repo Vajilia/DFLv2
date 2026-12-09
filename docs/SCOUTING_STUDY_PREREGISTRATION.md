@@ -18,6 +18,10 @@ Not changed: how clubs judge coaches and general managers (a separate error in `
 
 `World.scout_mult` (default empty) and `Universe(scouting_edge={"Sacramento": m})`. Default behavior is unchanged; a test will confirm that a league without the option is identical to candidate 5. The multiplier lives on the league object, so it is persisted in snapshots; it would need a neutral-format field before any adoption.
 
+## A league rule that matters here
+
+The last-place club of each division is **exiled**: it sits out the next regular season as the ambassador (design document, "Exile and seeds"). So 40 of 48 clubs play each year, and Sacramento's participation itself depends on how it finished. A better-scouted Sacramento should be exiled less often, which is part of the advantage. This is recorded in the measurements below. (Found when the first stage-1 attempt crashed in a year Sacramento did not play; that attempt's output was discarded unread, and the harness was corrected before any result was looked at.)
+
 ## Design
 
 * **Arms:** `m` = 1.0 (control), 0.8, 0.7, 0.6, 0.5. Staged: stage 1 runs 1.0 and 0.5 only (the largest effect). If stage 1 shows no detectable gain, the other arms are not run and I report that scouting accuracy alone is too weak a lever.
@@ -29,11 +33,11 @@ Not changed: how clubs judge coaches and general managers (a separate error in `
 
 ## Measurements (per analysis year, Sacramento)
 
-Win percentage; playoff appearance; title; strength gap (the mean true rating of the best starters, minus the league mean). Balance checks: league-wide standard deviation of win percentage; mean win percentage of the other 47 clubs.
+Win percentage in years Sacramento plays the regular season; playoff appearance and title per league year (an exile year counts as neither); exile rate; share of years played; strength gap (the mean true rating of the best starters, minus the league mean). Balance checks: league-wide standard deviation of win percentage; mean win percentage of the other 47 clubs.
 
 ## Decision criteria, set now
 
-"Meaningful": paired gain in mean win percentage of at least **+3.0 points** with a 95% interval above zero, **and** a paired gain in playoff rate of at least **+8 points**.
+"Meaningful": paired gain in mean win percentage (years played) of at least **+3.0 points** with a 95% interval above zero, **and** a paired gain in playoff rate (per league year) of at least **+8 points**. The exile-rate change is reported alongside; it supports the result but is not a separate criterion.
 "Not guaranteed": in the arm, Sacramento's title rate is at most **20% per year**, its playoff rate is at most **80%**, and at most **10%** of leagues have a mean win percentage of 75% or higher.
 "Smallest effective": the largest `m` (least advantage) that meets both on stage-1 data and again on the independent validation seeds. If none does, no setting is recommended, and I say so. If the effect appears only at an `m` that breaks "not guaranteed", I say that too.
 These thresholds are my proposal; change any of them before the confirmatory run and I will use yours.

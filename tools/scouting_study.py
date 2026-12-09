@@ -33,13 +33,15 @@ def run(a):
         rep = u.play_year()
         w = u.world
         rec = rep["result"]["outcome"]["records"]
-        strength = {c: F.club_strength(w, c) for c in rec}
+        strength = {c: F.club_strength(w, c) for c in u.L.clubs}               # all 48 clubs: the league does not play every club every year
         wl = {c: (r.w + 0.5 * r.t) / max(1, r.w + r.l + r.t) for c, r in rec.items()}
         seeds = rep["result"]["outcome"]["seeds"]
-        r = rec[CLUB]
-        rows.append({"year": rep["year"], "w": r.w, "l": r.l, "t": r.t, "playoffs": any(CLUB in v for v in seeds.values()),
-                     "champion": rep["result"]["coronation_winner"] == CLUB, "gap": strength[CLUB] - S.mean(strength.values()),
-                     "league_sd_winpct": S.pstdev(wl.values()), "others_mean_winpct": S.mean(v for c, v in wl.items() if c != CLUB)})
+        row = {"year": rep["year"], "played": CLUB in rec, "gap": strength[CLUB] - S.mean(strength.values()), "league_sd_winpct": S.pstdev(wl.values()),
+               "champion": rep["result"]["coronation_winner"] == CLUB, "playoffs": any(CLUB in v for v in seeds.values())}
+        if CLUB in rec:
+            r = rec[CLUB]
+            row.update({"w": r.w, "l": r.l, "t": r.t, "others_mean_winpct": S.mean(v for c, v in wl.items() if c != CLUB)})
+        rows.append(row)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w") as f:
         json.dump({"seed": a.seed, "mult": a.mult, "years": a.years, "seconds": round(time.time() - t0), "rows": rows}, f)
@@ -64,22 +66,35 @@ def report(a):
     out = {}
     for m in sorted(runs, reverse=True):
         seeds = sorted(set(runs[m]) & set(ctl))
+        seeds = [s for s in seeds if any(r["played"] for r in runs[m][s]) and any(r["played"] for r in ctl[s])]      # win percentage needs at least one played year in both arms
         if not seeds:
             continue
 
         def value(r, key):
             if key == "winpct":
                 return (r["w"] + 0.5 * r["t"]) / (r["w"] + r["l"] + r["t"])
+            if key == "exiled":
+                return 0.0 if r["played"] else 1.0
             return float(r[key])
 
         def per_seed(arm, key):
-            return {s: S.mean(value(r, key) for r in arm[s]) for s in seeds}
+            """Mean per league. Win percentage uses only the years Sacramento played the regular season (a division's last-place club is exiled and sits out
+            the next one); every other measure uses every analysis year, with an exile year counting as no playoff and no title. A league with no value is dropped."""
+            out = {}
+            for s in seeds:
+                rows = [r for r in arm[s] if key != "winpct" or r["played"]]
+                if rows:
+                    out[s] = S.mean(value(r, key) for r in rows)
+            return out
         row = {"seeds": len(seeds), "years_per_seed": len(runs[m][seeds[0]])}
-        for key, label in (("winpct", "win_pct"), ("playoffs", "playoff_rate"), ("champion", "title_rate"), ("gap", "strength_gap")):
+        for key, label in (("winpct", "win_pct_when_playing"), ("playoffs", "playoff_rate"), ("champion", "title_rate"), ("exiled", "exile_rate"), ("gap", "strength_gap")):
             x, c = per_seed(runs[m], key), per_seed(ctl, key)
-            diffs = [x[s] - c[s] for s in seeds]
+            x = {k: v for k, v in x.items() if k in c}
+            c = {k: v for k, v in c.items() if k in x}
+            diffs = [x[k] - c[k] for k in x]
             lo, hi = _boot(diffs)
             row[label] = {"mean": round(S.mean(x.values()), 4), "paired_diff": round(S.mean(diffs), 4), "ci95": [round(lo, 4), round(hi, 4)]}
+        row["years_played_share"] = round(S.mean(S.mean(1.0 if r["played"] else 0.0 for r in runs[m][s]) for s in seeds), 3)
         wp = per_seed(runs[m], "winpct")
         row["seed_mean_winpct_sd"] = round(S.pstdev(wp.values()), 4)
         row["share_of_leagues_with_mean_winpct_ge_0.75"] = round(sum(v >= 0.75 for v in wp.values()) / len(seeds), 3)
