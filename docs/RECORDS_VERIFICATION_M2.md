@@ -1,0 +1,25 @@
+# Milestone 2: which records exist (verified 2026-12-09)
+
+Method: read the engine, ledger and archive code and the generated archives of two leagues (44 play-engine games, 24 spatial games). Status words:
+**exported** = implemented, tested, in `dfl-public-stats`; **available, not exported** = the data exists in the league but no feed carries it yet;
+**not recorded** = the league never stores it, so it cannot be published without a change to the engine or ledger (a baseline change that needs your
+approval and revalidation).
+
+| Item | Status | Facts |
+|---|---|---|
+| Box scores | exported | Recorded team lines and player lines plus rule-derived counts; four integrity checks per game (scoring, yards, plays, drives). |
+| Individual player stats | exported | Per season and stat group; 31 recorded keys (including assisted tackles) and 10 derived keys. |
+| Career stats | exported | Per stat group, summed over seasons; groups are never mixed. Whether Tour/Bowl count toward "career" is open (your call). |
+| Statistical leaderboards | exported | Season and career, per group, 19 categories, top 10 with ties. |
+| Drive summaries | exported | 67 of 68 test games reconcile with the recorded drive counts; the one that does not has its drive list withheld, with a note. |
+| Team and player comparisons | exported (as data) | The `teams/` and `players/` files contain everything a comparison needs; the comparison itself is computed by the viewer. |
+| Player profiles and search | not yet integrated | Stats files are keyed by player id and team abbreviation to match the feed's rosters; I have not yet located the preview's profile/search code, so nothing is wired. |
+| Transactions | available, not exported | The ledger's event log records sign, release, claim, trade, restructure, IR, IR return, promote, cut-down, contract retirement and option decisions, with club, player id, and for money events salary or cap hit. It is part of the league state, not of the game archive. Exporting it means a new feed file and its hidden-data tests; the public feed's roster already shows cap hit and years left, so contract figures are not a new disclosure. Not built. |
+| Draft history | **not recorded** | Draft picks are not logged by the ledger and are not in the archive. Only the resulting rosters exist. Publishing draft history needs a recording change in the engine or ledger. Also, the public feed spec says the draft order and lottery are never exported; that rule would need to be refined (past, committed drafts only). |
+| Awards and accomplishments | available, not exported | The only awards the league has are Tiaras, rings and hall-of-fame inductions (honours). The feed spec currently forbids exporting them at all, because a ceremony's result must not appear before its event commits. Exporting committed past results is possible; there are no MVP, all-league or statistical-title awards in the league. |
+
+## What this means
+
+* Everything marked *exported* needs no baseline change, and the exporter only reads the archive and the public feed.
+* Transactions and awards are a contained follow-on in `feed.py` (additive, minor feed version, with the existing scramble tests extended). I have not started it; say so if you want it before the viewer work.
+* Draft history is the only item that cannot be done without changing the engine or ledger. I will not invent it from rosters.
