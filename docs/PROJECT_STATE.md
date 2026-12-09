@@ -17,7 +17,24 @@ A new session reconciled the owner's handoff references against GitHub and re-ra
   * Spatial engine smoke (20 games, seed 1): completed; five band misses (`ypc`, `ot_rate`, `tie_rate`, `home_win`, `margin_sd`) in a 20-game sample. CI treats these as informational; this is not a calibration result, and the full calibration is still run by hand.
 * **Unchanged by this session.** Candidate, pin, engine, criteria, alerts, production, the Sacramento features (deferred, unmerged), any VM or purchase. `m1-q1` stays FAILED. Every earlier validation row in this document still stands as written.
 * **Not run.** Anything on a real machine (V0 to V5 on candidate 5 under the corrected harness), the 100-year hand soaks and the full spatial calibration.
-* **Next actionable step.** Nothing remaining in the prepared scope can be advanced without the owner. It waits on (1) the owner's separate purchase authorization for one disposable validation VM (limits as in the handoff below; the provisioning session buys it) and (2) the owner's decision whether the Milestone 2 work package (below) is now authorized; it is still marked proposed.
+* **Next actionable step.** Nothing remaining in the prepared scope can be advanced without the owner. It waits on (1) the owner's separate purchase authorization for one disposable validation VM (limits as in the handoff below; the provisioning session buys it) and (2) the owner's decision whether the Milestone 2 work package (below) is now authorized. **Update 2026-12-09: authorized** (see the Milestone 2 progress section); the VM is authorized too, and the handoff packet `docs/VALIDATION_HANDOFF_M2_2026-12-09.md` waits for the owner to relay it to the provisioning session.
+
+## Milestone 2 progress (2026-12-09, branch `feature/milestone-2-feeds-2026-12-09`, not merged, baseline untouched)
+
+Authorized by the owner on 2026-12-09: factual feeds for box scores, player and career statistics, leaderboards, drive summaries, comparisons, draft history, transactions, awards; profile and search integration. No invented statistics, no hidden information. The narrative layer needs the owner's approval of architecture, scope and criteria before any substantive behavior.
+
+| Item | State | Evidence |
+|---|---|---|
+| Stats library `src/dflsite/stats.py`, exporter `tools/export_stats.py`, format `docs/PUBLIC_STATS_FORMAT.md` | **Completed and tested locally** (not deployed, not run on a real machine) | `tests/test_site_stats.py`: 24 tests pass (reconciliation, allowlist and hidden-word net, determinism, immutability, gating by published events, stat groups, read-only archive). Run on two generated leagues (44 play-engine and 24 spatial games): scoring, yards and plays reconcile in 68 of 68 games, drives in 67 of 68 (the one left is withheld). Derived touchdown, extra-point and interception counts equal the engine's recorded counts for every player where both exist. Full run: about 0.7 s, 5 MB per league |
+| Assisted tackles | Fixed during testing | `ast` was a recorded key the first version left out, so players whose only stat was an assisted tackle were dropped; regression test added |
+| Transactions | **Proposed, not implemented** | Data exists in the ledger event log (not in the archive); needs an additive feed file and hidden-data tests |
+| Awards | **Proposed, not implemented** | Only Tiaras, rings and halls exist; the feed spec forbids exporting them until a rule for committed past results is added |
+| Draft history | **Not recorded by the league** | Needs a recording change to the engine or ledger, which is a baseline change needing the owner's approval and revalidation |
+| Profile and search integration | **Unverified** | Preview code location not yet found; stats files are keyed to the feed's ids and abbreviations |
+| Narrative layer proposal | Not started | |
+| Open owner decision | Whether Tour and Bowl games count toward career totals | The format publishes groups separately so either is possible |
+
+Details: `docs/RECORDS_VERIFICATION_M2.md`. Not run: any real-machine validation of this branch; full regression suite (about 108 minutes) on this branch.
 
 ## Final local preparation check (2026-12-02; complete, no VM)
 
@@ -184,7 +201,7 @@ Classification is from the repository's documents and code plus the owner's corr
 
 Not in scope for either: changing league rules, canon or the viewer experience.
 
-## Milestone 2 work package (proposed, not authorized)
+## Milestone 2 work package (authorized 2026-12-09; progress above)
 
 Limits: 12 hours of active agent work; at most one new validation machine under its own separate authorization; production untouched; criteria defined before implementation.
 1. Separate-machine recovery drill and multi-season continuity run on a disposable machine, using the existing bucket-scoped recovery route (requires its own spend authorization).
