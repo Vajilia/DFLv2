@@ -287,3 +287,12 @@ Roadmap order (owner priorities, unchanged): candidate validation (ChatGPT) > fa
 | Mechanisms | Offensive, defensive, balanced built as an opt-in test switch on `experiment/institutional-preparation-2026-12-10` (6 tests; default behaviour bit-identical, hash-checked). Defensive preparation reuses the existing channel with the opposite sign on the opposing offense, so no new engine mechanics. |
 | Calibration | Game-level, paired seeds, three venues, strengths, coaching strata: running (private results). Spatial confirmation of any candidate still required before any proposal. |
 | Spatial home-field check | Running at low priority; resumable. |
+
+## Preparation mechanisms: play-level results (2026-12-10, later)
+
+| Item | Status |
+|---|---|
+| Offensive, defensive and balanced mechanisms | Built as an opt-in test switch; calibrated (6,400 pairs per setting) and validated (6,000 pairs) in the **play-level** engine on a disposable league. Each can reach the net-margin targets. Offensive and defensive versions concentrate their side effects on one side of the ball; balanced splits them. Details private; qualitative findings in `docs/INSTITUTIONAL_PREPARATION_INVESTIGATION.md` (experiment branch). |
+| **Not yet done** | Spatial-engine calibration and confirmation (the ±1 cap may bind for single-sided versions), larger samples for roster-strength and positional-importance effects, long-horizon league runs, interaction with scouting (only after each is understood separately). Spatial calibration is compute-heavy (hours of CPU); see compute options. |
+| Recommendation status | None. Provisional reading only: balanced fits the owner's preference best. No adoption. |
+| Scouting Stage 2 | Resumed; roughly 6-7 of 48 league pairs done; not analysed. Slow because several jobs share two cores. |
