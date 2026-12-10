@@ -278,3 +278,12 @@ Failed runs stay failed. Candidate, `tools/vtest/PIN` and acceptance criteria ar
 | Local computer | Approved; not connected; recovery and security tests pending. |
 
 Roadmap order (owner priorities, unchanged): candidate validation (ChatGPT) > factual feeds and records > Sacramento scouting, then preparation > narrative > viewer and assets > multiseason continuity and benchmarks (need an idle machine, via the runner's lease) > private viewing league (not before approval).
+
+## Owner update (2026-12-10, sixth message)
+
+| Item | Status |
+|---|---|
+| Preparation interpretation | Net margins (approved). League home field unchanged. |
+| Mechanisms | Offensive, defensive, balanced built as an opt-in test switch on `experiment/institutional-preparation-2026-12-10` (6 tests; default behaviour bit-identical, hash-checked). Defensive preparation reuses the existing channel with the opposite sign on the opposing offense, so no new engine mechanics. |
+| Calibration | Game-level, paired seeds, three venues, strengths, coaching strata: running (private results). Spatial confirmation of any candidate still required before any proposal. |
+| Spatial home-field check | Running at low priority; resumable. |
