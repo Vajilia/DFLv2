@@ -248,3 +248,13 @@ Failed runs stay failed. Candidate, `tools/vtest/PIN` and acceptance criteria ar
 | Sacramento reporting | Spoiler-free from now on: five qualitative answers only. Report tool changed accordingly; detail restricted. Branch `experiment/sacramento-scouting-2026-12-09`. |
 | Multiseason benchmarks (1, 3, 10, 25 seasons) | Authorized, not started; the two available cores are in use by stage 2. |
 | Everything else | Unchanged. See `docs/OWNER_DECISIONS_2026-12-10.md` addendum. |
+
+## Owner update (2026-12-10, third message)
+
+| Item | Status |
+|---|---|
+| Private storage of Sacramento detail | **Done in the workspace** (outside the repository, permissions restricted, hash manifest committed on the experiment branch). Durability beyond the workspace is an open owner decision (options C and E in `docs/COMPUTE_OPTIONS_2026-12-10.md`). |
+| Resumable runner `tools/jobrunner.py` | Tested (7 tests); used by Stage 2; copied here for benchmarks. |
+| Sacramento Stage 2 | Running on the runner; not complete. Stage 1 conclusion: inconclusive. |
+| Benchmarks (1, 3, 10, 25 seasons) | Not started; will take the runner's lease so nothing competes. |
+| Compute options | Presented; nothing purchased. |

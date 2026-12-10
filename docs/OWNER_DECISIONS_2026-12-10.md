@@ -53,3 +53,10 @@ Records and feeds (design, drive discrepancy, identity, combined view, transacti
 * **Assets:** feed colors approved as temporary fallbacks only; franchise-specific patterns, motifs, logos, palettes, number styles, gloves, cleats and field decorations must be accommodated; shared renderer retained.
 * **Viewer, multiseason benchmarks (1, 3, 10, 25, then 100 once authorized), historical records, validation gate, autonomy and the no-viewing-league rule:** unchanged from the earlier message; measured pacing accepted as reasonable.
 * **Lapse recorded:** a spreadsheet made before this message showed exact Sacramento figures. It has been rewritten to the five qualitative answers. The stage 1 detail also remains in git history of the experiment branch; it is not repeated in any owner-facing file.
+
+## Addendum: third owner message, 2026-12-10 (morning)
+
+* **Repository history:** do not rewrite Git history. A directory in a public repository is not confidential, so detailed Sacramento results now live privately outside GitHub; only spoiler-free assessments, methodology, test code and reproducibility instructions are committed. Reports, logs and spreadsheets must not disclose exact averages. Five-answer format continues.
+* **Execution reliability:** make long experiments persistent, resumable, checkpointed, corruption-aware, duplicate-proof and isolated from benchmarks, using existing resources; present options, costs and benefits before any purchase (see `docs/COMPUTE_OPTIONS_2026-12-10.md`).
+* **Conclusions:** inconclusive / insufficient / ineffective, kept distinct; pre-registration preserved; exploratory findings separated from independent validation; no retrospective changes to criteria; targets unchanged; no steering mechanisms.
+* **Parallel work:** Sacramento must not block narrative, records and feeds, asset infrastructure, viewer (within the validation gate), multiseason archive, recovery and publication, storage. Benchmarks run under controlled conditions. Franchise identities are being developed by the owner, ChatGPT and his daughter.
