@@ -45,12 +45,18 @@ def generate(journal, closes=(1, 2)):
 JOURNAL = BASE = BYGID = None
 
 
+JOURNAL_IDENT = {}
+
+
 def setUpModule():
     """Build the synthetic league and the baseline narrative once (about 25 seconds); done here so that merely importing the module (test discovery) costs nothing."""
     global JOURNAL, BASE, BYGID
-    JOURNAL = L.build()
+    JOURNAL = L.build_with_league_activity()
     BASE = generate(JOURNAL)
-    BYGID = {r["data"]["gid"]: r for r in JOURNAL.rows}
+    BYGID = {r["data"]["gid"]: r for r in JOURNAL.rows if r["kind"] == "game"}
+    for r in JOURNAL.rows:
+        if r["kind"] == "identity":
+            JOURNAL_IDENT.setdefault(r["data"]["id"], r["data"]["name"])
 
 
 def tearDownModule():
@@ -173,7 +179,7 @@ class Traceability(unittest.TestCase):
                 if c["tag"] != "fact":
                     continue
                 self.assertTrue(c["src"], it["id"])
-                got = []
+                got, txvals = [], []
                 for s in c["src"]:
                     if s["t"] == "box":
                         node = BYGID[s["gid"]]["data"]["box"]
@@ -192,12 +198,33 @@ class Traceability(unittest.TestCase):
                                 a, b, t = a + x[0], b + x[1], t + x[2]
                         self.assertEqual(c["vals"], [a, b, t])
                         got = c["vals"]
+                    elif s["t"] == "tx":
+                        row = next(r for r in JOURNAL.rows if r["kind"] == "transaction" and r["data"].get("event") == s["event"])
+                        self.assertLessEqual(row["step"], it["horizon"])
+                        txvals.append(list(row["data"]["gives"][s["side"]]))
+                    elif s["t"] == "award":
+                        row = next(r for r in JOURNAL.rows if r["kind"] == "award" and r["step"] == s["step"] and r["data"]["award"] == s["award"])
+                        self.assertLessEqual(row["step"], it["step"])
+                        recs = row["data"]["recipients"]
+                        if isinstance(c["vals"][0], str):
+                            self.assertEqual(c["vals"][1], len([p for p in recs if p["club"] == c["vals"][0]]))
+                        else:
+                            self.assertEqual(c["vals"], [len(recs), len({p["club"] for p in recs})])
+                        got = c["vals"]
                     elif s["t"] == "item":
                         ref = by_id[s["id"]]
                         self.assertEqual(ref["outlet"], it["outlet"])
                         self.assertIn(ref["kind"], ("prediction", "resolution"))
                         self.assertLessEqual(ref["step"], it["step"])
                         got = c["vals"]
+                    else:
+                        self.fail(f"unhandled source type {s['t']}")
+                if txvals and c.get("derive") != "counts":
+                    self.assertEqual(c["vals"], txvals, (it["id"], c["text"]))
+                    names = {p: (JOURNAL_IDENT.get(p) or "an unnamed player") for side in txvals for p in side}
+                    for p, n in names.items():
+                        if p in c["vals"][0] + (c["vals"][1] if len(c["vals"]) > 1 else []):
+                            self.assertIn(n, c["text"], (it["id"], c["text"]))
                 if c["src"][0]["t"] == "box":
                     self.assertEqual(c["vals"], got)
                     if c.get("derive") == "sum_pairs":
@@ -210,6 +237,8 @@ class Traceability(unittest.TestCase):
                                 self.assertIn(str(v), c["text"], (it["id"], c["text"]))
                 checked += 1
         self.assertGreater(checked, 3000)
+        kinds = {i["kind"] for i in BASE}
+        self.assertTrue({"recap", "weekly", "prediction", "resolution", "trade", "honors"} <= kinds, kinds)
 
     def test_tags_and_labels(self):
         for it in BASE:
@@ -295,6 +324,53 @@ class Outlets(unittest.TestCase):
                 self.assertEqual(len(sentences), len(set(sentences)))
 
 
+class LeagueActivity(unittest.TestCase):
+    def test_trades_are_covered_by_the_desks_that_own_them(self):
+        trades = [i for i in BASE if i["kind"] == "trade"]
+        self.assertGreater(len(trades), 20)
+        loyal = {o["id"]: set(o["loyal"]) for o in OUTLETS}
+        for t in trades:
+            clubs = set(t["subject"]["clubs"])
+            if t["outlet"].startswith("div-"):
+                self.assertTrue(clubs & loyal[t["outlet"]], t["id"])
+        self.assertTrue({"div-"} <= {t["outlet"][:4] for t in trades})
+        # a trade is covered by several desks but not by all eleven; and never before it happened
+        by_event = {}
+        for t in trades:
+            by_event.setdefault(t["subject"]["event"], set()).add(t["outlet"])
+        self.assertTrue(all(len(v) < 11 for v in by_event.values()))
+        for t in trades:
+            ev = next(r for r in JOURNAL.rows if r["kind"] == "transaction" and r["data"].get("event") == t["subject"]["event"])
+            self.assertEqual(t["step"], ev["step"])
+
+    def test_trade_stories_make_no_valuations(self):
+        for t in (i for i in BASE if i["kind"] == "trade"):
+            self.assertEqual({c["tag"] for c in t["claims"]}, {"fact"})
+            self.assertNotRegex(t["text"], r"(?i)\b(steal|fleece|win the trade|lopsided|better player|worth)\b")
+
+    def test_honors_appear_at_the_step_they_became_public(self):
+        hon = [i for i in BASE if i["kind"] == "honors"]
+        self.assertGreater(len(hon), 8)
+        self.assertEqual({i["step"] for i in hon}, {J.step_id(s, w, "7post") for s in (1, 2) for w in (97, 98)})
+        self.assertTrue(any(i["outlet"] == "league" for i in hon))
+        self.assertTrue(any(i["outlet"].startswith("div-") for i in hon))
+
+    def test_a_later_trade_changes_nothing_published_before_it(self):
+        ev = next(r for r in JOURNAL.rows if r["kind"] == "transaction" and r["data"]["type"] == "trade" and r["data"]["week"] == 3)
+        changed = J.Journal()
+        for r in JOURNAL.rows:
+            d = json.loads(json.dumps(r["data"]))
+            if r["kind"] == "transaction" and d.get("event") == ev["data"]["event"]:
+                d["gives"] = {"club": [], "to_club": d["gives"]["club"] + d["gives"]["to_club"]}
+            changed.append(r["step"], r["kind"], r["season"], d)
+        other = generate(changed)
+        before_a = [i for i in BASE if i["step"] < ev["step"]]
+        before_b = [i for i in other if i["step"] < ev["step"]]
+        self.assertGreater(len(before_a), 100)
+        self.assertEqual(strip(before_a), strip(before_b))
+        self.assertNotEqual(strip([i for i in BASE if i["step"] >= ev["step"]]), strip([i for i in other if i["step"] >= ev["step"]]))
+
+
 class Memory(unittest.TestCase):
     def test_a_call_is_revisited_and_remembered_across_the_season_boundary(self):
         preds = [i for i in BASE if i["kind"] == "prediction"]
@@ -338,15 +414,17 @@ class Archive(unittest.TestCase):
     def test_append_only_and_content_addressed(self):
         d = tempfile.mkdtemp(dir=TMP)
         a = A.Archive(os.path.join(d, "n.db"))
-        body = {k: v for k, v in BASE[10].items() if k != "id"}
-        got = a.add(body)
-        self.assertEqual(got["id"], BASE[10]["id"])
-        with self.assertRaises(A.ArchiveError):
-            a.add(body)
-        early = dict(body, step=J.step_id(1, 1, "0pre"), headline="earlier")
-        with self.assertRaises(A.ArchiveError):
-            a.add(early)
-        a.close()
+        body = {k: v for k, v in BASE[-1].items() if k != "id"}
+        try:
+            got = a.add(body)
+            self.assertEqual(got["id"], BASE[-1]["id"])
+            with self.assertRaises(A.ArchiveError):
+                a.add(body)
+            early = dict(body, step=J.step_id(1, 1, "0pre"), headline="earlier")
+            with self.assertRaises(A.ArchiveError):
+                a.add(early)
+        finally:
+            a.close()
 
     def test_items_are_ordered_in_history(self):
         steps = [i["step"] for i in BASE]

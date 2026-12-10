@@ -1,6 +1,6 @@
 """Generate the narrative for a finished (or partly finished) journal, in the order the league's history happened, and append it to the narrative archive.
 
-Per week, for each segment A, B, C in turn:
+Per week: first the week's trades (the league's activities before Saturday, step 0pre), then for each segment A, B, C in turn:
   1. grow the slice to the horizon before the segment's games (physically: rows appended; nothing later exists in the file),
   2. one worker call per game of the segment (each is given that game's own row only),
   3. grow the slice to the segment's close; after the week's last segment, one segment call (the week in review, and predictions).
@@ -73,23 +73,37 @@ def run(journal, archive_path, workdir, clubs, outlets, close_seasons=()):
         by_seg = {}
         for r in games:
             by_seg.setdefault(H.segment_key(r["step"]), []).append(r)
-        seasons = sorted({k[0] for k in order})
+        trade_weeks = {(r["season"], r["data"]["week"]) for r in journal.rows if r["kind"] == "transaction" and r["data"]["type"] == "trade"}
+        seasons = sorted({k[0] for k in order} | {s for s, _ in trade_weeks})
         for season in seasons:
-            for key in [k for k in order if k[0] == season]:
-                rows = sorted(by_seg[key], key=lambda r: (r["step"], r["data"]["gid"]))
-                hz = H.horizon_before(rows[0]["step"])
-                feeder.advance(journal, hz)
-                worker.call({"op": "sync", "horizon": hz})
-                for r in rows:
-                    out = worker.call({"op": "game", "own": r, "memory": memory(H.horizon_before(r["step"]))})
+            weeks = sorted({k[1] for k in order if k[0] == season} | {w for s, w in trade_weeks if s == season})
+            for week in weeks:
+                if (season, week) in trade_weeks:                                  # the week's league activities, published before Saturday
+                    pre = J.step_id(season, week, "0pre")
+                    feeder.advance(journal, pre)
+                    worker.call({"op": "sync", "horizon": pre})
+                    out = worker.call({"op": "pre", "season": season, "week": week, "memory": memory(pre)})
                     archive(out["items"])
-                close = H.segment_close(rows[0]["step"])
-                feeder.advance(journal, close)
-                worker.call({"op": "sync", "horizon": close})
-                if key == [k for k in order if k[:2] == key[:2]][-1]:           # the week's last segment: its hard gate closes the week
-                    out = worker.call({"op": "segment", "season": key[0], "week": key[1], "seg": key[2], "memory": memory(close)})
-                    archive(out["items"])
+                for key in [k for k in order if k[:2] == (season, week)]:
+                    rows = sorted(by_seg[key], key=lambda r: (r["step"], r["data"]["gid"]))
+                    hz = H.horizon_before(rows[0]["step"])
+                    feeder.advance(journal, hz)
+                    worker.call({"op": "sync", "horizon": hz})
+                    for r in rows:
+                        out = worker.call({"op": "game", "own": r, "memory": memory(H.horizon_before(r["step"]))})
+                        archive(out["items"])
+                    close = H.segment_close(rows[0]["step"])
+                    feeder.advance(journal, close)
+                    worker.call({"op": "sync", "horizon": close})
+                    if key == [k for k in order if k[:2] == key[:2]][-1]:           # the week's last segment: its hard gate closes the week
+                        out = worker.call({"op": "segment", "season": key[0], "week": key[1], "seg": key[2], "memory": memory(close)})
+                        archive(out["items"])
             if season in close_seasons:
+                rings = J.step_id(season, J.RING_STEP_WEEK, "7post")                 # the Ambassador Bowl's close: Tour rings become public
+                feeder.advance(journal, rings)
+                worker.call({"op": "sync", "horizon": rings})
+                out = worker.call({"op": "honors", "season": season, "step": rings, "memory": memory(rings)})
+                archive(out["items"])
                 end = J.step_id(season, 98, "7post")
                 feeder.advance(journal, end)
                 worker.call({"op": "sync", "horizon": end})

@@ -99,3 +99,28 @@ def altered(journal, gid, home_points, away_points):
             d["final"] = b["final"]
         out.append(r["step"], r["kind"], r["season"], d)
     return out
+
+
+def build_with_league_activity(seasons=2, weeks=8, seed=1):
+    """The synthetic games plus real transaction rows (a ledger-only league's first four weeks, in season 1) and real honors rows (season 3's, relabelled to season 1 and 2 so that
+    they fall inside the synthetic seasons). Fixtures: tests/fixtures/journal_v1."""
+    import gzip
+    import json
+    games = build(seasons, weeks, seed)
+    fx = os.path.join(ROOT, "tests", "fixtures", "journal_v1")
+    with gzip.open(os.path.join(fx, "ledger_excerpt.json.gz")) as f:
+        led = json.loads(f.read())
+    tx = J.from_ledger_events(led["events"], led["abbr"], lambda pid: tuple(led["identity"].get(str(pid), (None, None))) if str(pid) in led["identity"] else None)
+    with gzip.open(os.path.join(fx, "honors_excerpt.json.gz")) as f:
+        docs = json.loads(f.read())
+    hon = J.Journal()
+    for season in range(1, seasons + 1):
+        relabelled = []
+        for d in docs:
+            d = dict(d)
+            d["season"] = season
+            relabelled.append(d)
+        for r in J.from_honors_docs(relabelled).rows:
+            if r["data"]["award"] in ("tour_ring", "tiara") and r["season"] == season and not any(x["step"] == r["step"] and x["data"]["award"] == r["data"]["award"] for x in hon.rows):
+                hon.append(r["step"], r["kind"], r["season"], r["data"])
+    return J.merge(games, tx, hon)

@@ -3,7 +3,9 @@ receives the full journal, the archive of games, the ledger or the simulation. O
   {"op": "sync", "horizon": step}                       read the rows appended to the slice since the last sync
   {"op": "game", "own": <game row>, "memory": {outlet id: memory}}      stories about one game (the slice plus that game's own row)
   {"op": "segment", "season", "week", "seg", "memory": {...}}           a segment summary, after its hard gate (and any calls made then)
-  {"op": "close", "season", "step", "memory": {...}}                     the season's calls revisited
+  {"op": "pre", "season", "week", "memory": {...}}                       the week's trades (the league's activities before Saturday)
+  {"op": "honors", "season", "step", "memory": {...}}                    the honors that became public at that step
+  {"op": "close", "season", "step", "memory": {...}}                     the season's calls revisited, and the honors of the year's close
   {"op": "quit"}
 Run as: python -I -c "import sys; sys.path.insert(0, SRC); from dflnews import worker; worker.main(SLICE, CONFIG)".
 """
@@ -48,10 +50,22 @@ def main(slice_path, config_path, stdin=None, stdout=None):
                 for o in outlets:
                     items += E.weekly(reader, o, msg["season"], msg["week"], msg["seg"], msg["memory"].get(o["id"], {}), clubs)
                 reply({"items": items})
+            elif op == "pre":
+                items = []
+                for o in outlets:
+                    items += E.trades(reader, o, msg["season"], msg["week"], msg["memory"].get(o["id"], {}), clubs)
+                reply({"items": items})
+            elif op == "honors":
+                items = []
+                for o in outlets:
+                    items += E.honors(reader, o, msg["season"], msg["step"], msg["memory"].get(o["id"], {}), clubs)
+                reply({"items": items})
             elif op == "close":
                 items = []
                 for o in outlets:
-                    items += E.resolutions(reader, o, msg["season"], msg["step"], msg["memory"].get(o["id"], {}), clubs)
+                    m = msg["memory"].get(o["id"], {})
+                    items += E.resolutions(reader, o, msg["season"], msg["step"], m, clubs)
+                    items += E.honors(reader, o, msg["season"], msg["step"], m, clubs)
                 reply({"items": items})
             else:
                 reply({"error": f"unknown op {op!r}"})

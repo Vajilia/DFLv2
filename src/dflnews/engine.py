@@ -342,3 +342,88 @@ def resolutions(reader, outlet, season, close_step, memory, clubs):
                   opinion(verdict, [1])]
         out.append(item(outlet, "resolution", season, close_step, close_step, {"prediction": pred["id"], "club": club, "right": right}, f"{club_name(clubs, club)}: the call, revisited ({'right' if right else 'wrong'})", claims))
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- trades (personnel)
+def _people(reader, pids):
+    """'Name', 'Name and Name', 'Name, Name and Name' (a name that was withheld becomes 'an unnamed player'); returns (text, names)."""
+    names = []
+    for pid in pids:
+        ident = reader.identity(pid)
+        names.append(ident["name"] if ident and ident["name"] else "an unnamed player")
+    if not names:
+        return "no players", []
+    if len(names) == 1:
+        return names[0], names
+    return ", ".join(names[:-1]) + " and " + names[-1], names
+
+
+def trades(reader, outlet, season, week, memory, clubs):
+    """One factual story per trade the desk covers: a division desk covers every trade of its own clubs; a conference desk those between clubs of different divisions; the league desk
+    trades of four or more players. Stories hold only what the transaction record holds (players, clubs); no valuations, no motives."""
+    step = J.step_id(season, week, "0pre")
+    tone = outlet["traits"]["tone"]
+    out = []
+    for r in reader.trades(season, week):
+        d = r["data"]
+        a, b = d["club"], d["to_club"]
+        ga, gb = d["gives"]["club"], d["gives"]["to_club"]
+        n = len(ga) + len(gb)
+        if outlet["scope"] == "division":
+            if not ({a, b} & set(outlet["loyal"])):
+                continue
+        elif outlet["scope"] == "conference":
+            ca, cb = clubs.get(a), clubs.get(b)
+            if not ({a, b} & set(outlet["loyal"])) or (ca and cb and ca["division"] == cb["division"]):
+                continue
+        elif n < 4:
+            continue
+        ta, ma = _people(reader, ga)
+        tb, mb = _people(reader, gb)
+        verb = {"measured": "traded", "exuberant": "shipped", "dry": "dealt", "stern": "traded", "warm": "sent"}[tone]
+        claims = [fact(f"{club_name(clubs, a)} {verb} {ta} to {club_name(clubs, b)}.", [{"t": "tx", "event": d["event"], "side": "club"}], [list(ga)]),
+                  fact(f"{club_name(clubs, b)} sent {tb} to {club_name(clubs, a)}." if gb else f"{club_name(clubs, b)} sent no players in return.", [{"t": "tx", "event": d["event"], "side": "to_club"}], [list(gb)])]
+        if len(ga) != len(gb):
+            more, fewer = (a, b) if len(ga) > len(gb) else (b, a)
+            claims.append(fact(f"{club_name(clubs, more)} sent out {max(len(ga), len(gb))} player{'' if max(len(ga), len(gb)) == 1 else 's'} and took back {min(len(ga), len(gb))}.",
+                               [{"t": "tx", "event": d["event"], "side": "club"}, {"t": "tx", "event": d["event"], "side": "to_club"}], [list(ga), list(gb)], derive="counts"))
+        out.append(item(outlet, "trade", season, step, step, {"event": d["event"], "clubs": [a, b]}, f"{club_name(clubs, a)} and {club_name(clubs, b)} make a trade", claims))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- honors (year close)
+def honors(reader, outlet, season, close_step, memory, clubs):
+    """Stories about the honors that became public at step `close_step` (Tour rings at the Ambassador Bowl's close, the Tiara at the year's close). League desk: every honor. Division
+    and conference desks: honors that went to their own clubs."""
+    out = []
+    for r in reader.awards():
+        if r["season"] != season or r["step"] != close_step or r["data"]["award"] not in ("tour_ring", "tiara"):
+            continue
+        d = r["data"]
+        recs = d["recipients"]
+        by_club = {}
+        for p in recs:
+            by_club.setdefault(p["club"], []).append(p)
+        src = [{"t": "award", "step": r["step"], "award": d["award"], "year": d["year"]}]
+        if outlet["scope"] == "league":
+            mine = sorted(by_club)
+        else:
+            mine = sorted(c for c in by_club if c in outlet["loyal"])
+        if not mine:
+            continue
+        title = "Tiara" if d["award"] == "tiara" else "Ambassador Tour ring"
+        claims = []
+        if outlet["scope"] == "league":
+            if d["award"] == "tiara":
+                claims.append(fact(f"The {d['year']} Tiara went to {club_name(clubs, mine[0])}: {len(recs)} recipients." if len(by_club) == 1 else f"The {d['year']} Tiara went to {len(recs)} recipients from {len(by_club)} clubs.",
+                                   src, [len(recs), len(by_club)]))
+            else:
+                claims.append(fact(f"The {d['year']} Ambassador Tour rings went to {len(recs)} recipients from {len(by_club)} clubs.", src, [len(recs), len(by_club)]))
+        else:
+            for c in mine:
+                ps = sorted(by_club[c], key=lambda p: (p.get("id") is None, p.get("id") or 0, p.get("name") or ""))      # players first; staff entries carry a role and no id
+                nm = [p["name"] for p in ps[:3] if p.get("name")]
+                tail = f", including {', '.join(nm)}" if nm else ""
+                claims.append(fact(f"{len(ps)} {club_name(clubs, c)} recipient{'s' if len(ps) != 1 else ''} received the {d['year']} {title}{tail}.", src, [c, len(ps)]))
+        out.append(item(outlet, "honors", season, r["step"], r["step"], {"award": d["award"], "year": d["year"]}, f"The {d['year']} {title}", claims))
+    return out

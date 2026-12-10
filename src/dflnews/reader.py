@@ -23,6 +23,8 @@ class Reader:
         self._pair = {}       # frozenset({a, b}) -> regular-season game rows, every season
         self._week = {}       # (season, week) -> game rows of every stat group
         self._tx = {}         # (season, club) -> transaction rows
+        self._trades = {}     # (season, week) -> trade rows
+        self._ident = {}      # player id -> {name, pos}, the first identity row wins
         self._awards = []
 
     def sync(self, horizon):
@@ -54,6 +56,10 @@ class Reader:
         elif k == "transaction":
             for c in {d["club"], d.get("to_club")} - {None}:
                 self._tx.setdefault((r["season"], c), []).append(r)
+            if d["type"] == "trade":
+                self._trades.setdefault((r["season"], d["week"]), []).append(r)
+        elif k == "identity":
+            self._ident.setdefault(d["id"], {"name": d["name"], "pos": d["pos"]})
         elif k == "award":
             self._awards.append(r)
 
@@ -93,6 +99,13 @@ class Reader:
 
     def awards(self):
         return list(self._awards)
+
+    def trades(self, season, week):
+        return list(self._trades.get((season, week), ()))
+
+    def identity(self, pid):
+        """{name, pos} as first made public, or None; a name that was withheld is None."""
+        return self._ident.get(pid)
 
     def transactions(self, club, season):
         return list(self._tx.get((season, club), ()))
