@@ -49,3 +49,15 @@ The engine's play-level mode is a proxy for the default 22-player engine. Eight 
 ## Not done
 
 Adoption. After the recommendation I stop and wait for your approval; an adopted setting would then go through regression testing and revalidation on a new candidate.
+
+## Addendum, 2026-12-10: the owner's calibration targets (kept separate from the criteria above)
+
+The owner's direction of 2026-12-10 gives calibration **targets**, not rigid thresholds for a small sample: Sacramento's average regular-season win percentage 50 to 60 percent; annual title probability about 7 percent; exile frequency below the league average (one club in six is exiled each year, 16.7 percent, so about one in six clubs sits out); salary cap and gameplay unchanged. A title rate of 20 percent was called far too dominant.
+
+How this relates to what was registered above, stated plainly so the experiment is not redefined after the fact:
+
+* The **original criteria stand as registered**: "meaningful" (win percentage +3.0 points with an interval above zero, and playoff rate +8 points) and "not guaranteed" (title rate at most 20 percent, playoff rate at most 80 percent, at most 10 percent of leagues at 75 percent or better). They are evaluated on stage-1 and validation data exactly as written, and the outcome against them is reported as such, including a failure.
+* The owner targets are a **second, separate reading** of the same data. The 20 percent bound registered above is far looser than the owner's view of acceptable (7 percent target), so a setting can pass "not guaranteed" and still miss the owner's targets. Both readings are reported side by side; neither replaces the other.
+* With 24 seeds per arm and 6 analysis years, a title rate near 7 percent is estimated from roughly 144 league years per arm, which gives an interval of several points either side. That is too wide to tune to a target, so the intended path is: report stage 1 with its uncertainty, then run further independent seeds (930001 and up) and a longer horizon at the arms of interest, and recommend the smallest multiplier whose interval is consistent with the targets. If the data cannot separate candidate multipliers, I say so rather than choosing one.
+* Confirmation on the default 22-player engine at the recommended setting is still required before adoption, and aggregates only are reported (no individual simulated season is described).
+* Nothing is adopted without the owner's final approval.
