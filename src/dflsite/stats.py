@@ -42,6 +42,12 @@ TEAM_KEYS = ("points", "td", "plays", "drives", "first_downs", "third_att", "thi
 
 GROUPS = {"regular": "regular", "playoff": "postseason", "coronation": "postseason", "tour": "tour", "bowl": "bowl"}
 GROUP_ORDER = ("regular", "postseason", "tour", "bowl")
+CAREER_VIEWS = GROUP_ORDER + ("combined",)     # "combined" is an optional view (all four added together); it is never a stored group, and "regular" is the default
+DEFAULT_VIEW = "regular"
+
+
+def _in_view(view, grp):
+    return view == "combined" or view == grp
 
 
 class StatsError(Exception):
@@ -211,21 +217,43 @@ def _gain_class(t):
 
 def drive_rows(rec):
     """The possessions of a game as lists of play-table rows: a possession opens on a snap, punt or field-goal row of a team that does not hold the
-    ball, and a kickoff closes it. Scoring rows attach to the scoring team's open possession; a return touchdown opens none."""
-    out, cur = [], None
+    ball, and a kickoff closes it. Scoring rows attach to the scoring team's open possession; a return touchdown opens none.
+
+    The engine counts a possession from the moment a team receives the ball, so a team that receives it and has no snap before the half or the game
+    ends still has a possession. Its rows are only penalties, timeouts or injuries (no snap), and they come after the other team's last possession
+    and before the next kickoff or the end of the table; such a tail is one possession with no plays (found by investigating the one test game
+    whose drives did not reconcile: the engine had counted ten, the snaps showed nine)."""
+    out, cur, last, tail = [], None, None, []
+
+    def scored(d):
+        r = d["rows"][-1]
+        return r["kind"] in ATTACH_ROWS or (r["kind"] == "field goal" and r.get("detail", [""])[0] == "good")
+
+    def flush():
+        nonlocal tail
+        if last is not None and not scored(last) and tail and tail[0].get("off") in (0, 1) and tail[0]["off"] != last["off"] and all(r.get("off") == tail[0]["off"] for r in tail):
+            out.append({"off": tail[0]["off"], "rows": list(tail)})
+        tail = []
+
     for t in rec["table"]:
         k = t["kind"]
         if k in OPEN_ROWS:
+            tail = []
             if cur is None or cur["off"] != t["off"]:
                 cur = {"off": t["off"], "rows": []}
                 out.append(cur)
             cur["rows"].append(t)
+            last = cur
         elif k in ATTACH_ROWS:
             team = t.get("team", t.get("off"))
             if cur is not None and cur["off"] == team and t.get("detail") != ["defense"]:
                 cur["rows"].append(t)
         elif k == "kickoff":
+            flush()
             cur = None
+        else:
+            tail.append(t)
+    flush()
     return out
 
 
@@ -465,17 +493,19 @@ def player_document(pid, accum, ident, league_id=None):
     for season in sorted(seasons):
         doc["seasons"][str(season)] = {g: {"games": s["g"], "clubs": s["clubs"], "stats": {k: s["stats"][k] for k in STAT_KEYS if k in s["stats"]}}
                                        for g, s in sorted(seasons[season].items(), key=lambda kv: GROUP_ORDER.index(kv[0]))}
-    for grp in GROUP_ORDER:
+    for view in CAREER_VIEWS:
         tot, games = {}, 0
         for season in seasons:
-            s = seasons[season].get(grp)
-            if not s:
-                continue
-            games += s["g"]
-            for k, v in s["stats"].items():
-                tot[k] = max(tot.get(k, 0), v) if k in MAX_KEYS else num(tot.get(k, 0) + v)
+            for grp, s in seasons[season].items():
+                if not _in_view(view, grp):
+                    continue
+                games += s["g"]
+                for k, v in s["stats"].items():
+                    tot[k] = max(tot.get(k, 0), v) if k in MAX_KEYS else num(tot.get(k, 0) + v)
         if games:
-            doc["career"][grp] = {"games": games, "seasons": sum(1 for s in seasons.values() if grp in s), "stats": {k: tot[k] for k in STAT_KEYS if k in tot}}
+            doc["career"][view] = {"games": games, "seasons": sum(1 for s in seasons.values() if any(_in_view(view, g) for g in s)),
+                                   "stats": {k: tot[k] for k in STAT_KEYS if k in tot}}
+    doc["default_career_view"] = DEFAULT_VIEW
     return doc
 
 
@@ -562,13 +592,13 @@ def build_release(games, teams, ident, league_id, events):
             if any(grp in v.get(season, {}) for v in accum.players.values()):
                 doc["groups"][grp] = leaders(accum, season, grp, ident)
         files[f"leaders/S{season:03d}.json"] = canonical(doc)
-    career = {"format": FORMAT, "format_version": VERSION, "kind": "career_leaders", "groups": {}}
-    for grp in GROUP_ORDER:
+    career = {"format": FORMAT, "format_version": VERSION, "kind": "career_leaders", "default_view": DEFAULT_VIEW, "groups": {}}
+    for grp in CAREER_VIEWS:
         rows = {}
         for cat, label, key in LEADER_CATEGORIES:
             vals = []
             for pid, seasons in accum.players.items():
-                tot = sum(s[grp]["stats"].get(key, 0) for s in seasons.values() if grp in s)
+                tot = sum(g["stats"].get(key, 0) for s in seasons.values() for gname, g in s.items() if _in_view(grp, gname))
                 if tot > 0:
                     vals.append((tot, pid))
             vals.sort(key=lambda r: (-r[0], (ident.get(r[1]) or {}).get("name") or "~", r[1]))

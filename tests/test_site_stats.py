@@ -5,8 +5,7 @@ only allowlisted keys and no hidden-data words; a release is deterministic and i
 mixed; players that cannot be placed on a side are listed as unattributed rather than assigned.
 
 The fixture (tests/fixtures/stats_v1/games.json.gz) holds eleven decoded game records, five from the play engine and six from the spatial engine.
-The spatial ones were renamed from season 1 to season 2 so both can sit in one league. One spatial game (S002/reg:w01:g16) is the known case whose
-drives do not reconcile with the team totals.
+The spatial ones were renamed from season 1 to season 2 so both can sit in one league. One spatial game (S002/reg:w01:g16) holds a possession with no snap.
 """
 import copy
 import gzip
@@ -29,7 +28,7 @@ import export_stats  # noqa: E402
 with gzip.open(os.path.join(ROOT, "tests", "fixtures", "stats_v1", "games.json.gz")) as _f:
     GAMES = json.loads(_f.read())
 
-UNRECONCILED = "S002/reg:w01:g16"
+ZERO_SNAP_GAME = "S002/reg:w01:g16"      # the engine counted a possession that had no snap (half ended on a return penalty)
 
 
 def teams_for(games):
@@ -70,7 +69,7 @@ class Reconciliation(unittest.TestCase):
             self.assertTrue(c["scoring_matches_final"], g["gid"])
             self.assertTrue(c["yards_match_team"], g["gid"])
             self.assertTrue(c["plays_match_team"], g["gid"])
-            self.assertEqual(c["drives_match_team"], g["gid"] != UNRECONCILED, g["gid"])
+            self.assertTrue(c["drives_match_team"], g["gid"])
 
     def test_box_score_totals_equal_the_recorded_team_lines(self):
         for g in GAMES:
@@ -86,15 +85,35 @@ class Reconciliation(unittest.TestCase):
     def test_drive_count_and_results_when_present(self):
         for g in GAMES:
             b = box(g)
-            if g["gid"] == UNRECONCILED:
-                self.assertIsNone(b["drives"], "a drive list that does not reconcile is withheld, not guessed")
-                continue
             self.assertTrue(b["drives"])
             self.assertEqual(len(b["drives"]), g["stats"][0]["drives"] + g["stats"][1]["drives"], g["gid"])
             # touchdowns scored on returns belong to no offensive possession, so drive touchdowns can only be fewer than the team touchdowns
             self.assertLessEqual(sum(1 for d in b["drives"] if d["result"] == "touchdown"), g["stats"][0]["td"] + g["stats"][1]["td"], g["gid"])
             for d in b["drives"]:
                 self.assertIn(d["result"], S.DRIVE_RESULTS)
+
+    def test_a_possession_with_no_snap_is_counted_as_the_engine_counts_it(self):
+        g = next(x for x in GAMES if x["gid"] == ZERO_SNAP_GAME)
+        drives = box(g)["drives"]
+        self.assertEqual(len(drives), g["stats"][0]["drives"] + g["stats"][1]["drives"])
+        empty = [d for d in drives if d["plays"] == 0]
+        self.assertEqual(len(empty), 1)
+        self.assertEqual(empty[0]["result"], "end of half")
+
+    def test_timeouts_after_a_score_do_not_invent_a_possession(self):
+        g = copy.deepcopy(next(x for x in GAMES if x["gid"] == "S001/reg:w01:g01"))
+        rows = g["table"]
+        i = next(n for n, r in enumerate(rows) if r["kind"] == "extra point")
+        scorer = rows[i]["off"]
+        rows.insert(i + 1, {"kind": "timeout", "off": 1 - scorer, "period": rows[i]["period"], "clock": rows[i]["clock"], "down": 1, "dist": 10, "yl": 25, "detail": []})
+        base = next(x for x in GAMES if x["gid"] == "S001/reg:w01:g01")
+        self.assertEqual(len(S.drive_rows(g)), len(S.drive_rows(base)))
+
+    def test_a_drive_list_that_does_not_reconcile_is_withheld_not_guessed(self):
+        g = copy.deepcopy(GAMES[0])
+        g["stats"][0]["drives"] += 1
+        self.assertFalse(S.check_integrity(g)["drives_match_team"])
+        self.assertIsNone(box(g)["drives"])
 
     def test_a_tampered_team_total_is_reported_not_hidden(self):
         g = copy.deepcopy(GAMES[0])
@@ -188,10 +207,10 @@ class Release(unittest.TestCase):
         files, summary = release()
         self.assertEqual(summary["games"], len(GAMES))
         self.assertEqual(summary["seasons"], [1, 2])
-        self.assertEqual(summary["drives_withheld"], 1)
+        self.assertEqual(summary["drives_withheld"], 0)
         idx = json.loads(files["index.json"])
         self.assertEqual(len(idx["games"]), len(GAMES))
-        self.assertEqual(sum(1 for e in idx["games"] if not e["drives"]), 1)
+        self.assertEqual(sum(1 for e in idx["games"] if not e["drives"]), 0)
         for e in idx["games"]:
             self.assertEqual(S.hashlib.sha256(files[e["file"]]).hexdigest(), e["sha256"])
 
@@ -215,7 +234,8 @@ class Groups(unittest.TestCase):
                 doc = json.loads(body)
                 for groups in doc["seasons"].values():
                     self.assertTrue(set(groups) <= set(S.GROUP_ORDER))
-                self.assertTrue(set(doc["career"]) <= set(S.GROUP_ORDER))
+                self.assertTrue(set(doc["career"]) <= set(S.CAREER_VIEWS))
+                self.assertEqual(doc["default_career_view"], "regular")
 
     def test_career_totals_are_per_group_and_equal_the_sum_of_games(self):
         files, _ = release()
@@ -231,6 +251,27 @@ class Groups(unittest.TestCase):
         top = career["groups"]["regular"]["rushing_yards"]["rows"][0]
         self.assertEqual(top["value"], max(want.values()))
         self.assertEqual(want[top["id"]], top["value"])
+
+    def test_combined_career_view_is_the_sum_of_the_four_groups_and_regular_is_the_default(self):
+        files, _ = release()
+        career = json.loads(files["leaders/career.json"])
+        self.assertEqual(career["default_view"], "regular")
+        want = {}
+        for g in GAMES:
+            for pid, line in g["players"].items():
+                want[int(pid)] = want.get(int(pid), 0) + (line.get("rush_yds") or 0)
+        top = career["groups"]["combined"]["rushing_yards"]["rows"][0]
+        self.assertEqual(top["value"], max(want.values()))
+        # a player with games in more than one group has a combined total equal to the sum of her group totals
+        checked = 0
+        for rel, body in files.items():
+            if rel.startswith("players/"):
+                doc = json.loads(body)
+                if len(doc["career"]) > 2:
+                    parts = [v["games"] for k, v in doc["career"].items() if k != "combined"]
+                    self.assertEqual(doc["career"]["combined"]["games"], sum(parts))
+                    checked += 1
+        self.assertGreater(checked, 0)
 
     def test_season_leaders_ties_stay_inclusive_and_zero_is_never_listed(self):
         files, _ = release()

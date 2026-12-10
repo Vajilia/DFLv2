@@ -38,8 +38,9 @@ The last 4 releases are kept (`--keep`).
 
 ## Stat groups
 
-`regular`, `postseason` (playoff and coronation), `tour`, `bowl`. They are **never summed together**: every season and career figure is per group.
-Whether Tour and Bowl games count toward "career" totals is an owner decision (open); the format publishes them separately so either choice is possible.
+`regular`, `postseason` (playoff and coronation), `tour` (Ambassador Tour), `bowl` (Ambassador Bowl). Every stored figure is per group; groups are never summed in storage.
+Owner decision (2026-12-10): career leaderboards default to `regular` (`default_view` / `default_career_view`); each other group is available on its own; an optional
+`combined` career view adds all four groups together (`combined` is computed, never a stored group; maxima such as longest field goal take the maximum).
 
 ## Box score (`kind: box`)
 
@@ -48,7 +49,7 @@ Whether Tour and Bowl games count toward "career" totals is an owner decision (o
 
 **Integrity.** `integrity` reports four checks: scoring rows equal the final score; rush/pass/sack yards equal the team lines; play counts equal the
 team lines; counted possessions equal the recorded drive counts. `drives` is `null` and `scoring_by_period` is `null` (with a note) when their check fails.
-Across the 68 games of two generated test leagues, scoring, yards and plays reconcile in every game; drives fail in 1 game (withheld).
+Across the 68 games of two generated test leagues, scoring, yards, plays and drives reconcile in every game. (One game first failed the drive check; the cause is under "Drive results".)
 
 **Players.** A player is placed on a side only when the play table settles it by role (strict role rules); a recorded line with no settled side is listed under
 `unattributed` with a note. Every player with a recorded line is listed exactly once.
@@ -61,7 +62,10 @@ nearest earlier run, scramble or completion; a touchdown on a defensive or retur
 the same count (touchdowns, extra points, interceptions), the derived value equals the recorded value for every player in the 68 test games.
 
 **Drive results:** touchdown, field goal, missed field goal, safety, punt, interception, fumble lost, kneel, turnover on downs, end of half, end of
-regulation, end of game, other. Possessions open only on snaps, punts and field-goal attempts; return touchdowns belong to no offensive possession.
+regulation, end of game, other. Possessions open only on snaps, punts and field-goal attempts; return touchdowns belong to no offensive possession. The engine counts a possession from the moment a
+team receives the ball, so a team that receives it and has no snap before the half or game ends still has a possession of zero plays (rows: penalties, timeouts, injuries
+only). That was the one early mismatch (a return penalty as the half expired); the tail rule fixes it, only after a non-scoring possession of the other team, and is covered by tests.
+If a game's possessions still fail to match the recorded counts, the list is withheld.
 
 ## Leaders
 
