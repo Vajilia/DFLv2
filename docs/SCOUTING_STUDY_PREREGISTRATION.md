@@ -66,3 +66,5 @@ How this relates to what was registered above, stated plainly so the experiment 
 ## Addendum 2026-12-10 (owner update)
 
 Calibration targets now stated by the owner: regular-season win rate 50-60%, annual title probability about 7%, exile frequency below the league average, ordinary cap and gameplay rules unchanged. Natural volatility (title clusters, droughts, losing seasons, exile and rebuilding) is acceptable; no corrective mechanism may steer Sacramento toward preset outcomes. Owner-facing reports are limited to five qualitative answers (see `docs/SCOUTING_STATUS_OWNER.md`). The original criteria above are unchanged.
+
+Second addendum 2026-12-10: results are no longer committed; detailed results are kept privately outside the repository (git history of this branch still contains the Stage 1 write-up and is not rewritten). Conclusions are reported with the vocabulary in `docs/SCOUTING_STATUS_OWNER.md`, and every analysis is labelled as the pre-registered primary, the independent validation, or exploratory. The original criteria remain untouched.

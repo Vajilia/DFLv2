@@ -5,13 +5,14 @@
   python3 -I tools/scouting_study.py report /tmp/study/m*-s*.json
 
 `run` plays one disposable league with the shipped rules (profile "tight", standard cap) and the play-level engine, with only Sacramento's
-player-evaluation error scaled by `--mult`, and writes compact per-season facts for Sacramento and league-wide balance. `report` prints AGGREGATES
-ONLY (means over seeds and years, paired differences against the control arm, bootstrap intervals); it never prints a single league's seasons.
+player-evaluation error scaled by `--mult`, and writes compact per-season facts for Sacramento and league-wide balance. `report` prints only the owner-facing
+verdict words (no figures); full aggregates go to --detail-out, a private path outside the repository. `batch` runs a seed range resumably (see tools/jobrunner.py).
 Disposable leagues use seeds that are not the viewing league's; their files are kept outside the repository.
 """
 import argparse
 import glob
 import json
+import math
 import os
 import random
 import statistics as S
@@ -102,37 +103,104 @@ def report(a):
         row["league_sd_winpct"] = round(S.mean(S.mean(r["league_sd_winpct"] for r in runs[m][s]) for s in seeds), 4)
         out[str(m)] = row
     if a.detail_out:
+        if os.path.abspath(a.detail_out).startswith(ROOT + os.sep):
+            sys.exit("refusing to write detailed results inside the repository; use a private directory")
         with open(a.detail_out, "w") as f:
             json.dump(out, f, indent=1)
     print(json.dumps(_owner_summary(out, runs, a), indent=1))
     return 0
 
 
+def _binom_ci(k, n, alpha=0.05):
+    """Exact (Clopper-Pearson) interval for k events in n league-years. Used for the title target because titles are rare and a bootstrap over a few dozen leagues is unreliable."""
+    def pmf(i, p):
+        if p <= 0.0:
+            return 1.0 if i == 0 else 0.0
+        if p >= 1.0:
+            return 1.0 if i == n else 0.0
+        return math.exp(math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * math.log(p) + (n - i) * math.log(1 - p))
+
+    def cdf(x, p):                                 # P(X <= x)
+        return sum(pmf(i, p) for i in range(0, x + 1))
+
+    def solve(f, target):                          # f decreasing in p; find p with f(p) = target
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if f(mid) > target else (lo, mid)
+        return (lo + hi) / 2
+    lower = 0.0 if k == 0 else _cp_lower(k, n, alpha, cdf)
+    upper = 1.0 if k == n else solve(lambda p: cdf(k, p), alpha / 2)
+    return lower, upper
+
+
+def _cp_lower(k, n, alpha, cdf):
+    lo, hi = 0.0, 1.0
+    for _ in range(60):                            # P(X >= k | p) increases with p; want it equal to alpha/2
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if 1 - cdf(k - 1, mid) > alpha / 2 else (mid, hi)
+    return (lo + hi) / 2
+
+
 def _owner_summary(out, runs, a):
     """Spoiler-free verdicts only. The owner has asked not to see Sacramento's rates, frequencies or individual outcomes (2026-12-10).
-    Detail goes to --detail-out, for technical use. Reading rules (conventions of this report, not pre-registered):
-      effective: yes if the paired win-rate interval lies above zero; no if its upper end is below the pre-registered 'meaningful' threshold (+3.0 points); otherwise inconclusive.
-      objectives: judged on the treated arm against the owner's calibration targets (win 50-60%, exile below 1/6, title about 7%); 'undetermined' where the data cannot separate it."""
+    Detail goes to --detail-out, outside the repository. Reading rules below are conventions of this report, NOT part of the pre-registration, which is unchanged.
+    Conclusion (mechanism_effective), using the paired win-rate and playoff-rate intervals:
+      effective     the win-rate interval lies above zero (an advantage is evident) and the treated arm broadly meets the owner's targets;
+      excessive     an advantage is evident and the treated arm is stronger than the target range;
+      insufficient  an advantage is evident but the treated arm does not meet the targets;
+      ineffective   sufficient evidence of NO meaningful advantage: both upper ends are below the pre-registered thresholds (+3.0 win points, +8 playoff points);
+      inconclusive  anything else (the evidence cannot separate these cases).
+    Objectives (treated arm): win rate 50-60%, exile below 1/6, title about 7%; 'undetermined' where the data cannot separate it."""
     arm = out.get("0.5")
     if not arm:
         return {"error": "no treated arm in the files"}
-    w = arm["win_pct_when_playing"]["paired_diff"], arm["win_pct_when_playing"]["ci95"]
-    lo, hi = w[1]
-    effective = "yes" if lo > 0 else ("no" if hi < 0.03 else "inconclusive")
-    ctl_seeds = sorted(set(runs[0.5]) & set(runs[1.0]))
-    titles = [S.mean(float(r["champion"]) for r in runs[0.5][s]) for s in ctl_seeds]
-    tlo, thi = _boot(titles)
+    wlo, whi = arm["win_pct_when_playing"]["ci95"]
+    plo, phi = arm["playoff_rate"]["ci95"]
     win, exile = arm["win_pct_when_playing"]["mean"], arm["exile_rate"]["mean"]
+    seeds = sorted(set(runs[0.5]) & set(runs[1.0]))
+    titles = [float(r["champion"]) for s in seeds for r in runs[0.5][s]]
+    tlo, thi = _binom_ci(int(sum(titles)), len(titles))
     if not (0.50 <= win <= 0.60) or exile >= 1 / 6 or tlo > 0.07 or thi < 0.07:
         objectives = "no"
-    elif tlo <= 0.07 <= thi and (thi - tlo) < 0.04:
+    elif (thi - tlo) < 0.04:
         objectives = "yes"
     else:
         objectives = "undetermined"
-    reliable = "sufficient" if effective != "inconclusive" and objectives != "undetermined" else "insufficient"
-    return {"mechanism_effective": effective, "broadly_satisfies_objectives": objectives, "evidence": reliable,
+    if wlo > 0:
+        conclusion = "excessive" if win > 0.60 else ("effective" if objectives == "yes" else ("insufficient" if objectives == "no" else "inconclusive"))
+    else:
+        conclusion = "ineffective" if (whi < 0.03 and phi < 0.08) else "inconclusive"
+    reliable = "sufficient" if conclusion != "inconclusive" and objectives != "undetermined" else "insufficient"
+    return {"analysis": a.analysis, "mechanism_effective": conclusion, "broadly_satisfies_objectives": objectives, "evidence": reliable,
             "more_testing_needed": "yes" if reliable == "insufficient" else "no",
-            "recommend_adoption": "yes (awaiting owner approval)" if effective == "yes" and objectives == "yes" and reliable == "sufficient" else "no"}
+            "recommend_adoption": "yes (awaiting owner approval)" if conclusion == "effective" and reliable == "sufficient" else "no"}
+
+
+ANALYSES = ("stage1-preregistered", "stage2-independent-validation", "pooled-exploratory")
+
+
+def _result_ok(job, path):
+    """A finished league file is valid only if it parses, matches its job, and holds every analysis year with the fields the report reads."""
+    d = json.load(open(path))
+    need = {"year", "played", "gap", "league_sd_winpct", "champion", "playoffs"}
+    return (d.get("seed") == job.seed and d.get("mult") == job.mult and d.get("years") == job.years and len(d["rows"]) == job.years
+            and all(need <= set(r) and (not r["played"] or {"w", "l", "t"} <= set(r)) for r in d["rows"]))
+
+
+def batch(a):
+    """Run (or resume) every missing league in a seed range for both arms. Prints counts only."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import jobrunner as JR
+    lo, hi = (int(x) for x in a.seeds.split("-"))
+    jobs = []
+    for seed in range(lo, hi + 1):
+        for mult in (float(m) for m in a.mults.split(",")):
+            j = JR.Job("m%s-s%d" % (mult, seed), [sys.executable, "-I", os.path.abspath(__file__), "run", "--seed", str(seed), "--mult", str(mult), "--years", str(a.years), "--out", "{out}"], "m%s-s%d.json" % (mult, seed))
+            j.seed, j.mult, j.years = seed, mult, a.years
+            jobs.append(j)
+    print(json.dumps(JR.run_jobs(jobs, a.dir, _result_ok, workers=a.workers, budget=a.budget)))
+    return 0
 
 
 def main():
@@ -146,9 +214,17 @@ def main():
     p = sp.add_parser("report")
     p.add_argument("files", nargs="+")
     p.add_argument("--burn-in", type=int, default=2)
-    p.add_argument("--detail-out", help="write the full technical report here (restricted; not for owner-facing use)")
+    p.add_argument("--detail-out", help="write the full technical report here (a private path OUTSIDE the repository; not for owner-facing use)")
+    p.add_argument("--analysis", choices=ANALYSES, required=True, help="what this analysis is: the pre-registered stage 1, the independent stage 2 validation, or pooled/exploratory")
+    b = sp.add_parser("batch")
+    b.add_argument("--seeds", required=True, help="first-last, e.g. 930001-930048")
+    b.add_argument("--mults", default="1.0,0.5")
+    b.add_argument("--years", type=int, default=8)
+    b.add_argument("--dir", required=True)
+    b.add_argument("--workers", type=int, default=2)
+    b.add_argument("--budget", type=int, default=540, help="seconds; no job starts unless expected to finish inside it")
     a = ap.parse_args()
-    return run(a) if a.cmd == "run" else report(a)
+    return {"run": run, "report": report, "batch": batch}[a.cmd](a)
 
 
 if __name__ == "__main__":
