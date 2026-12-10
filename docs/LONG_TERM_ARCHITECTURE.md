@@ -56,6 +56,8 @@ One shared engine plus eleven persistent **editorial profiles** (data, not agent
 
 ## Controlled broadcast
 
+Much of this exists for one year at a time: `src/dflsite/broadcast.py` and `season.py` keep a private store and a public tree, release finished data by a broadcast clock with a lease, pause, resume and crash repair, and extend a window when a game runs long (`docs/BROADCAST_PLAN.md`). The work is to extend it to many seasons, to the 20/25-minute pacing with soft and hard gates, and to the horizon rule above; not to replace it.
+
 * **Durable cursor.** The controller's state (current step, per-game presentation offsets, pause flag, last released step) is one small file written atomically before each release. Releases are idempotent, so a crash and restart repeats nothing and skips nothing.
 * **Pause and resume.** The broadcast clock freezes during a pause (as in `BROADCAST_PLAN.md`); resume continues from the same cursor.
 * **Private durations.** Per-game presentation plans are deterministic functions of the recorded game; the controller computes them privately and publishes only the stream up to the cursor.
