@@ -34,6 +34,20 @@ def _load():
     return clubs, sq, play_game, _r
 
 
+class _Coach:                                   # the engine reads only .attrs of a staff card; SCH and MGT of 40 / 60 / 80 give bonuses of -0.5 / 0 / +0.5 (the per-coach cap)
+    def __init__(self, v):
+        self.attrs = {"SCH": v, "MGT": v}
+
+
+TIERS = (40, 60, 80)                            # low, average, high coaching (offensive and defensive coordinators and head coach all at the tier)
+
+
+def _staff(tier):
+    from dfl.engine.squad import Staff
+    c = _Coach(TIERS[tier])
+    return Staff(hc=c, oc=c, dc=c)
+
+
 def _strength(sq):
     z = sq.units()["z"]
     return sum(z[k] for k in ("runblock", "rb", "pro", "qb", "recv", "rdef", "prush", "cover"))
@@ -46,9 +60,11 @@ def run(a):
     for _ in range(a.pairs):
         A, B = rng.sample(clubs, 2)
         seed = rng.random()
+        tA, tB = rng.randrange(3), rng.randrange(3)
+        sq[A].staff, sq[B].staff = _staff(tA), _staff(tB)
         for s in sq.values():
             s._units = None
-        info = {"A": A, "B": B, "strA": _strength(sq[A]), "strB": _strength(sq[B]),
+        info = {"tA": tA, "tB": tB, "A": A, "B": B, "strA": _strength(sq[A]), "strB": _strength(sq[B]),
                 "cdA": sq[A].units()["z"]["off_coach"] - sq[B].units()["z"]["def_coach"], "cdB": sq[B].units()["z"]["off_coach"] - sq[A].units()["z"]["def_coach"]}
         games = []
         for v in VENUES:
@@ -88,13 +104,13 @@ def analyze(a):
     keys = json.load(open(os.path.join(a.dir, files[0])))["keys"]
     out = {"pairs": len(recs), "table": {}, "slope": {}}
     tert = lambda vals: (sorted(vals)[len(vals) // 3], sorted(vals)[2 * len(vals) // 3])
-    t_str, t_cd = tert([r["strA"] for r in recs]), tert([r["cdA"] for r in recs])
+    t_str = tert([r["strA"] for r in recs])
     for m in MECH:
         for v in VENUES:
             pts = []
             for s in GRID:
                 d, dstat = [], {k: [] for k in keys}
-                bystr, bycd = {0: [], 1: [], 2: []}, {0: [], 1: [], 2: []}
+                bystr, bycdA, bycdB = {0: [], 1: [], 2: []}, {0: [], 1: [], 2: []}, {0: [], 1: [], 2: []}
                 for r in recs:
                     base = next(g for g in r["g"] if g[0] == v and g[1] == "base")
                     g = next(g for g in r["g"] if g[0] == v and g[1] == m and g[2] == s)
@@ -103,10 +119,11 @@ def analyze(a):
                     for i, k in enumerate(keys):
                         dstat[k].append(("A_" + k, g[4][i] - base[4][i], "B_" + k, g[5][i] - base[5][i]))
                     bystr[(r["strA"] > t_str[0]) + (r["strA"] > t_str[1])].append(dm)
-                    bycd[(r["cdA"] > t_cd[0]) + (r["cdA"] > t_cd[1])].append(dm)
+                    bycdA[r["tA"]].append(dm)
+                    bycdB[r["tB"]].append(dm)
                 mean, se = _ms(d)
                 out["table"][f"{m}|{v}|{s}"] = {"dmargin": [round(mean, 3), round(se, 3)],
-                                               "by_strength_tertile": [round(S.mean(x), 3) for x in bystr.values()], "by_coaching_tertile": [round(S.mean(x), 3) for x in bycd.values()],
+                                               "by_strength_tertile": [round(S.mean(x), 3) for x in bystr.values()], "by_A_coaching_tier": [round(S.mean(x), 3) for x in bycdA.values()], "by_B_coaching_tier": [round(S.mean(x), 3) for x in bycdB.values()],
                                                "stat_A": {k: round(S.mean(t[1] for t in dstat[k]), 2) for k in keys}, "stat_B": {k: round(S.mean(t[3] for t in dstat[k]), 2) for k in keys}}
                 pts.append((s, mean))
             out["slope"][f"{m}|{v}"] = round(sum(s * y for s, y in pts) / sum(s * s for s, _ in pts), 3)        # least squares through the origin (points of margin per unit of s)
