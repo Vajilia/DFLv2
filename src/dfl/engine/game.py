@@ -82,6 +82,9 @@ class Game:
         self.sq = (home, away)
         self.neutral = neutral               # a neutral venue: the nominal home still kicks first (section 10) but carries no home-field edge (owner ruling 2026-10-29, plan C8)
         self.home_edge = 0.0 if neutral else P["home_edge"]
+        # EXPERIMENTAL (branch experiment/institutional-preparation-2026-12-10, not adopted): a fixed franchise-level preparation edge, opt-in through a `prep` attribute on a
+        # squad: {"home": (off, def), "away": (off, def), "neutral": (off, def)} in z. Absent (the default) it changes nothing, bit for bit.
+        self.prep = tuple(getattr(sq_, "prep", None) for sq_ in self.sq)
         self.spatial = spatial               # plays are played out by 22 players on the field (Edition 8.48); False is the play-level resolver
         self.trace = trace                   # keep each spatial play's compressed trace in the play table
         self.sim_secs = None                 # seconds the last spatial play took
@@ -606,12 +609,25 @@ class Game:
         production.credit_scrimmage(self, k, outcome, pre, uo, ud)
         self.injuries(k)
 
+    def prep_z(self, k):
+        """The preparation edge, in z, added to the offense of team k: its own offensive preparation, minus the opponent's defensive preparation. Both go through the same channel as
+        coaching and home field (blocking strength, quarterback read error), signed so a positive value helps the offense. Zero unless a squad opts in."""
+        pk, po = self.prep[k], self.prep[1 - k]
+        if pk is None and po is None:
+            return 0.0
+        z = 0.0
+        if pk is not None:
+            z += pk["neutral" if self.neutral else ("home" if k == 0 else "away")][0]
+        if po is not None:
+            z -= po["neutral" if self.neutral else ("home" if k == 1 else "away")][1]
+        return z
+
     # ---- resolutions return a dict: kind, yards, turnover(None|'int'|'fumble'), td, stop(bool), oob(bool), pass(bool)
     def resolve_run(self, k, uo, ud):
         rng = self.rng
         zo, zd = uo["z"], ud["z"]
         edge = 0.55 * (zo["runblock"] - zd["rdef"]) + 0.45 * (zo["rb"] - 0.5 * zd["rdef"] - 0.5 * zd["cover"] * 0)
-        edge += zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge)
+        edge += zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge) + self.prep_z(k)
         m = P["run_yards_mean"] + P["run_edge_yards"] * edge
         u = rng.random()
         if u < 0.095 - 0.02 * edge:
@@ -630,7 +646,7 @@ class Game:
     def resolve_pass(self, k, uo, ud):
         rng = self.rng
         zo, zd = uo["z"], ud["z"]
-        coach = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge)
+        coach = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge) + self.prep_z(k)
         press = zd["prush"] - zo["pro"]
         sack_p = clamp(P["sack_base"] + P["sack_pressure_gain"] * press - 0.01 * zo["qb"], 0.015, 0.17)
         qb = uo["qb"]
@@ -671,7 +687,7 @@ class Game:
             self.ball_y = MID
         by = max(HASH_R, min(HASH_L, self.ball_y))
         zo, zd = uo["z"], ud["z"]
-        edge = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge)
+        edge = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge) + self.prep_z(k)
         sim = PlaySim(uo, ud, "pass" if is_pass else "run", play, cov, yl, by, random.Random(rng.getrandbits(64)), staff=(edge, 0.0),
                       trace=self.trace, down=down, dist=dist)
         o = sim.run()
