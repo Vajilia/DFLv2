@@ -258,3 +258,11 @@ Failed runs stay failed. Candidate, `tools/vtest/PIN` and acceptance criteria ar
 | Sacramento Stage 2 | Running on the runner; not complete. Stage 1 conclusion: inconclusive. |
 | Benchmarks (1, 3, 10, 25 seasons) | Not started; will take the runner's lease so nothing competes. |
 | Compute options | Presented; nothing purchased. |
+
+## Owner update (2026-12-10, fourth message)
+
+| Item | Status |
+|---|---|
+| Option C (owner's computer) | Approved with conditions. Procedure and environment checker written (`docs/RUN_ON_OWNER_COMPUTER.md`, `tools/check_environment.py` on the experiment branch). **Blocked on the owner connecting a folder**; nothing verified on his machine yet. |
+| Within-league correlation | Handled: league-level intervals, dependence diagnostics (weak in Stage 1), tests. Stage 1 verdicts unchanged. |
+| Stage 2 | Running on the resumable runner; not complete. |

@@ -60,3 +60,10 @@ Records and feeds (design, drive discrepancy, identity, combined view, transacti
 * **Execution reliability:** make long experiments persistent, resumable, checkpointed, corruption-aware, duplicate-proof and isolated from benchmarks, using existing resources; present options, costs and benefits before any purchase (see `docs/COMPUTE_OPTIONS_2026-12-10.md`).
 * **Conclusions:** inconclusive / insufficient / ineffective, kept distinct; pre-registration preserved; exploratory findings separated from independent validation; no retrospective changes to criteria; targets unchanged; no steering mechanisms.
 * **Parallel work:** Sacramento must not block narrative, records and feeds, asset infrastructure, viewer (within the validation gate), multiseason archive, recovery and publication, storage. Benchmarks run under controlled conditions. Franchise identities are being developed by the owner, ChatGPT and his daughter.
+
+## Addendum: fourth owner message, 2026-12-10 (morning)
+
+* **Option C approved** (own computer through the desktop app), subject to verified compatibility, security and reliable execution: see `docs/RUN_ON_OWNER_COMPUTER.md`. Not yet connected; the owner must add a folder in the desktop app.
+* **Sixth answer declined.** The owner does not want to know whether unmodified Sacramento already meets the objectives. No report, document or message states or hints at it.
+* **Statistics:** consecutive seasons of a league are correlated; methodology must account for it (league-level resampling; conservative interval for rare events). Independent validation stays distinct from exploratory analysis.
+* All earlier authorizations, restrictions and spoiler-free rules remain in effect.
