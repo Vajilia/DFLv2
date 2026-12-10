@@ -52,6 +52,19 @@ Open technical questions, all to be tested before any version is proposed:
 4. **Separate, then together.** Scouting and preparation are tested separately; only then a small combined grid to measure their interaction.
 5. **Reporting.** Owner-facing: effective, meets objectives, evidence reliable, further testing needed, recommend adoption, plus the three-way conclusion words. Margin curves, win rates, title and exile frequencies stay private.
 
-## 6. Status
+## 6. Game-level results so far (play-level engine, disposable synthetic league; qualitative only, numbers kept privately)
 
-Code investigation and the league-wide play-level home-field measurement are done. Spatial home-field measurement is running at low priority and resumes with `python3 -I tools/hfa_spatial_batch.py <private dir> 10 100 <budget seconds>`. No engine change has been made on this branch. The scouting Stage 2 has priority and is not examined.
+Owner decisions applied: net-margin reading; league home field unchanged; the three mechanisms (offensive, defensive, balanced) are investigated independently and are never combined with each other or with scouting. **Offensive** adds the edge to the club's own offense; **defensive** subtracts it from the opponent's offense through the same channel (so no new engine mechanics); **balanced** splits the same edge evenly between the two.
+
+* **Dose-response (6,400 paired games per setting, three venues, four strengths, low/average/high coaching for both clubs):** the margin gained is close to linear in the edge, and in the play-level engine all three mechanisms give about the same margin per unit of edge.
+* **Validation (6,000 pairs at the strengths solved for the targets):** each mechanism reaches the venue targets within statistical noise at home, away and neutral.
+* **Distortion:** the offensive version makes the club a strong rushing and passing team and leaves the opponent's offense almost untouched; the defensive version does the reverse, suppressing the opponent's rushing and passing. The balanced version splits the effect between the two sides, so neither the club's offensive nor its defensive statistics move as far. Turnovers, sacks, penalties and injuries barely change in any version.
+* **Roster strength:** the gain is modestly larger for the strongest rosters, most visibly away from home. A real but modest interaction; to be re-measured with larger samples and in the spatial engine.
+* **Coaching combinations and positional importance:** no consistent pattern stands out from the noise at these sample sizes. The positional-importance regression is too noisy to call and needs more data.
+* **Not yet tested:** the spatial engine caps the combined edge at ±1 z, which the play-level engine does not. Offense-only and defense-only need the largest single-side values and are the likeliest to meet the cap, especially away from home against a strong coaching staff. The balanced version needs about half as much on each side. This must be measured in the spatial engine before any proposal.
+
+**Provisional reading (evidence not yet sufficient for a recommendation):** the balanced version best matches the owner's stated preference and shows the smallest concentration of side effects in the play-level engine. Nothing is recommended or adopted.
+
+## 7. Status
+
+Code investigation, the league-wide play-level home-field measurement and the play-level calibration and validation of all three mechanisms are done. Spatial home-field measurement is running at low priority and resumes with `python3 -I tools/hfa_spatial_batch.py <private dir> 10 100 <budget seconds>`. The only engine change on this branch is the opt-in test switch (off by default, bit-identical when off, 6 tests). The scouting Stage 2 has priority and is not examined.
