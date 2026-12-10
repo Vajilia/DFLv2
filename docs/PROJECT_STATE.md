@@ -2,6 +2,22 @@
 
 This is the one document that says where the project stands. Other documents are history or reference. Sanitized: no hosts, machine ids, credentials or hashes of private evidence. Updated at the end of each milestone.
 
+## Owner decisions and progress (2026-12-10; branch `docs/owner-decisions-2026-12-10`, not merged, baseline and candidate 5 untouched)
+
+The owner's direction of 2026-12-10 is recorded in `docs/OWNER_DECISIONS_2026-12-10.md` (decisions, narrative criteria N1 to N14, conflicts C1 to C11, work order). Long-term design: `docs/LONG_TERM_ARCHITECTURE.md`. Candidate validation is being run by the owner's other assistant; no new validation evidence has appeared on any remote branch, and nothing here changes the candidate, the harness or the criteria.
+
+| Work item | State | Evidence |
+|---|---|---|
+| Factual feeds: box scores, player and career stats, leaders, drives | Done, local only | `tests/test_site_stats.py`, 28 tests. Reconciles 68 of 68 test games (a zero-snap possession is now handled by an explicit rule). Four stat groups kept apart; the combined career view is computed, never stored; default career view is regular season |
+| Public journal (append-only, publication-step stamped) | Done, local only | `src/dflsite/journal.py`, `journal_games.py`; `docs/PUBLIC_JOURNAL.md`. Game rows (public box scores) map to steps by kickoff group; postseason and Bowl games raise `UnmappedGame` until their steps are defined with the scheduler |
+| Transactions and awards feeds | Done, local only | `src/dflsite/transactions.py`, `awards.py`; `tests/test_site_transactions.py` (16) and `tests/test_site_journal_games.py` (8). The feed is byte-identical from the full journal, a slice file and a journal whose future was altered. Draft history is **not recorded by the league** and is not fabricated; the recording change waits for baseline validation |
+| Narrative foundation | Done, local only | `src/dflnews/`, `tests/test_news.py` (25 tests, about 2 minutes): 11 outlets (8 divisional, 2 conference, 1 league), claims tagged fact, opinion or speculation, facts recomputed from the journal in the tests, calls made and revisited with institutional memory across a season boundary, append-only content-hashed archive, generator in a separate process fed only a slice file. **Isolation tests pass**: changing a game in the same hard-gate segment, or in the far future, changes nothing already written. Outlet names and editorial traits are placeholders for the owner |
+| Sacramento scouting study | Stage 1 running (pre-registered, aggregates only, not looked at) | Branch `experiment/sacramento-scouting-2026-12-09`. The owner's calibration targets (win percentage 50 to 60, title chance about 7 percent, exile frequency below the league average) must be added as an addendum, kept distinct from the original criteria |
+| Viewer, scheduler, asset architecture | Not started | Soft and hard gates are specified in the owner decisions; `plan_week` is a pure function still to write |
+| Benchmarks (storage, generation time, 100-season extrapolation) | Not started | Needed before any storage purchase; no purchase without the owner's authorization |
+
+Known stale text: `docs/RECORDS_VERIFICATION_M2.md` still says awards are forbidden by the feed spec; `docs/VIEWER_ARCHITECTURE_PLAN.md` and `docs/NARRATIVE_LAYER_PROPOSAL.md` predate the decisions (the narrative option is now the approved modified Option B).
+
 ## Reconciliation and local re-verification (2026-12-09; complete, no VM, no code change)
 
 A new session reconciled the owner's handoff references against GitHub and re-ran the CI steps locally from a clean checkout (Python 3.13, 2 CPUs, running as root, full history). Nothing outside this document was changed.
