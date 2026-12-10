@@ -238,3 +238,13 @@ Completion: each item passes its stated criteria with evidence, or is reported a
 ## Rules in force
 
 Failed runs stay failed. Candidate, `tools/vtest/PIN` and acceptance criteria are not changed without the owner. Evidence stays private. Production is never touched by disposable-host testing.
+
+
+## Owner update (2026-12-10, second message)
+
+| Item | Status |
+|---|---|
+| Sacramento stage 2 | Authorized. Restarted from zero (no completed runs; the machine had restarted). Seeds 930001-930048, arms 1.0 and 0.5, resumable. Not yet complete. |
+| Sacramento reporting | Spoiler-free from now on: five qualitative answers only. Report tool changed accordingly; detail restricted. Branch `experiment/sacramento-scouting-2026-12-09`. |
+| Multiseason benchmarks (1, 3, 10, 25 seasons) | Authorized, not started; the two available cores are in use by stage 2. |
+| Everything else | Unchanged. See `docs/OWNER_DECISIONS_2026-12-10.md` addendum. |

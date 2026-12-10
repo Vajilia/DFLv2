@@ -44,3 +44,12 @@ Source: the owner's "DFL Development Authorization and Direction" (2026-12-10 00
 ## Work order this session
 
 Records and feeds (design, drive discrepancy, identity, combined view, transactions and awards feeds against a journal interface) in parallel with the Sacramento study; then the narrative foundation (horizon reader, isolation test, templates); the broadcast scheduler as a pure function; the asset manifest schema with fallback art; then multiseason benchmarks.
+
+## Addendum: second owner message, 2026-12-10 (morning)
+
+* **Stage 2 is authorized** (existing independent seeds, paired controls). Stage 1 is inconclusive and is not to be read as evidence the mechanism fails. Targets: win rate 50-60%, title about 7% a year, exile below league average, cap and gameplay rules unchanged. No corrective mechanism may steer Sacramento toward preset outcomes. If scouting alone is insufficient, propose structural alternatives before implementing; confirm any recommended mechanism on the default spatial engine; nothing adopted without final owner approval.
+* **Spoiler-free reporting (standing).** Owner-facing reports give only: effective, broadly satisfies objectives, evidence reliable, more testing needed, recommend adoption. No exact win rates, title frequencies, exile rates or individual simulated outcomes. Detail is kept separately (`restricted/technical/` on the experiment branch) for engineering use. Applies to documents, spreadsheets and chat.
+* **Narrative:** placeholder outlet names and profiles are acceptable; official names, logos and identities come from the owner and ChatGPT. Bias may shape emphasis and selection, never facts. Everything generated and archived privately; no live AI at viewing time.
+* **Assets:** feed colors approved as temporary fallbacks only; franchise-specific patterns, motifs, logos, palettes, number styles, gloves, cleats and field decorations must be accommodated; shared renderer retained.
+* **Viewer, multiseason benchmarks (1, 3, 10, 25, then 100 once authorized), historical records, validation gate, autonomy and the no-viewing-league rule:** unchanged from the earlier message; measured pacing accepted as reasonable.
+* **Lapse recorded:** a spreadsheet made before this message showed exact Sacramento figures. It has been rewritten to the five qualitative answers. The stage 1 detail also remains in git history of the experiment branch; it is not repeated in any owner-facing file.
