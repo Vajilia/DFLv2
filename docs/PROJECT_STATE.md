@@ -266,3 +266,15 @@ Failed runs stay failed. Candidate, `tools/vtest/PIN` and acceptance criteria ar
 | Option C (owner's computer) | Approved with conditions. Procedure and environment checker written (`docs/RUN_ON_OWNER_COMPUTER.md`, `tools/check_environment.py` on the experiment branch). **Blocked on the owner connecting a folder**; nothing verified on his machine yet. |
 | Within-league correlation | Handled: league-level intervals, dependence diagnostics (weak in Stage 1), tests. Stage 1 verdicts unchanged. |
 | Stage 2 | Running on the resumable runner; not complete. |
+
+## Owner update (2026-12-10, fifth message) and roadmap order
+
+| Item | Status |
+|---|---|
+| Title target 5-9% | Recorded and pushed before Stage 2 was examined. |
+| Scouting Stage 2 | Running on the resumable runner (small fraction done; hours remain). Resumes with one command; not analysed. |
+| Institutional preparation | Investigation done (code reading, league-wide home-field measurement, design). Branch `experiment/institutional-preparation-2026-12-10`. **Finding: engine home field is about 1.5 points, not 3 (play-level); spatial pending.** Experiments start after Stage 2. |
+| Owner decision pending | Venue targets as net margins (recommended) or as increments over a 3-point home field (league-wide change). |
+| Local computer | Approved; not connected; recovery and security tests pending. |
+
+Roadmap order (owner priorities, unchanged): candidate validation (ChatGPT) > factual feeds and records > Sacramento scouting, then preparation > narrative > viewer and assets > multiseason continuity and benchmarks (need an idle machine, via the runner's lease) > private viewing league (not before approval).
