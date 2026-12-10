@@ -74,5 +74,47 @@ class T(unittest.TestCase):
         self.assertEqual([t for t in tracked if t.startswith(("restricted/", "study_data/", "private/")) or re.search(r"stage\d+_?(results|report)", t, re.I)], [])
 
 
+class Dependence(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        sys.argv = ["x"]
+        import scouting_study as X
+        self.X = X
+
+    def test_titles_clustered_in_one_league_get_a_wider_interval_than_independent_seasons(self):
+        counts = [(6, 6)] + [(0, 6)] * 23                      # one league won every year; the other 23 never did
+        lo, hi = self.X.cluster_rate_ci(counts)
+        _, ehi = self.X._binom_ci(6, 144)
+        self.assertGreater(hi, ehi, "treating 144 seasons as independent would overstate the precision")
+
+    def test_interval_is_never_narrower_than_the_exact_independent_one(self):
+        counts = [(1, 6)] * 4 + [(0, 6)] * 20
+        lo, hi = self.X.cluster_rate_ci(counts)
+        elo, ehi = self.X._binom_ci(4, 144)
+        self.assertLessEqual(lo, elo)
+        self.assertGreaterEqual(hi, ehi)
+
+    def test_league_constant_series_show_high_intraclass_correlation(self):
+        rows = lambda wins: [{"played": True, "w": wins, "l": 17 - wins, "t": 0} for _ in range(8)]
+        arm = {s: rows(4 + 2 * (s % 6)) for s in range(12)}
+        d = self.X._dependence(arm, list(arm))
+        self.assertGreater(d["icc_winpct"], 0.9)
+
+    def test_win_target_uses_an_interval_over_leagues_not_a_point_estimate(self):
+        # a handful of leagues cannot show the target is missed or met: the answer must not be a definite yes
+        import json as _j
+        r = report(self.build_small())
+        self.assertNotEqual(_j.loads(r.stdout)["broadly_satisfies_objectives"], "yes")
+
+    def build_small(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        rng = random.Random(9)
+        for s in range(1, 5):
+            league(os.path.join(d.name, "m1.0-s%d.json" % s), s, 1.0, 0.55, rng=rng)
+            league(os.path.join(d.name, "m0.5-s%d.json" % s), s, 0.5, 0.55, rng=rng)
+        return d.name
+
+
 if __name__ == "__main__":
     unittest.main()

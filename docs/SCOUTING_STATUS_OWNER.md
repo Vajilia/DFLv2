@@ -27,6 +27,10 @@ These reading rules are conventions of the reporting tool, written after the pre
 * Stage 2 (seeds 930001-930048) is the independent validation. It is analysed on its own (`--analysis stage2-independent-validation`).
 * A pooled analysis of both is exploratory, because Stage 2 was sized after seeing Stage 1 (`--analysis pooled-exploratory`).
 
+## Statistical treatment
+
+Seasons within one simulated league are correlated, so a season is never treated as an independent observation. Every interval resamples whole leagues (paired by seed between arms). For the rare title event, the interval used is the wider of the league-level interval and the exact binomial interval that would hold if seasons were independent. Within-league dependence is measured (private detail file) and was weak in Stage 1. Targets are read strictly: a target counts as missed only if its interval excludes it, and as met only if the interval is tight around it.
+
 ## Process rules
 
 Reports come from `tools/scouting_study.py report`, which prints only the answers above. Detail goes to a private path outside the repository via `--detail-out`, and the tool refuses a path inside the repository. If scouting alone proves insufficient, structural alternatives are proposed before anything is implemented. Any recommended mechanism is confirmed on the default spatial engine before adoption. No corrective mechanism steers Sacramento toward preset outcomes.

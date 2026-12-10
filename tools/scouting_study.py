@@ -94,13 +94,15 @@ def report(a):
             c = {k: v for k, v in c.items() if k in x}
             diffs = [x[k] - c[k] for k in x]
             lo, hi = _boot(diffs)
-            row[label] = {"mean": round(S.mean(x.values()), 4), "paired_diff": round(S.mean(diffs), 4), "ci95": [round(lo, 4), round(hi, 4)]}
+            alo, ahi = _boot(list(x.values()))                       # resampling LEAGUES: consecutive seasons of one league are correlated, so the league is the unit
+            row[label] = {"mean": round(S.mean(x.values()), 4), "paired_diff": round(S.mean(diffs), 4), "ci95": [round(lo, 4), round(hi, 4)], "arm_ci95": [round(alo, 4), round(ahi, 4)]}
         row["years_played_share"] = round(S.mean(S.mean(1.0 if r["played"] else 0.0 for r in runs[m][s]) for s in seeds), 3)
         wp = per_seed(runs[m], "winpct")
         row["seed_mean_winpct_sd"] = round(S.pstdev(wp.values()), 4)
         row["share_of_leagues_with_mean_winpct_ge_0.75"] = round(sum(v >= 0.75 for v in wp.values()) / len(seeds), 3)
         row["share_of_leagues_never_in_playoffs"] = round(sum(all(not r["playoffs"] for r in runs[m][s]) for s in seeds) / len(seeds), 3)
         row["league_sd_winpct"] = round(S.mean(S.mean(r["league_sd_winpct"] for r in runs[m][s]) for s in seeds), 4)
+        row["diagnostics"] = _dependence(runs[m], seeds)
         out[str(m)] = row
     if a.detail_out:
         if os.path.abspath(a.detail_out).startswith(ROOT + os.sep):
@@ -109,6 +111,43 @@ def report(a):
             json.dump(out, f, indent=1)
     print(json.dumps(_owner_summary(out, runs, a), indent=1))
     return 0
+
+
+def _dependence(arm_runs, seeds):
+    """Technical diagnostics of within-league dependence (detail file only): lag-1 autocorrelation of yearly win rate inside leagues, and the share of
+    win-rate variance that lies between leagues (intraclass correlation, one-way ANOVA)."""
+    series = []
+    for sd in seeds:
+        v = [(r["w"] + 0.5 * r["t"]) / (r["w"] + r["l"] + r["t"]) for r in arm_runs[sd] if r["played"]]
+        if len(v) >= 3:
+            series.append(v)
+    if len(series) < 3:
+        return {}
+    num = den = 0.0
+    for v in series:
+        mu = S.mean(v)
+        num += sum((a - mu) * (b - mu) for a, b in zip(v, v[1:]))
+        den += sum((a - mu) ** 2 for a in v)
+    k, n = len(series), S.mean(len(v) for v in series)
+    grand = S.mean(x for v in series for x in v)
+    msb = n * sum((S.mean(v) - grand) ** 2 for v in series) / (k - 1)
+    msw = sum((x - S.mean(v)) ** 2 for v in series for x in v) / (k * (n - 1))
+    return {"lag1_autocorr_winpct": round(num / den, 3) if den else None, "icc_winpct": round(max(0.0, (msb - msw) / (msb + (n - 1) * msw)), 3)}
+
+
+def cluster_rate_ci(counts, alpha=0.05):
+    """Interval for an event rate when the events come in leagues of correlated seasons. `counts` is a list of (events, seasons) per league.
+    Resamples whole leagues (the unit that is independent) and returns the WIDER of that interval and the exact binomial interval that would hold if
+    every season were independent. Taking the wider is deliberately conservative, because a bootstrap over a few dozen leagues is unreliable for rare events."""
+    rng = random.Random(11)
+    rates = []
+    for _ in range(4000):
+        pick = [rng.choice(counts) for _ in counts]
+        rates.append(sum(e for e, _ in pick) / sum(n for _, n in pick))
+    rates.sort()
+    blo, bhi = rates[int(0.025 * len(rates))], rates[int(0.975 * len(rates))]
+    elo, ehi = _binom_ci(sum(e for e, _ in counts), sum(n for _, n in counts), alpha)
+    return min(blo, elo), max(bhi, ehi)
 
 
 def _binom_ci(k, n, alpha=0.05):
@@ -151,22 +190,22 @@ def _owner_summary(out, runs, a):
       insufficient  an advantage is evident but the treated arm does not meet the targets;
       ineffective   sufficient evidence of NO meaningful advantage: both upper ends are below the pre-registered thresholds (+3.0 win points, +8 playoff points);
       inconclusive  anything else (the evidence cannot separate these cases).
-    Objectives (treated arm): win rate 50-60%, exile below 1/6, title about 7%; 'undetermined' where the data cannot separate it."""
+    Objectives (treated arm), each judged from an interval over LEAGUES (consecutive seasons of a league are correlated, so seasons are never treated as independent):
+      win rate must lie within 50-60%, exile below 1/6, title about 7%. 'no' if any interval excludes its target, 'yes' only if every target is met with a tight interval,
+      otherwise 'undetermined'."""
     arm = out.get("0.5")
     if not arm:
         return {"error": "no treated arm in the files"}
     wlo, whi = arm["win_pct_when_playing"]["ci95"]
     plo, phi = arm["playoff_rate"]["ci95"]
-    win, exile = arm["win_pct_when_playing"]["mean"], arm["exile_rate"]["mean"]
     seeds = sorted(set(runs[0.5]) & set(runs[1.0]))
-    titles = [float(r["champion"]) for s in seeds for r in runs[0.5][s]]
-    tlo, thi = _binom_ci(int(sum(titles)), len(titles))
-    if not (0.50 <= win <= 0.60) or exile >= 1 / 6 or tlo > 0.07 or thi < 0.07:
-        objectives = "no"
-    elif (thi - tlo) < 0.04:
-        objectives = "yes"
-    else:
-        objectives = "undetermined"
+    tlo, thi = cluster_rate_ci([(int(sum(bool(r["champion"]) for r in runs[0.5][s])), len(runs[0.5][s])) for s in seeds])
+    (w_lo, w_hi), (e_lo, e_hi) = arm["win_pct_when_playing"]["arm_ci95"], arm["exile_rate"]["arm_ci95"]
+    marks = [("no" if (w_hi < 0.50 or w_lo > 0.60) else "yes" if (w_lo >= 0.50 and w_hi <= 0.60) else "undetermined"),
+             ("no" if e_lo >= 1 / 6 else "yes" if e_hi < 1 / 6 else "undetermined"),
+             ("no" if (tlo > 0.07 or thi < 0.07) else "yes" if (thi - tlo) < 0.04 else "undetermined")]
+    objectives = "no" if "no" in marks else ("yes" if all(m == "yes" for m in marks) else "undetermined")
+    win = arm["win_pct_when_playing"]["mean"]
     if wlo > 0:
         conclusion = "excessive" if win > 0.60 else ("effective" if objectives == "yes" else ("insufficient" if objectives == "no" else "inconclusive"))
     else:

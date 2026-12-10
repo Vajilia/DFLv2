@@ -17,3 +17,11 @@ python3 -I tools/jobrunner.py lease release --dir <private>/stage2
 ```
 
 `batch` is safe to start repeatedly: finished leagues are skipped, results are validated and written atomically, a lock stops duplicate runs of one league, a league that fails three times is parked, and damaged results are quarantined and redone. Because simulations are deterministic by seed, an interrupted run resumes without changing any result.
+
+Environment check on a new computer: `python3 tools/check_environment.py --private-dir <private>` (see `RUN_ON_OWNER_COMPUTER.md`).
+
+## Analysis plan (fixed before Stage 2 was analysed)
+
+1. Stage 2 is analysed alone, with the same reading rules as Stage 1 (`--analysis stage2-independent-validation`). That is the independent validation.
+2. A pooled analysis is reported only as exploratory (`--analysis pooled-exploratory`).
+3. Intervals resample leagues, not seasons. The reading rules and thresholds above are not changed after Stage 2 data are read.
