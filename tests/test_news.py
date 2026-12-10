@@ -371,6 +371,40 @@ class LeagueActivity(unittest.TestCase):
         self.assertNotEqual(strip([i for i in BASE if i["step"] >= ev["step"]]), strip([i for i in other if i["step"] >= ev["step"]]))
 
 
+class RealBoxScores(unittest.TestCase):
+    """The pipeline on journal rows built from real engine game records (the eleven-game fixture of the statistics tests, play engine and spatial engine)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import gzip
+        from dflsite import journal_games as JG
+        with gzip.open(os.path.join(ROOT, "tests", "fixtures", "stats_v1", "games.json.gz")) as f:
+            games = json.loads(f.read())
+        by_city = {c["city"]: {"abbr": a, "name": c["name"], "colors": ["#111111"]} for a, c in CLUBS.items()}
+        ident = {int(p): {"name": f"Player {p}", "pos": "QB"} for g in games for p in g["players"]}
+        cls.journal = JG.from_archive_games(games, by_city, ident, JG.week_maps(os.path.join(ROOT, "data", "season1")))
+        cls.items = generate(cls.journal, closes=())
+
+    def test_real_games_produce_stories_with_names_from_the_box_score(self):
+        recaps = [i for i in self.items if i["kind"] == "recap"]
+        self.assertGreater(len(recaps), 10)
+        named = [i for i in recaps if any(c["src"][0]["path"].startswith("scoring_plays") for c in i["claims"] if c["tag"] == "fact" and c["src"][0]["t"] == "box")]
+        self.assertGreater(len(named), 3)
+        for i in named:
+            self.assertRegex(i["text"], r"Player \d+ scored")
+
+    def test_every_real_game_is_covered_by_the_desks_of_its_clubs(self):
+        covered = {i["subject"]["gid"] for i in self.items if i["kind"] == "recap" and i["outlet"].startswith(("div-", "conf-"))}
+        self.assertEqual(covered, {r["data"]["gid"] for r in self.journal.rows})
+
+    def test_future_games_do_not_change_earlier_real_stories(self):
+        last = self.journal.rows[-1]
+        changed = L.altered(self.journal, last["data"]["gid"], 0, 77)
+        other = generate(changed, closes=())
+        step = last["step"]
+        self.assertEqual(strip([i for i in self.items if i["step"] < step]), strip([i for i in other if i["step"] < step]))
+
+
 class Memory(unittest.TestCase):
     def test_a_call_is_revisited_and_remembered_across_the_season_boundary(self):
         preds = [i for i in BASE if i["kind"] == "prediction"]

@@ -369,6 +369,8 @@ def trades(reader, outlet, season, week, memory, clubs):
         a, b = d["club"], d["to_club"]
         ga, gb = d["gives"]["club"], d["gives"]["to_club"]
         n = len(ga) + len(gb)
+        if not n:
+            continue                    # nothing about players was recorded for this trade, so there is nothing to say
         if outlet["scope"] == "division":
             if not ({a, b} & set(outlet["loyal"])):
                 continue
@@ -378,15 +380,22 @@ def trades(reader, outlet, season, week, memory, clubs):
                 continue
         elif n < 4:
             continue
-        ta, ma = _people(reader, ga)
-        tb, mb = _people(reader, gb)
         verb = {"measured": "traded", "exuberant": "shipped", "dry": "dealt", "stern": "traded", "warm": "sent"}[tone]
-        claims = [fact(f"{club_name(clubs, a)} {verb} {ta} to {club_name(clubs, b)}.", [{"t": "tx", "event": d["event"], "side": "club"}], [list(ga)]),
-                  fact(f"{club_name(clubs, b)} sent {tb} to {club_name(clubs, a)}." if gb else f"{club_name(clubs, b)} sent no players in return.", [{"t": "tx", "event": d["event"], "side": "to_club"}], [list(gb)])]
-        if len(ga) != len(gb):
-            more, fewer = (a, b) if len(ga) > len(gb) else (b, a)
-            claims.append(fact(f"{club_name(clubs, more)} sent out {max(len(ga), len(gb))} player{'' if max(len(ga), len(gb)) == 1 else 's'} and took back {min(len(ga), len(gb))}.",
-                               [{"t": "tx", "event": d["event"], "side": "club"}, {"t": "tx", "event": d["event"], "side": "to_club"}], [list(ga), list(gb)], derive="counts"))
+        if ga:      # (giver, receiver, their players, the other side's players) with the club that sent players first
+            first, second, pf, ps, side1, side2 = a, b, ga, gb, "club", "to_club"
+        else:
+            first, second, pf, ps, side1, side2 = b, a, gb, ga, "to_club", "club"
+        t1, _ = _people(reader, pf)
+        claims = [fact(f"{club_name(clubs, first)} {verb} {t1} to {club_name(clubs, second)}.", [{"t": "tx", "event": d["event"], "side": side1}], [list(pf)])]
+        if ps:
+            t2, _ = _people(reader, ps)
+            claims.append(fact(f"{club_name(clubs, second)} sent {t2} to {club_name(clubs, first)}.", [{"t": "tx", "event": d["event"], "side": side2}], [list(ps)]))
+            if len(pf) != len(ps):
+                more = first if len(pf) > len(ps) else second
+                claims.append(fact(f"{club_name(clubs, more)} sent out {max(len(pf), len(ps))} players and took back {min(len(pf), len(ps))}.",
+                                   [{"t": "tx", "event": d["event"], "side": side1}, {"t": "tx", "event": d["event"], "side": side2}], [list(pf), list(ps)], derive="counts"))
+        else:
+            claims.append(fact(f"{club_name(clubs, second)} sent no players in return.", [{"t": "tx", "event": d["event"], "side": side2}], [list(ps)]))
         out.append(item(outlet, "trade", season, step, step, {"event": d["event"], "clubs": [a, b]}, f"{club_name(clubs, a)} and {club_name(clubs, b)} make a trade", claims))
     return out
 

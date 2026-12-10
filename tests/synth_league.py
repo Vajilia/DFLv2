@@ -110,7 +110,7 @@ def build_with_league_activity(seasons=2, weeks=8, seed=1):
     fx = os.path.join(ROOT, "tests", "fixtures", "journal_v1")
     with gzip.open(os.path.join(fx, "ledger_excerpt.json.gz")) as f:
         led = json.loads(f.read())
-    tx = J.from_ledger_events(led["events"], led["abbr"], lambda pid: tuple(led["identity"].get(str(pid), (None, None))) if str(pid) in led["identity"] else None)
+    tx = J.from_ledger_events(led["events"], led["abbr"], lambda pid: (led["identity"][str(pid)]["name"], led["identity"][str(pid)]["pos"]) if str(pid) in led["identity"] else None)
     with gzip.open(os.path.join(fx, "honors_excerpt.json.gz")) as f:
         docs = json.loads(f.read())
     hon = J.Journal()
