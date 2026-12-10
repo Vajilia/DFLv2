@@ -42,13 +42,19 @@ def generate(journal, closes=(1, 2)):
     return items
 
 
+JOURNAL = BASE = BYGID = None
+
+
+def setUpModule():
+    """Build the synthetic league and the baseline narrative once (about 25 seconds); done here so that merely importing the module (test discovery) costs nothing."""
+    global JOURNAL, BASE, BYGID
+    JOURNAL = L.build()
+    BASE = generate(JOURNAL)
+    BYGID = {r["data"]["gid"]: r for r in JOURNAL.rows}
+
+
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)
-
-
-JOURNAL = L.build()
-BASE = generate(JOURNAL)
-BYGID = {r["data"]["gid"]: r for r in JOURNAL.rows}
 
 
 def strip(items):
