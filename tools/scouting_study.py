@@ -101,8 +101,38 @@ def report(a):
         row["share_of_leagues_never_in_playoffs"] = round(sum(all(not r["playoffs"] for r in runs[m][s]) for s in seeds) / len(seeds), 3)
         row["league_sd_winpct"] = round(S.mean(S.mean(r["league_sd_winpct"] for r in runs[m][s]) for s in seeds), 4)
         out[str(m)] = row
-    print(json.dumps(out, indent=1))
+    if a.detail_out:
+        with open(a.detail_out, "w") as f:
+            json.dump(out, f, indent=1)
+    print(json.dumps(_owner_summary(out, runs, a), indent=1))
     return 0
+
+
+def _owner_summary(out, runs, a):
+    """Spoiler-free verdicts only. The owner has asked not to see Sacramento's rates, frequencies or individual outcomes (2026-12-10).
+    Detail goes to --detail-out, for technical use. Reading rules (conventions of this report, not pre-registered):
+      effective: yes if the paired win-rate interval lies above zero; no if its upper end is below the pre-registered 'meaningful' threshold (+3.0 points); otherwise inconclusive.
+      objectives: judged on the treated arm against the owner's calibration targets (win 50-60%, exile below 1/6, title about 7%); 'undetermined' where the data cannot separate it."""
+    arm = out.get("0.5")
+    if not arm:
+        return {"error": "no treated arm in the files"}
+    w = arm["win_pct_when_playing"]["paired_diff"], arm["win_pct_when_playing"]["ci95"]
+    lo, hi = w[1]
+    effective = "yes" if lo > 0 else ("no" if hi < 0.03 else "inconclusive")
+    ctl_seeds = sorted(set(runs[0.5]) & set(runs[1.0]))
+    titles = [S.mean(float(r["champion"]) for r in runs[0.5][s]) for s in ctl_seeds]
+    tlo, thi = _boot(titles)
+    win, exile = arm["win_pct_when_playing"]["mean"], arm["exile_rate"]["mean"]
+    if not (0.50 <= win <= 0.60) or exile >= 1 / 6 or tlo > 0.07 or thi < 0.07:
+        objectives = "no"
+    elif tlo <= 0.07 <= thi and (thi - tlo) < 0.04:
+        objectives = "yes"
+    else:
+        objectives = "undetermined"
+    reliable = "sufficient" if effective != "inconclusive" and objectives != "undetermined" else "insufficient"
+    return {"mechanism_effective": effective, "broadly_satisfies_objectives": objectives, "evidence": reliable,
+            "more_testing_needed": "yes" if reliable == "insufficient" else "no",
+            "recommend_adoption": "yes (awaiting owner approval)" if effective == "yes" and objectives == "yes" and reliable == "sufficient" else "no"}
 
 
 def main():
@@ -116,6 +146,7 @@ def main():
     p = sp.add_parser("report")
     p.add_argument("files", nargs="+")
     p.add_argument("--burn-in", type=int, default=2)
+    p.add_argument("--detail-out", help="write the full technical report here (restricted; not for owner-facing use)")
     a = ap.parse_args()
     return run(a) if a.cmd == "run" else report(a)
 

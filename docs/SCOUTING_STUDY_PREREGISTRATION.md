@@ -61,3 +61,8 @@ How this relates to what was registered above, stated plainly so the experiment 
 * With 24 seeds per arm and 6 analysis years, a title rate near 7 percent is estimated from roughly 144 league years per arm, which gives an interval of several points either side. That is too wide to tune to a target, so the intended path is: report stage 1 with its uncertainty, then run further independent seeds (930001 and up) and a longer horizon at the arms of interest, and recommend the smallest multiplier whose interval is consistent with the targets. If the data cannot separate candidate multipliers, I say so rather than choosing one.
 * Confirmation on the default 22-player engine at the recommended setting is still required before adoption, and aggregates only are reported (no individual simulated season is described).
 * Nothing is adopted without the owner's final approval.
+
+
+## Addendum 2026-12-10 (owner update)
+
+Calibration targets now stated by the owner: regular-season win rate 50-60%, annual title probability about 7%, exile frequency below the league average, ordinary cap and gameplay rules unchanged. Natural volatility (title clusters, droughts, losing seasons, exile and rebuilding) is acceptable; no corrective mechanism may steer Sacramento toward preset outcomes. Owner-facing reports are limited to five qualitative answers (see `docs/SCOUTING_STATUS_OWNER.md`). The original criteria above are unchanged.

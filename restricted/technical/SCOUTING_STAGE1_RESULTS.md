@@ -1,3 +1,5 @@
+> **RESTRICTED - TECHNICAL USE ONLY. Owner asked on 2026-12-10 not to see Sacramento's exact rates, frequencies or individual outcomes. Do not quote this file in owner-facing reports or progress summaries.**
+
 # Stage 1 results (2026-12-10): aggregates only
 
 Pre-registered design (`SCOUTING_STUDY_PREREGISTRATION.md`): arms 1.0 (control) and 0.5, seeds 910001 to 910024, play-level engine, 8 league years with the first 2 as burn-in (6 analysis years per league), paired by seed, bootstrap 95% intervals over seeds. Nothing was looked at before all 48 leagues finished, and the report was run once. Raw files are outside the repository; no individual league or season is described here.
