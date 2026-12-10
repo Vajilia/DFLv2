@@ -191,7 +191,7 @@ def _owner_summary(out, runs, a):
       ineffective   sufficient evidence of NO meaningful advantage: both upper ends are below the pre-registered thresholds (+3.0 win points, +8 playoff points);
       inconclusive  anything else (the evidence cannot separate these cases).
     Objectives (treated arm), each judged from an interval over LEAGUES (consecutive seasons of a league are correlated, so seasons are never treated as independent):
-      win rate must lie within 50-60%, exile below 1/6, title about 7%. 'no' if any interval excludes its target, 'yes' only if every target is met with a tight interval,
+      win rate must lie within 50-60%, exile below 1/6, title within 5-9% (owner clarification of 2026-12-10, centred on 7%; the earlier strict reading is selectable with --targets owner-2026-12-10a). 'no' if any interval excludes its target, 'yes' only if every target is met with a tight interval,
       otherwise 'undetermined'."""
     arm = out.get("0.5")
     if not arm:
@@ -203,7 +203,7 @@ def _owner_summary(out, runs, a):
     (w_lo, w_hi), (e_lo, e_hi) = arm["win_pct_when_playing"]["arm_ci95"], arm["exile_rate"]["arm_ci95"]
     marks = [("no" if (w_hi < 0.50 or w_lo > 0.60) else "yes" if (w_lo >= 0.50 and w_hi <= 0.60) else "undetermined"),
              ("no" if e_lo >= 1 / 6 else "yes" if e_hi < 1 / 6 else "undetermined"),
-             ("no" if (tlo > 0.07 or thi < 0.07) else "yes" if (thi - tlo) < 0.04 else "undetermined")]
+             title_mark(tlo, thi, a.targets)]
     objectives = "no" if "no" in marks else ("yes" if all(m == "yes" for m in marks) else "undetermined")
     win = arm["win_pct_when_playing"]["mean"]
     if wlo > 0:
@@ -211,9 +211,18 @@ def _owner_summary(out, runs, a):
     else:
         conclusion = "ineffective" if (whi < 0.03 and phi < 0.08) else "inconclusive"
     reliable = "sufficient" if conclusion != "inconclusive" and objectives != "undetermined" else "insufficient"
-    return {"analysis": a.analysis, "mechanism_effective": conclusion, "broadly_satisfies_objectives": objectives, "evidence": reliable,
+    return {"analysis": a.analysis, "owner_targets": a.targets, "mechanism_effective": conclusion, "broadly_satisfies_objectives": objectives, "evidence": reliable,
             "more_testing_needed": "yes" if reliable == "insufficient" else "no",
             "recommend_adoption": "yes (awaiting owner approval)" if conclusion == "effective" and reliable == "sufficient" else "no"}
+
+
+TARGETS = ("owner-2026-12-10b", "owner-2026-12-10a")      # b: title range 5-9% (owner clarification, recorded before Stage 2 was examined); a: title read as exactly 7%
+
+
+def title_mark(lo, hi, targets):
+    if targets == "owner-2026-12-10a":
+        return "no" if (lo > 0.07 or hi < 0.07) else "yes" if (hi - lo) < 0.04 else "undetermined"
+    return "no" if (hi < 0.05 or lo > 0.09) else "yes" if (lo >= 0.05 and hi <= 0.09) else "undetermined"
 
 
 ANALYSES = ("stage1-preregistered", "stage2-independent-validation", "pooled-exploratory")
@@ -254,6 +263,7 @@ def main():
     p.add_argument("files", nargs="+")
     p.add_argument("--burn-in", type=int, default=2)
     p.add_argument("--detail-out", help="write the full technical report here (a private path OUTSIDE the repository; not for owner-facing use)")
+    p.add_argument("--targets", choices=TARGETS, default=TARGETS[0], help="owner target version; the default is the latest (title range 5-9%)")
     p.add_argument("--analysis", choices=ANALYSES, required=True, help="what this analysis is: the pre-registered stage 1, the independent stage 2 validation, or pooled/exploratory")
     b = sp.add_parser("batch")
     b.add_argument("--seeds", required=True, help="first-last, e.g. 930001-930048")

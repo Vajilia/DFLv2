@@ -68,3 +68,13 @@ How this relates to what was registered above, stated plainly so the experiment 
 Calibration targets now stated by the owner: regular-season win rate 50-60%, annual title probability about 7%, exile frequency below the league average, ordinary cap and gameplay rules unchanged. Natural volatility (title clusters, droughts, losing seasons, exile and rebuilding) is acceptable; no corrective mechanism may steer Sacramento toward preset outcomes. Owner-facing reports are limited to five qualitative answers (see `docs/SCOUTING_STATUS_OWNER.md`). The original criteria above are unchanged.
 
 Second addendum 2026-12-10: results are no longer committed; detailed results are kept privately outside the repository (git history of this branch still contains the Stage 1 write-up and is not rewritten). Conclusions are reported with the vocabulary in `docs/SCOUTING_STATUS_OWNER.md`, and every analysis is labelled as the pre-registered primary, the independent validation, or exploratory. The original criteria remain untouched.
+
+## Third addendum 2026-12-10: revised owner target (recorded before any Stage 2 result was examined)
+
+Three layers are kept distinct:
+
+1. **Original pre-registration** (above): criteria unchanged and never altered.
+2. **Owner targets of 2026-12-09/10 (`owner-2026-12-10a`):** win rate 50-60%, title probability "about 7%", exile frequency below league average. The report tool first read "about 7%" strictly, as the interval needing to include exactly 7%.
+3. **Owner clarification (`owner-2026-12-10b`, effective from this commit):** annual title probability target is a range of **5-9%, centred on 7%**. A title target is missed only if its interval lies wholly outside 5-9%, and met only if wholly inside it; otherwise undetermined. The other targets are unchanged.
+
+Consequences recorded for honesty: Stage 1 was analysed before this clarification, under reading (a). Re-reading Stage 1 under (b) changes only the objectives answer (from "no, marginally, on one target" to "undetermined"); the conclusion about the mechanism (inconclusive) and the recommendation (no adoption) do not change. The Stage 1 re-read is therefore post hoc with respect to the target and is labelled as such. Stage 2 is analysed under (b) only, with no Stage 2 data examined before this commit. The tool prints which target version each report used.

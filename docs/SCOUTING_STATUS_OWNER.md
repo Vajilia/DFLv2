@@ -7,7 +7,7 @@ Updated 2026-12-10. This file never contains Sacramento's exact win rates, title
 | Question | Answer |
 |---|---|
 | Is the mechanism effective? | **Inconclusive.** Not enough evidence either way. |
-| Does it broadly satisfy the owner's objectives? | Not on the evidence so far. This rests on a single target and only marginally, so it is weak and may change with more data. |
+| Does it broadly satisfy the owner's objectives? | Cannot be determined yet (read under the 5-9% title range recorded before Stage 2 was examined; under the earlier strict reading of 'about 7%' it was a marginal no on one target). |
 | Is the evidence reliable? | No. Stage 1 had too few seeds. |
 | Is more testing necessary? | Yes. Stage 2 (48 new independent paired seeds) is running. |
 | Recommend adoption? | No. Nothing is adopted without the owner's final approval. |
@@ -29,7 +29,7 @@ These reading rules are conventions of the reporting tool, written after the pre
 
 ## Statistical treatment
 
-Seasons within one simulated league are correlated, so a season is never treated as an independent observation. Every interval resamples whole leagues (paired by seed between arms). For the rare title event, the interval used is the wider of the league-level interval and the exact binomial interval that would hold if seasons were independent. Within-league dependence is measured (private detail file) and was weak in Stage 1. Targets are read strictly: a target counts as missed only if its interval excludes it, and as met only if the interval is tight around it.
+Seasons within one simulated league are correlated, so a season is never treated as an independent observation. Every interval resamples whole leagues (paired by seed between arms). For the rare title event, the interval used is the wider of the league-level interval and the exact binomial interval that would hold if seasons were independent. Within-league dependence is measured (private detail file) and was weak in Stage 1. A target counts as missed only if its interval lies wholly outside it, and as met only if wholly inside it. The title target is the range 5-9% (owner clarification of 2026-12-10, recorded before Stage 2 was examined).
 
 ## Process rules
 

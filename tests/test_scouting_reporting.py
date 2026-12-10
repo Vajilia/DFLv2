@@ -10,7 +10,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOOL = os.path.join(ROOT, "tools", "scouting_study.py")
-KEYS = {"analysis", "mechanism_effective", "broadly_satisfies_objectives", "evidence", "more_testing_needed", "recommend_adoption"}
+KEYS = {"analysis", "owner_targets", "mechanism_effective", "broadly_satisfies_objectives", "evidence", "more_testing_needed", "recommend_adoption"}
 
 
 def league(path, seed, mult, win, years=8, rng=None):
@@ -93,6 +93,15 @@ class Dependence(unittest.TestCase):
         elo, ehi = self.X._binom_ci(4, 144)
         self.assertLessEqual(lo, elo)
         self.assertGreaterEqual(hi, ehi)
+
+    def test_title_band_is_5_to_9_percent_and_the_strict_reading_is_still_available(self):
+        m = self.X.title_mark
+        self.assertEqual(m(0.055, 0.085, "owner-2026-12-10b"), "yes")
+        self.assertEqual(m(0.01, 0.045, "owner-2026-12-10b"), "no")
+        self.assertEqual(m(0.10, 0.15, "owner-2026-12-10b"), "no")
+        self.assertEqual(m(0.03, 0.08, "owner-2026-12-10b"), "undetermined")
+        self.assertEqual(m(0.01, 0.065, "owner-2026-12-10a"), "no")            # strict reading: an interval that misses 7% is a miss
+        self.assertEqual(m(0.01, 0.065, "owner-2026-12-10b"), "undetermined")
 
     def test_league_constant_series_show_high_intraclass_correlation(self):
         rows = lambda wins: [{"played": True, "w": wins, "l": 17 - wins, "t": 0} for _ in range(8)]
