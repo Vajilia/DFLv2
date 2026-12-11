@@ -52,6 +52,13 @@ def child_cpu():
     return r.ru_utime + r.ru_stime, r.ru_maxrss / 1024.0
 
 
+def is_contaminated(load_start, cpu_s, wall_s, max_load):
+    """A year is clean when the machine was idle when it started (the benchmark's own process raises the load to about 1 while it runs, so the END load says nothing) and the
+    benchmark got nearly a whole core for the whole year."""
+    limit = 0.5 if max_load is None else max_load
+    return load_start > limit or cpu_s < 0.9 * wall_s
+
+
 def bench(a):
     if a.seed < 970000:
         sys.exit("refusing seed %d: benchmarks use disposable seeds of 970000 and above" % a.seed)
@@ -77,7 +84,7 @@ def bench(a):
         arch = store("archive-stats", league + ".archive")
         line = {"year_index": done, "engine": a.engine, "seed": a.seed, "wall_s": round(wall, 1), "cpu_s": round(c1 - c0, 1), "peak_rss_mb": round(rss, 0),
                 "league_bytes": size(league), "archive_bytes": size(league + ".archive"), "games": arch["games"], "traces": arch["traces"], "trace_bytes": arch["trace_bytes"],
-                "load_start": l0, "load_end": load1(), "contaminated": max(l0, load1()) > (a.max_load if a.max_load is not None else 1.0), "resumed": resumed}
+                "load_start": l0, "load_end": load1(), "contaminated": is_contaminated(l0, c1 - c0, wall, a.max_load), "resumed": resumed}
         with open(log, "a") as f:
             f.write(json.dumps(line) + "\n")
         print(json.dumps({k: line[k] for k in ("year_index", "wall_s", "archive_bytes", "contaminated")}), flush=True)
@@ -86,7 +93,7 @@ def bench(a):
 
 def summary(a):
     rows = [json.loads(x) for x in open(os.path.join(a.dir, "bench.jsonl"))]
-    clean = [r for r in rows if not r["contaminated"] and not r["resumed"]]
+    clean = [r for r in rows if not is_contaminated(r["load_start"], r["cpu_s"], r["wall_s"], a.max_load) and not r["resumed"]] if all("load_start" in r for r in rows) else [r for r in rows if not r["contaminated"] and not r["resumed"]]
     n = len(rows)
     out = {"years_recorded": n, "clean_years": len(clean), "engine": rows[0]["engine"] if rows else None}
     if clean:
@@ -114,6 +121,7 @@ def main():
     b.add_argument("--max-load", type=float, help="wait (up to an hour) for the one-minute load average to fall to this before each year; years run busier are flagged")
     s = sp.add_parser("summary")
     s.add_argument("--dir", required=True)
+    s.add_argument("--max-load", type=float, help="idle threshold used to judge each year when summarising (default 0.5); the flag stored at run time is recomputed from the recorded loads")
     a = ap.parse_args()
     return {"run": bench, "summary": summary}[a.cmd](a)
 
