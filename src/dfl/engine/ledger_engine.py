@@ -40,7 +40,10 @@ class LedgerEngine:
             gd = gameday.build(w.L, cid, elevate=False, judge=lambda q: coaching.judged(w, cid, q))
         cards = [w.cards[pid] for pid in gd.active]
         seen = {pid: coaching.judged(w, cid, w.L.players[pid]) for pid in gd.active}      # her coaches choose starters by what they judge, not the truth
-        return Squad(cid, cards, self.staff(cid), seen, emergency=gd.emergency)
+        sq = Squad(cid, cards, self.staff(cid), seen, emergency=gd.emergency)
+        if w.prep.get(cid):                                  # EXPERIMENT (institutional preparation); absent by default
+            sq.prep = w.prep[cid]
+        return sq
 
     def all_star_side(self, name, clubs):
         """The Bowl side of one conference. With the ballots cast (after the last Tour round) it is the locked, voted roster of 53 (ledger/bowl.py),

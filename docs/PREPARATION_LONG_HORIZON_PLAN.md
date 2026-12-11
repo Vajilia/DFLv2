@@ -26,3 +26,14 @@ Experimental branch `experiment/institutional-preparation-2026-12-10`. Written 2
 ## Safeguards
 
 Default gameplay is bit-identical with the switch off (hash-checked against candidate 5); the switch is on this branch only; deterministic by seed; all runs resumable and checkpointed.
+
+
+## Addendum 2026-12-11: play-level calibration done, stage design and reading rules (fixed BEFORE any league result exists)
+
+* **Play-level calibration** (realistic coaching tiers, 12,800 validation pairs per venue, targets from the measured play-level home field): the extra margins at the solved strengths agree with the net-margin targets within about 0.3 points at every venue (away is slightly above its target, about two standard errors). The strengths were not retuned. They are a fixed property of the club in every league run: home 0.458 z, away 0.650 z, neutral 0.354 z, split evenly between own offense and the opponent's offense (the balanced mechanism). These are calibration parameters, not outcomes.
+* **Treated arm** (`tools/preparation_study.py`, arm code 0.5): Sacramento carries those strengths in every game she plays, regular season and postseason, for the whole run. Nothing is adjusted from results. Control arm (code 1.0) is the shipped league. A control league made by `scouting_study.py` is the same league, so controls for seeds 930001-930048 already exist and are reused (checked: a control rerun reproduces the stored league exactly).
+* **Stage A** (analysis label `stage1-preregistered`, meaning the first, primary stage of this study): seeds 930001-930048, treated arm new, controls reused, 8 years per league with burn-in 2.
+* **Stage B** (`stage2-independent-validation`): fresh seeds 950001-950096, both arms, same rules, analysed alone. Pooling is labelled exploratory. Stage B is larger because a title rate has to be pinned inside a 4-point band, which needs on the order of a thousand analysed seasons.
+* **Reading rules**: the tested report of the scouting study, unchanged (league is the unit; the title interval is the wider of the league-level bootstrap and the exact binomial interval; win rate within 50-60%, exile below 1/6, title within 5-9%; "no" only if an interval lies wholly outside, "yes" only if wholly inside; effective, excessive, insufficient, ineffective, inconclusive). No threshold or criterion will be changed after results.
+* **Spoiler-free**: the report prints only verdict words; detail goes to a private path outside the repository.
+* **Confirmation in the default spatial engine** (priority 3) happens after the play-level result: a smaller set of full spatial leagues at the same fixed strengths (fewer, because a spatial season is far slower), analysed with the same rules and labelled as confirmation. No adoption recommendation before that.

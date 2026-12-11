@@ -51,6 +51,7 @@ def ask(player):
 
 
 class World:
+    prep = {}                   # EXPERIMENT (institutional preparation): club id -> {"home"|"away"|"neutral": (offense z, defense z)}, a fixed property of the club; empty (the default) changes nothing
     waiver_priority = None      # club ids, first claim first: set by the league that owns the calendar and the standings (year.Universe); None: by id
 
     def __init__(self, cids, seed=1, reckless=(), year=2000, tables=None, engine_injuries=False, priority=(), cap=None):
