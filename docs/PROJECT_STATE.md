@@ -319,3 +319,7 @@ Queue runner: `tools/spatial_queue.py` (experiment branch `experiment/institutio
 | Scouting Stage 2 | Running (queue stage 3). |
 | Long-horizon tests | Next; plan on the experiment branch. Still need a play-level proxy recalibration. |
 | Local computer | Not connected. |
+
+## Update 2026-12-11 (scouting Stage 2 complete)
+
+Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as independent validation under the fixed reading rules. Result (qualitative): mechanism **inconclusive**, objectives **undetermined**, evidence **insufficient**, more testing **yes**, adoption **no**. Pooled exploratory analysis (labelled as such): the same. Detail is private. Per the owner's preference, scouting is not pursued further unless balanced preparation fails its long-horizon tests.
