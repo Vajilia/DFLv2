@@ -323,3 +323,14 @@ Queue runner: `tools/spatial_queue.py` (experiment branch `experiment/institutio
 ## Update 2026-12-11 (scouting Stage 2 complete)
 
 Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as independent validation under the fixed reading rules. Result (qualitative): mechanism **inconclusive**, objectives **undetermined**, evidence **insufficient**, more testing **yes**, adoption **no**. Pooled exploratory analysis (labelled as such): the same. Detail is private. Per the owner's preference, scouting is not pursued further unless balanced preparation fails its long-horizon tests.
+
+## Update 2026-12-11 (long-horizon preparation study; benchmark harness)
+
+| Item | State |
+|---|---|
+| Play-level recalibration of balanced preparation | Done. Validated on fresh pairings; extra margins agree with the net-margin targets within about 0.3 points per venue; strengths fixed, not retuned. |
+| Long-horizon study, Stage A (48 paired leagues) | Done; qualitative verdict: inconclusive / undetermined / insufficient / more testing / no adoption (expected at this size). |
+| Stage B (fresh seeds, enlarged to 176 paired leagues before any Stage B result) | Running on the resumable runner; analysed alone as independent validation. |
+| Spatial confirmation of the league-level result | After Stage B (smaller sample, same fixed strengths). No adoption recommendation before it. |
+| Scouting | Shelved unless balanced preparation proves insufficient. |
+| Multiseason benchmark harness (`tools/benchmark_seasons.py`, `tests/test_benchmark_seasons.py`) | Built and tested; benchmarks run on an idle machine after the league study (1, 3, 10, 25 seasons; 100 only once authorized). A 2-season play-level smoke test: about 50 s and 2.3 MB of archive per season, measured while two other jobs were running, so not a benchmark. |
