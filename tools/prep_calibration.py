@@ -45,6 +45,12 @@ def _load():
     return clubs, sq, play_game, _r
 
 
+def _cap():
+    """Counters from the engine: how much of the intended preparation edge survived the spatial engine's +-1 limit (this process only)."""
+    from dfl.engine import game
+    return {k: float(v) for k, v in game.PREP_CAP.items()}
+
+
 class _Coach:                                   # the engine reads only .attrs of a staff card; SCH and MGT of 40 / 60 / 80 give bonuses of -0.5 / 0 / +0.5 (the per-coach cap)
     def __init__(self, v):
         self.attrs = {"SCH": v, "MGT": v}

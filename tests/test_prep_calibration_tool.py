@@ -29,6 +29,9 @@ class T(unittest.TestCase):
         for t in C.TIER_SETS["realistic"]:
             self.assertLessEqual(abs((t - 60) / 40.0), 0.5)
 
+    def test_cap_counters_are_readable(self):
+        self.assertEqual(set(C._cap()), {"plays", "intended", "effective"})
+
 
 if __name__ == "__main__":
     unittest.main()
