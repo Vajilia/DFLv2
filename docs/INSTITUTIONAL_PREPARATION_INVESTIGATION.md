@@ -68,3 +68,12 @@ Owner decisions applied: net-margin reading; league home field unchanged; the th
 ## 7. Status
 
 Code investigation, the league-wide play-level home-field measurement and the play-level calibration and validation of all three mechanisms are done. Spatial home-field measurement is running at low priority and resumes with `python3 -I tools/hfa_spatial_batch.py <private dir> 10 100 <budget seconds>`. The only engine change on this branch is the opt-in test switch (off by default, bit-identical when off, 6 tests). The scouting Stage 2 has priority and is not examined.
+
+## Spatial-engine calibration of balanced preparation (2026-12-11; numbers private)
+
+* **League-wide home field in the spatial engine** (1,000 paired games, equal clubs, home versus neutral): about +2.9 points, roughly double the play-level engine's +1.5. League-wide home field is unchanged. Extra margin needed over a normal club to reach net +4 / +2 / +2 is therefore about 1.1 home, 4.9 away, 2.0 neutral.
+* **Dose-response** (400 paired games per venue and strength, balanced mechanism, realistic coaching tiers, caps preserved): margin rises close to linearly with strength at every venue; strengths for the targets were solved from it.
+* **Validation** at the solved strengths on fresh pairings (800 paired games per venue, venue by venue): the extra margins agree with the targets within sampling noise (standard error about 0.6 points per venue). Not recommended or adopted.
+* **Caps:** the spatial engine's +-1 offensive-edge limit is intact. The engine counts intended versus surviving preparation edge: most of the intended edge survives and the solved strengths are small compared with the limit; the shortfall appears where strong coaching already pushes the edge near +-1. No change to the caps is needed or proposed.
+* **Distortion checks:** the effect is shared between the club's own offense and the opponent's offense (rushing and passing yardage both move, first downs follow); turnovers, penalties and injuries do not move beyond noise; gains look larger for stronger rosters (noisy); positional-importance and coaching-tier patterns are not distinguishable from noise at this sample size.
+* **Open:** larger samples to resolve roster-strength and coaching-tier patterns; long-horizon franchise-level tests (plan in `PREPARATION_LONG_HORIZON_PLAN.md`) via the play-level proxy recalibrated to the same game-level margins; more than one league (this used a single generated league of 48 clubs, varying clubs, seeds and coaching tiers).
