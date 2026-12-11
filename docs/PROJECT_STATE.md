@@ -296,3 +296,16 @@ Roadmap order (owner priorities, unchanged): candidate validation (ChatGPT) > fa
 | **Not yet done** | Spatial-engine calibration and confirmation (the ±1 cap may bind for single-sided versions), larger samples for roster-strength and positional-importance effects, long-horizon league runs, interaction with scouting (only after each is understood separately). Spatial calibration is compute-heavy (hours of CPU); see compute options. |
 | Recommendation status | None. Provisional reading only: balanced fits the owner's preference best. No adoption. |
 | Scouting Stage 2 | Resumed; roughly 6-7 of 48 league pairs done; not analysed. Slow because several jobs share two cores. |
+
+## Owner update (2026-12-10, evening) and compute queue
+
+| Priority | Item | Status |
+|---|---|---|
+| 1 | Spatial home-field measurement (league-wide) | Running on both cores (several of 10 chunks done); resumable. |
+| 2 | Balanced preparation spatial calibration | Tool ready (spatial engine, realistic coaching tiers, caps preserved, cap-effect counter); queued automatically after 1. |
+| 3 | Scouting Stage 2 | About 14 of 96 league files done; queued after 2; not analysed. |
+| 4 | Long-horizon tests | Plan fixed in `docs/PREPARATION_LONG_HORIZON_PLAN.md` (experiment branch); not started. |
+| 5 | Controlled benchmarks | Not started; will use the runner's lease. |
+| - | Local computer | Approved; still not connected (no folder added). |
+
+Queue runner: `tools/spatial_queue.py` (experiment branch `experiment/institutional-preparation-2026-12-10`). Restart it after any interruption; it resumes.
