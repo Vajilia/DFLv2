@@ -50,6 +50,9 @@ def gamma_yards(rng, mean, sd):
     return rng.gammavariate(k, sd * sd / mean)
 
 
+PREP_CAP = {"plays": 0, "intended": 0.0, "effective": 0.0}      # experimental counters, per process
+
+
 @dataclass
 class GameResult:
     home: str
@@ -687,7 +690,13 @@ class Game:
             self.ball_y = MID
         by = max(HASH_R, min(HASH_L, self.ball_y))
         zo, zd = uo["z"], ud["z"]
-        edge = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge) + self.prep_z(k)
+        pz = self.prep_z(k)
+        edge = zo["off_coach"] - zd["def_coach"] + (self.home_edge if k == 0 else -self.home_edge) + pz
+        if pz != 0.0:                                               # EXPERIMENTAL instrumentation only (no random draws, no effect on play): how much of the preparation the +-1 cap removes
+            cl = lambda v: max(-1.0, min(1.0, v))
+            PREP_CAP["plays"] += 1
+            PREP_CAP["intended"] += abs(pz)
+            PREP_CAP["effective"] += abs(cl(edge) - cl(edge - pz))
         sim = PlaySim(uo, ud, "pass" if is_pass else "run", play, cov, yl, by, random.Random(rng.getrandbits(64)), staff=(edge, 0.0),
                       trace=self.trace, down=down, dist=dist)
         o = sim.run()
