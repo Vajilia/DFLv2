@@ -309,3 +309,13 @@ Roadmap order (owner priorities, unchanged): candidate validation (ChatGPT) > fa
 | - | Local computer | Approved; still not connected (no folder added). |
 
 Queue runner: `tools/spatial_queue.py` (experiment branch `experiment/institutional-preparation-2026-12-10`). Restart it after any interruption; it resumes.
+
+## Update 2026-12-11 (spatial calibration)
+
+| Item | Status |
+|---|---|
+| Spatial home-field (league-wide) | Done: about +2.9 points, about double the play-level +1.5. Unchanged. |
+| Balanced preparation, spatial calibration | Done at one league: validated at solved strengths, targets met within sampling noise; caps untouched; no adoption. |
+| Scouting Stage 2 | Running (queue stage 3). |
+| Long-horizon tests | Next; plan on the experiment branch. Still need a play-level proxy recalibration. |
+| Local computer | Not connected. |
