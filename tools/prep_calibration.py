@@ -93,7 +93,7 @@ def run(a):
         info["g"] = games
         recs.append(info)
     with open(a.out, "w") as f:
-        json.dump({"keys": KEYS, "recs": recs}, f)
+        json.dump({"keys": KEYS, "recs": recs, "cfg": dict(CFG), "cap": _cap()}, f)
     return 0
 
 
@@ -225,7 +225,11 @@ def analyze(a):
     recs = [r for f in files for r in json.load(open(os.path.join(a.dir, f)))["recs"]]
     first = json.load(open(os.path.join(a.dir, files[0])))
     keys = first["keys"]
-    cfg = first.get("cfg", {"mechs": list(MECH), "grid": list(GRID)})
+    cfg = first.get("cfg")
+    if not cfg:      # chunk files carry no cfg: read the design from the data itself
+        seen = {(g[1], g[2]) for g in recs[0]["g"] if g[1] != "base"}
+        cfg = {"mechs": sorted({m for m, _ in seen}, key=lambda m: list(MECH).index(m) if m in MECH else 99),
+               "grid": sorted({s for _, s in seen}), "engine": getattr(a, "engine", "play")}
     for r in recs:
         r["_i"] = {(g[0], g[1], g[2]): g for g in r["g"]}
     cap = {k: sum(json.load(open(os.path.join(a.dir, f))).get("cap", {}).get(k, 0) for f in files) for k in ("plays", "intended", "effective")}
@@ -269,7 +273,7 @@ def main():
     r = sp.add_parser("run"); common(r); r.add_argument("--chunk", type=int, required=True); r.add_argument("--pairs", type=int, default=400); r.add_argument("--out", required=True)
     b = sp.add_parser("batch"); common(b); b.add_argument("--dir", required=True); b.add_argument("--chunks", type=int, default=10); b.add_argument("--pairs", type=int, default=400)
     b.add_argument("--workers", type=int, default=1); b.add_argument("--budget", type=int, default=540)
-    z = sp.add_parser("analyze"); z.add_argument("dir"); z.add_argument("--out", required=True)
+    z = sp.add_parser("analyze"); z.add_argument("dir"); z.add_argument("--out", required=True); z.add_argument("--engine", choices=["play", "spatial"], default="play")
     q = sp.add_parser("solve"); q.add_argument("analysis"); q.add_argument("--out", required=True); q.add_argument("--hfa", type=float, default=1.5, help="measured league home-field advantage (points) for this engine")
     vr = sp.add_parser("validate-run"); common(vr); vr.add_argument("--chunk", type=int, required=True); vr.add_argument("--pairs", type=int, default=400); vr.add_argument("--solved", required=True); vr.add_argument("--out", required=True)
     vb = sp.add_parser("validate-batch"); common(vb); vb.add_argument("--dir", required=True); vb.add_argument("--solved", required=True); vb.add_argument("--chunks", type=int, default=10); vb.add_argument("--pairs", type=int, default=400)

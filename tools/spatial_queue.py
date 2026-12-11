@@ -53,7 +53,7 @@ def main():
     os.makedirs(cal, exist_ok=True)
     common = ["--engine", "spatial", "--mechs", "bal", "--tiers", "realistic"]
     batch(["tools/prep_calibration.py", "batch", "--dir", cal, "--grid", "0.4,0.8,1.2", "--chunks", "8", "--pairs", "50", "--workers", "2", "--budget", "14400"] + common, name="2a balanced dose-response")
-    run(["tools/prep_calibration.py", "analyze", cal, "--out", f"{P}/prep_spatial_cal_analysis.json"])
+    run(["tools/prep_calibration.py", "analyze", cal, "--out", f"{P}/prep_spatial_cal_analysis.json", "--engine", "spatial"])
     run(["tools/prep_calibration.py", "solve", f"{P}/prep_spatial_cal_analysis.json", "--out", f"{P}/prep_spatial_solved.json", "--hfa", str(hfa)])
     val = f"{P}/prep_spatial_val"
     os.makedirs(val, exist_ok=True)
