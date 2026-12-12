@@ -334,3 +334,11 @@ Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as inde
 | Spatial confirmation of the league-level result | After Stage B (smaller sample, same fixed strengths). No adoption recommendation before it. |
 | Scouting | Shelved unless balanced preparation proves insufficient. |
 | Multiseason benchmark harness (`tools/benchmark_seasons.py`, `tests/test_benchmark_seasons.py`) | Built and tested; benchmarks run on an idle machine after the league study (1, 3, 10, 25 seasons; 100 only once authorized). A 2-season play-level smoke test: about 50 s and 2.3 MB of archive per season, measured while two other jobs were running, so not a benchmark. |
+
+## Update 2026-12-13 (benchmarks and long-horizon result)
+
+| Item | State |
+|---|---|
+| Long-horizon preparation study | Stage B alone: inconclusive, objectives undetermined, evidence insufficient, no adoption. Pooled A+B (exploratory): insufficient, objectives not all met, no adoption. Targets conflict at the franchise level; **owner decision needed** before any different fixed advantage is tested. Spatial league-level confirmation deliberately not started. Scouting shelved. |
+| Multiseason benchmarks | 1, 3, 10 and 25 seasons done on a disposable spatial league (verified clean): about 8 to 10.5 min and 145 MB a season; memory about 17 MB a season; backup 7.5 min, restore 15 min, digest identical. 100 seasons estimated at about 17 h and 25 to 40 GB all-in; not run, needs authorization. See `docs/MULTISEASON_BENCHMARKS_2026-12-12.md`. |
+| Still waiting on gates or decisions | Draft history and ledger recording (after baseline validation); franchise identities and assets (owner, ChatGPT, daughter); candidate validation (ChatGPT); the target-conflict decision above. |
