@@ -183,8 +183,12 @@
       [].forEach.call(el.board.querySelectorAll('.pb-chip'), function (c) { var col = hex(g.teams[c.getAttribute('data-side')].colors[0]); c.style.setProperty('--t', col); c.style.setProperty('--tx', ink(col)); });
       el.info = h('div', { class: 'pb-info' }, h('span', { 'data-k': 'poss', text: '' }), h('span', { 'data-k': 'spot', text: '' }));
       el.canvas = h('canvas', { class: 'pb-canvas', role: 'img', 'aria-label': 'Football field with the 22 players and the ball' });
-      el.stage = h('div', { class: 'pb-stage' }, el.canvas, h('div', { class: 'pb-chipline', 'data-k': 'event', 'aria-hidden': 'true', text: '' }),
-        h('div', { class: 'pb-card', 'data-k': 'card', hidden: true }));
+      el.lower = h('div', { class: 'pb-lower', 'data-k': 'lower', hidden: true, 'aria-hidden': 'true' });
+      el.between = h('div', { class: 'pb-between', hidden: true, 'aria-hidden': 'true', text: 'Between plays · illustrative, not recorded' });
+      el.ticks = h('div', { class: 'pb-ticks', hidden: true });
+      el.stage = h('div', { class: 'pb-stage' }, el.canvas, el.board, h('div', { class: 'pb-chipline', 'data-k': 'event', 'aria-hidden': 'true', text: '' }),
+        h('div', { class: 'pb-card', 'data-k': 'card', hidden: true }), el.lower, el.between, el.ticks);
+      el.full = h('button', { type: 'button', class: 'pb-btn', 'aria-label': 'Full screen', title: 'Full screen', text: '⛶' });
       el.text = h('p', { class: 'pb-text', role: 'status', 'aria-live': 'polite', text: '' });
       el.who = h('p', { class: 'pb-who', 'data-k': 'who', text: 'Point at or tap a player to see who it is.' });
       el.play = h('button', { type: 'button', class: 'pb-btn', 'aria-label': 'Play', text: '▶' });
@@ -206,8 +210,8 @@
         h('div', { class: 'sub', text: opts.live ? 'Live broadcast · recorded player movement' : (g.date || '') + (g.neutral ? ' · neutral site' : '') + ' · final ' + g.final.away + '–' + g.final.home +
           (g.winner ? ' (' + g.teams[g.winner].abbr + ' win)' : ' (tie)') })));
       if (warn.length) root.appendChild(h('div', { class: 'err', role: 'alert', text: warn.join(' ') }));
-      root.appendChild(h('div', { class: 'pb-main' }, el.board, el.info, el.stage, el.who, el.text,
-        h('div', { class: 'pb-controls' }, el.prev, el.play, el.next, h('label', { class: 'pb-lab' }, 'Speed ', el.speed),
+      root.appendChild(h('div', { class: 'pb-main' }, el.info, el.stage, el.who, el.text,
+        h('div', { class: 'pb-controls' }, el.prev, el.play, el.next, el.full, h('label', { class: 'pb-lab' }, 'Speed ', el.speed),
           h('label', { class: 'pb-lab grow' }, 'In this play ', el.scrub), h('label', { class: 'pb-lab grow' }, 'Play ', el.pick, el.pickout)),
         h('p', { class: 'pb-note muted', text: opts.live ? 'Synchronized broadcast of recorded movement. Plays without recorded movement appear as event cards.' : 'Replayed from what the league recorded: ' + g.traced_plays + ' of ' + g.plays.length + ' plays have recorded player movement' +
           ' (kickoffs, kicks, penalties, timeouts and scoring events have none and are shown as events). Positions are sampled every ' + (g.sampling.every * g.sampling.step_seconds).toFixed(2) +
@@ -233,6 +237,9 @@
       el.canvas.addEventListener('pointermove', whoAt);
       el.canvas.addEventListener('click', whoAt);
       el.play.addEventListener('click', toggle);
+      el.full.addEventListener('click', toggleFull);
+      st.onfs = function () { var on = document.fullscreenElement === root; root.classList.toggle('pb-fs', on); if (!on) root.classList.remove('pb-full'); el.full.setAttribute('aria-pressed', String(on || root.classList.contains('pb-full'))); resize(); };
+      document.addEventListener('fullscreenchange', st.onfs);
       el.prev.addEventListener('click', function () { goto(st.idx - 1, 0, st.playing); });
       el.next.addEventListener('click', function () { goto(st.idx + 1, 0, st.playing); });
       el.speed.addEventListener('change', function () { st.speed = parseFloat(el.speed.value) || 1; });
@@ -240,8 +247,10 @@
       el.scrub.addEventListener('input', function () { var tr = cur().trace; if (tr && tr._ok) { st.playing = false; st.hold = 0; st.t = (+el.scrub.value / 1000) * tr.t_end; sync(); } });
       el.list.addEventListener('click', function (e) { var b = e.target.closest ? e.target.closest('.pb-row') : null; if (b) goto(+b.getAttribute('data-i'), 0, false); });
       st.onkey = function (e) {
+        if (e.key === 'Escape' && root.classList.contains('pb-full')) { root.classList.remove('pb-full'); el.full.setAttribute('aria-pressed', 'false'); resize(); return; }
         if (opts.live) return;
         if (!root.isConnected || /^(INPUT|SELECT|TEXTAREA)$/.test((e.target || {}).tagName || '') && e.key !== ' ') return;
+        if (e.key === 'Escape' && root.classList.contains('pb-full')) { root.classList.remove('pb-full'); el.full.setAttribute('aria-pressed', 'false'); resize(); return; }
         if (e.key === ' ' && !/^(BUTTON|SELECT)$/.test((e.target || {}).tagName || '')) { e.preventDefault(); toggle(); }
         else if (e.key === 'ArrowRight' && !/^(INPUT|SELECT)$/.test((e.target || {}).tagName || '')) goto(st.idx + 1, 0, st.playing);
         else if (e.key === 'ArrowLeft' && !/^(INPUT|SELECT)$/.test((e.target || {}).tagName || '')) goto(st.idx - 1, 0, st.playing);
@@ -252,6 +261,14 @@
     }
 
     function cur() { return st.game.plays[st.idx]; }
+    // Full screen: the browser's own when it allows (the whole viewer, so the scoreboard and tickers stay with the picture); otherwise the viewer fills the window (Esc leaves).
+    function toggleFull() {
+      if (document.fullscreenElement === root) { document.exitFullscreen(); return; }
+      if (root.classList.contains('pb-full')) { root.classList.remove('pb-full'); el.full.setAttribute('aria-pressed', 'false'); resize(); return; }
+      var pseudo = function () { root.classList.add('pb-full'); el.full.setAttribute('aria-pressed', 'true'); resize(); };
+      if (root.requestFullscreen) { try { var r = root.requestFullscreen(); if (r && r.catch) r.catch(pseudo); } catch (e) { pseudo(); } } else pseudo();
+    }
+    function reduced() { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); }
     function toggle() {
       if (st.idx >= st.game.plays.length - 1 && st.hold >= holdFor(cur())) { goto(0, 0, true); return; }          // at the end: play again from the start
       st.playing = !st.playing; st.last = 0; sync();
@@ -292,7 +309,7 @@
     // Update the range without rebuilding text or scanning the play list every frame.
     function syncProgress() {
       var tr = cur().trace;
-      el.scrub.value = tr && tr._ok ? String(Math.round(st.t / tr.t_end * 1000)) : '0';
+      el.scrub.value = tr && tr._ok ? String(Math.min(1000, Math.round(st.t / tr.t_end * 1000))) : '0';
     }
     function sync(force) {
       var g = st.game, p = cur(), prev = st.idx > 0 ? g.plays[st.idx - 1] : null, sc = opts.live ? (st.livePreviousScore || { away: 0, home: 0 }) : prev ? prev.score : { away: 0, home: 0 };
@@ -324,7 +341,9 @@
       var w = el.stage.clientWidth || 800, vh = window.innerHeight || 700, portrait = w < 560 && vh > w;
       var dpr = Math.min(3, window.devicePixelRatio || 1);
       st.view = portrait ? 'v' : 'h';
-      var cssW = w, cssH = portrait ? Math.min(Math.round(w * (LEN + 2 * EZ) / WID), Math.round(vh * 0.62)) : Math.round(w * WID / (LEN + 2 * EZ));
+      var full = root.classList.contains('pb-fs') || root.classList.contains('pb-full');
+      var cssW = w, cssH = portrait ? Math.min(Math.round(w * (LEN + 2 * EZ) / WID), Math.round(vh * (full ? 0.86 : 0.62))) : Math.round(w * WID / (LEN + 2 * EZ));
+      if (full && !portrait && cssH > vh - 70) { cssH = Math.max(120, vh - 70); cssW = Math.round(cssH * (LEN + 2 * EZ) / WID); }
       if (portrait) cssW = Math.round(cssH * WID / (LEN + 2 * EZ));
       el.canvas.style.width = cssW + 'px'; el.canvas.style.height = cssH + 'px';
       el.canvas.width = Math.round(cssW * dpr); el.canvas.height = Math.round(cssH * dpr);
@@ -366,17 +385,21 @@
       if (!fieldCache) { fieldCache = document.createElement('canvas'); fieldCache.width = st.size[0]; fieldCache.height = st.size[1]; drawField(fieldCache.getContext('2d')); }
       c.drawImage(fieldCache, 0, 0);
       var tr = p.trace && prepare(p);
-      if (!tr) { var e0 = q0('event'); if (e0 && e0.textContent) e0.textContent = ''; return; }   // no recorded movement: nothing is drawn but the field
+      lowerThird(p, tr);
+      if (!tr) { el.between.hidden = true; var e0 = q0('event'); if (e0 && e0.textContent) e0.textContent = ''; return; }   // no recorded movement: nothing is drawn but the field
       // line of scrimmage and the first-down line, from the recorded spot and distance
       var los = abs(p, tr.los, 0)[0];
       function vline(x, color, w) { var a = X(x, 0), b = X(x, WID); c.strokeStyle = color; c.lineWidth = w; c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke(); }
       vline(los, '#4DA3FF', Math.max(2, s * 0.25));
       if (p.down && p.dist) { var fd = abs(p, Math.min(100, tr.los + p.dist), 0)[0]; vline(fd, '#F2D43D', Math.max(2, s * 0.25)); }
       sampleAt(tr, st.t, buf);
+      var pos = buf.p, since = opts.live ? Math.max(0, st.t - tr.t_end) : (st.t >= tr.t_end ? st.hold : 0), cosm = false;      // time since the RECORDED movement ended
+      if (since > 0.001 && window.DFLStage && !reduced()) { pos = window.DFLStage.cosmeticPose(buf.p, [buf.b[0], buf.b[1]], Math.min(since, HOLD_S)); cosm = true; }
+      if (el.between.hidden === cosm) el.between.hidden = !cosm;
       var offSide = p.off, defSide = p.off === 'home' ? 'away' : 'home', r = Math.max(5, s * 1.6);
       st.hits = [];
       for (var k = 0; k < 22; k++) {
-        var side = k < 11 ? offSide : defSide, pt = abs(p, buf.p[k * 2], buf.p[k * 2 + 1]), q = X(pt[0], pt[1]);
+        var side = k < 11 ? offSide : defSide, pt = abs(p, pos[k * 2], pos[k * 2 + 1]), q = X(pt[0], pt[1]);
         var fill = col[side], ring = side === 'home' ? col.homeRing : col.awayRing;
         st.hits.push([q[0], q[1], k, side]);
         var pid = String(tr.ids[k]), info = g.roster[pid], label = info && info.number != null ? String(info.number) : (tr.roles[k] || '').replace(/_.*/, '').toUpperCase().slice(0, 2);
@@ -397,15 +420,56 @@
       var evEl = q0('event'); if (evEl && evEl.textContent !== ev) evEl.textContent = ev;
     }
     function q0(k) { return el.stage.querySelector('[data-k="' + k + '"]'); }
+    // Contextual graphic between plays (drive summary, start of a period), from plays at or before the one on screen only (assets/stagecraft.js).
+    function lowerThird(p, tr) {
+      if (!window.DFLStage) return;
+      var ctxs = opts.live ? st.liveCtx : { plays: st.game.plays, idx: st.idx };
+      var lt = null;
+      if (ctxs && ctxs.plays) {
+        var finished = tr ? st.t >= tr.t_end - 1e-9 : true;          // an event card already states its result
+        var age = (tr ? st.t : 0) + st.hold;
+        lt = window.DFLStage.lowerThird(ctxs.plays, ctxs.idx, st.game.periods || 4, st.game.teams, age, finished);
+      }
+      var key = lt ? lt.kicker + '|' + lt.text : '';
+      if (key === st.lowerKey) return;
+      st.lowerKey = key; el.lower.textContent = '';
+      if (lt) { el.lower.appendChild(h('b', { text: lt.kicker })); el.lower.appendChild(h('span', { text: lt.text })); }
+      el.lower.hidden = !lt;
+    }
+    function setTickers(t) {
+      var key = JSON.stringify([t.scores, t.facts]);
+      if (key === st.tickKey) return;
+      st.tickKey = key; el.ticks.textContent = '';
+      var any = false;
+      if (t.scores && t.scores.length) {
+        any = true;
+        var row = h('div', { class: 'pb-tick scores', role: 'group', 'aria-label': 'Other games on now' });
+        t.scores.forEach(function (x) {
+          var b = h('button', { type: 'button', class: 'pb-tk', 'aria-pressed': String(!!x.selected), title: 'Watch this game' }, h('span', { text: x.away + ' ' + x.away_score }), h('span', { text: x.home + ' ' + x.home_score }), x.status ? h('i', { text: x.status }) : null);
+          b.addEventListener('click', function () { if (t.onPick) t.onPick(x.gid); });
+          row.appendChild(b);
+        });
+        el.ticks.appendChild(row);
+      }
+      if (t.facts && t.facts.length) {
+        any = true;
+        var fr = h('div', { class: 'pb-tick facts', 'aria-live': 'off' }, h('span', { text: t.facts[0] })), n = 0;
+        el.ticks.appendChild(fr);
+        if (st.tickTimer) clearInterval(st.tickTimer);
+        if (t.facts.length > 1 && !reduced()) st.tickTimer = setInterval(function () { n = (n + 1) % t.facts.length; fr.firstChild.textContent = t.facts[n]; }, 7000);
+      }
+      el.ticks.hidden = !any;
+    }
 
     // ---- the handle the page uses (and the tests)
     return {
       node: root,
-      present: function (play, seconds, previousScore) {
+      setTickers: setTickers,
+      present: function (play, seconds, previousScore, liveCtx) {
         if (!opts.live || !st.game || st.dead) return;
         var old = cur(), changed = old.i !== play.i || old.text !== play.text;
         st.game.plays = [play]; st.idx = 0; st.t = Math.max(0, seconds); st.playing = false;
-        st.livePreviousScore = previousScore;
+        st.livePreviousScore = previousScore; st.liveCtx = liveCtx || null;
         prepare(play);
         if (changed) sync(); else draw();
       },
@@ -415,6 +479,8 @@
         if (st.raf) cancelAnimationFrame(st.raf);
         if (st.onkey) document.removeEventListener('keydown', st.onkey);
         if (st.onresize) window.removeEventListener('resize', st.onresize);
+        if (st.onfs) document.removeEventListener('fullscreenchange', st.onfs);
+        if (st.tickTimer) clearInterval(st.tickTimer);
       },
       state: function () { var p = st.game && cur(); return { loaded: !!st.game, index: st.idx, plays: st.game ? st.game.plays.length : 0, t: st.t, playing: st.playing, speed: st.speed, view: st.view,
         traced: !!(p && p.trace && prepare(p)), kind: p ? p.kind : null, gid: st.game ? st.game.gid : null }; },

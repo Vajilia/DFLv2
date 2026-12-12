@@ -554,7 +554,7 @@
   }
   function playbackReady() {
     if (window.DFLPlayback) return Promise.resolve(window.DFLPlayback);
-    return Promise.all([loadOnce('link', 'assets/playback.css'), loadOnce('script', 'assets/playback.js')]).then(function () { return window.DFLPlayback; });
+    return Promise.all([loadOnce('link', 'assets/playback.css'), loadOnce('script', 'assets/stagecraft.js'), loadOnce('script', 'assets/playback.js')]).then(function () { return window.DFLPlayback; });
   }
   // The list of replayable games: one small file, read at most once a minute on pages that list games. Missing or incompatible only means "no Replay links".
   // (Replay format: dfl-public-playback, version 1. The viewer code itself is not loaded until a replay is opened.)
@@ -595,7 +595,7 @@
     return playbackReady().then(function (P) {
       return Promise.all([loadOnce('link', 'assets/broadcast.css'), loadOnce('script', 'assets/broadcast.js')]).then(function () {
         if (token !== render.token) return [];
-        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P});
+        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P, history: function () { return S.manifest && S.manifest.files['history.json'] ? file('history.json') : null; }});
         return [S.broadcast.node];
       });
     });

@@ -110,8 +110,8 @@
         library = r.data.games || []; lastLists = '';
       }).catch(function (e) { if (e.status !== 404) throw e; });
     }
-    function pollGame() {
-      var gid = selected, w = windowFor(gid), pos = position();
+    function pollGame(which) {
+      var gid = which || selected, w = windowFor(gid), pos = position();
       if (dead || !w || pos === null || pos < w.start_s) return Promise.resolve();
       var g = games[gid] || (games[gid] = {plays: [], loaded: 0}), path = 'live/' + slug(gid) + '/';
       if (g.loading) return Promise.resolve();
@@ -136,8 +136,8 @@
           });
         }
         if (g.man.state === 'final' && !g.end) g.end = (await request(path + 'end.json')).data;
-        render();
-      }).catch(function (e) { if (!dead && e.name !== 'AbortError') { error = e.status === 404 ? 'Waiting for the next released broadcast data.' : e.message; render(); } }).finally(function () { g.loading = false; });
+        if (!which) render();
+      }).catch(function (e) { if (!dead && !which && e.name !== 'AbortError') { error = e.status === 404 ? 'Waiting for the next released broadcast data.' : e.message; render(); } }).finally(function () { g.loading = false; });
     }
     function render() {
       if (dead) return;
@@ -184,11 +184,29 @@
       }
       var shown = play;
       if (play.trace && elapsed < play.trace.t_end) shown = Object.assign({}, play, {text: 'Play in progress.'});
-      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end) : 0, idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0});
+      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0}, {plays: g.plays, idx: idx});
+      tickers(pos, w, viewerMode === 'live' ? replayTime : null);
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }
+    // Tickers inside the viewer: other games on now (clickable; each at its own broadcast time) and a rotating line of history for the two clubs on screen.
+    function tickers(pos, w, rewound) {
+      if (!viewer || !viewer.setTickers || !window.DFLStage) return;
+      var done = {}; library.forEach(function (e) { done[e.gid] = true; });
+      var scores = window.DFLStage.liveTicker(schedule, games, done, pos, selected);
+      var g0 = w && w.games.find(function (x) { return x.gid === selected; });
+      viewer.setTickers({scores: scores, facts: g0 && history ? window.DFLStage.historyFacts(history, g0.away, g0.home, 4) : [], onPick: choose});
+    }
+    var history = null;
+    if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});
     jump.onclick = function () { replayTime = null; render(); };
     rewind.oninput = function () { replayTime = +rewind.value; render(); };
+    async function pollOthers() {          // the other games on the air, for the score ticker (their released plays only, a few at a time)
+      var pos = position(), todo = [];
+      if (pos === null || !schedule) return;
+      var done = {}; library.forEach(function (e) { done[e.gid] = true; });
+      schedule.windows.forEach(function (w) { if (pos >= w.start_s) w.games.forEach(function (g) { if (g.gid !== selected && !done[g.gid]) todo.push(g.gid); }); });
+      for (var i = 0; i < Math.min(todo.length, 16) && !dead; i++) await pollGame(todo[i]);
+    }
     async function poll() {
       if (dead || busy) return;
       busy = true;
@@ -196,6 +214,7 @@
         if (!clock || ticks % 2 === 0) await loadClock();
         if (!schedule || ticks % 15 === 0) { await loadSchedule(); await loadLibrary(); }
         error = ''; render(); await pollGame();
+        if (ticks % 5 === 2) await pollOthers();
       } catch (e) { if (!dead && e.name !== 'AbortError') { error = e.message; render(); } }
       finally { ticks++; busy = false; }
     }

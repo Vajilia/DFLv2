@@ -57,3 +57,34 @@
 
 .pb-live { grid-template-columns: minmax(0, 1fr); }
 .pb-live .pb-controls, .pb-live .pb-side { display: none; }
+
+/* Scoreboard over the field, top centre; stays with the picture in full screen. */
+.pb-stage .pb-board { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 3; width: auto; min-width: min(60%, 320px); gap: 8px; padding: 4px 10px; line-height: 1.1; background: rgba(12, 24, 16, .82); border-color: rgba(255,255,255,.25); }
+.pb-stage .pb-board .pb-score { font-size: clamp(22px, 4vw, 34px); }
+.pb-stage .pb-board .pb-clock { font-size: clamp(16px, 2.6vw, 22px); }
+.pb-stage .pb-board .pb-chip { font-size: clamp(14px, 2.2vw, 18px); }
+.pb-stage .pb-board .pb-dd { font-size: 14px; min-height: 0; }
+.pb-chipline { top: auto; bottom: 8px; }
+/* Contextual graphic between plays and the "not recorded" label for cosmetic movement. */
+.pb-lower { position: absolute; left: 8px; bottom: 44px; max-width: 70%; display: flex; flex-direction: column; gap: 2px; padding: 6px 12px; line-height: 1.25; background: rgba(12, 24, 16, .86); border-left: 4px solid var(--accent); z-index: 2; }
+.pb-lower[hidden], .pb-between[hidden], .pb-ticks[hidden] { display: none; }
+.pb-lower b { font-family: var(--mono); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); }
+.pb-lower span { font-family: var(--display); font-weight: 700; font-size: 20px; color: #fff; }
+.pb-between { position: absolute; right: 8px; bottom: 8px; line-height: 1.2; font-family: var(--mono); font-size: 12px; color: rgba(255,255,255,.8); background: rgba(12, 24, 16, .7); padding: 2px 8px; z-index: 2; }
+/* Tickers: other games on now (clickable) and a rotating line of history. */
+.pb-ticks { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: flex; flex-direction: column; background: rgba(12, 24, 16, .88); line-height: 1.2; }
+.pb-tick { display: flex; gap: 6px; overflow-x: auto; padding: 3px 8px; font-family: var(--mono); font-size: 13px; color: #fff; white-space: nowrap; }
+.pb-tick.facts { color: rgba(255,255,255,.85); border-top: 1px solid rgba(255,255,255,.18); }
+.pb-tk { display: inline-flex; gap: 10px; align-items: baseline; padding: 2px 10px; border: 1px solid rgba(255,255,255,.3); background: transparent; color: #fff; font: inherit; cursor: pointer; }
+.pb-tk[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.pb-tk:hover, .pb-tk:focus-visible { background: rgba(255,255,255,.12); }
+.pb-tk i { font-style: normal; color: rgba(255,255,255,.65); }
+/* Full screen: the browser's, or (where it is refused) the viewer filling the window. */
+.pb.pb-fs, .pb.pb-full { display: flex; flex-direction: column; gap: 6px; background: #0B1A11; padding: 6px; overflow: auto; }
+.pb.pb-full { position: fixed; inset: 0; z-index: 1000; }
+.pb.pb-fs .pb-head, .pb.pb-full .pb-head, .pb.pb-fs .pb-side, .pb.pb-full .pb-side, .pb.pb-fs .pb-note, .pb.pb-full .pb-note, .pb.pb-fs .pb-who, .pb.pb-full .pb-who, .pb.pb-fs .pb-info, .pb.pb-full .pb-info { display: none; }
+.pb.pb-fs .pb-main, .pb.pb-full .pb-main { flex: 1; justify-content: center; }
+.pb.pb-fs .pb-stage, .pb.pb-full .pb-stage { border: 0; }
+@media (prefers-reduced-motion: reduce) { .pb-lower, .pb-between { transition: none; } }
+.pb-stage:has(.pb-ticks:not([hidden])) .pb-lower { bottom: 70px; }
+.pb-stage:has(.pb-ticks:not([hidden])) .pb-between, .pb-stage:has(.pb-ticks:not([hidden])) .pb-chipline { bottom: 62px; }
