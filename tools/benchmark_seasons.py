@@ -59,6 +59,27 @@ def is_contaminated(load_start, cpu_s, wall_s, max_load):
     return load_start > limit or cpu_s < 0.9 * wall_s
 
 
+def free_gb(path):
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize / 1e9
+
+
+def mem_available_mb():
+    for ln in open("/proc/meminfo"):
+        if ln.startswith("MemAvailable:"):
+            return int(ln.split()[1]) / 1024
+    return float("inf")
+
+
+def guard(free, mem, min_free_gb, min_mem_mb):
+    """None when it is safe to start another year, else the reason to stop (stopping between years is stopping at a checkpoint: a year is only recorded once it closed)."""
+    if min_free_gb is not None and free < min_free_gb:
+        return "free disk space %.1f GB is below the reserve of %.1f GB" % (free, min_free_gb)
+    if min_mem_mb is not None and mem < min_mem_mb:
+        return "available memory %.0f MB is below the reserve of %.0f MB" % (mem, min_mem_mb)
+    return None
+
+
 def bench(a):
     if a.seed < 970000:
         sys.exit("refusing seed %d: benchmarks use disposable seeds of 970000 and above" % a.seed)
@@ -70,6 +91,10 @@ def bench(a):
     done = years_done(league)
     resumed = False
     while done < a.until_years:
+        why = guard(free_gb(a.dir), mem_available_mb(), a.min_free_gb, a.min_mem_mb)
+        if why:
+            print(json.dumps({"stopped_at_year": done, "reason": why}), flush=True)
+            return 3
         if a.max_load is not None:
             for _ in range(180):                       # wait up to an hour for an idle machine, then go on and flag the year
                 if load1() <= a.max_load:
@@ -118,6 +143,8 @@ def main():
     b.add_argument("--seed", type=int, default=970001)
     b.add_argument("--engine", choices=["spatial", "play"], default="spatial")
     b.add_argument("--until-years", type=int, required=True)
+    b.add_argument("--min-free-gb", type=float, help="stop safely (between years, at a closed-year checkpoint) when free disk falls below this")
+    b.add_argument("--min-mem-mb", type=float, help="stop safely when available memory falls below this")
     b.add_argument("--max-load", type=float, help="wait (up to an hour) for the one-minute load average to fall to this before each year; years run busier are flagged")
     s = sp.add_parser("summary")
     s.add_argument("--dir", required=True)

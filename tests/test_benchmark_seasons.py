@@ -35,5 +35,17 @@ class T(unittest.TestCase):
             self.assertEqual(out["bytes_per_year_archive"], 1000)
 
 
+class Guard(unittest.TestCase):
+    def test_guard(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("benchmark_seasons", TOOL)
+        B = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(B)
+        self.assertIsNone(B.guard(50, 4000, 20, 1500))
+        self.assertIn("disk", B.guard(19.9, 4000, 20, 1500))
+        self.assertIn("memory", B.guard(50, 1000, 20, 1500))
+        self.assertIsNone(B.guard(1, 1, None, None))
+
+
 if __name__ == "__main__":
     unittest.main()
