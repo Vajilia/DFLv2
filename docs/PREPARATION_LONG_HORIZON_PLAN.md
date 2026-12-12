@@ -82,3 +82,16 @@ Stage A and B (multiplier 1, all venues) are the existing reference point. 48 le
 ## Execution record, 2026-12-12 (qualitative)
 
 The three uniform exploratory arms (s050, s150, s200; 48 leagues each) completed. The selection rule fixed above was applied to them unchanged, privately. **A uniform multiple of the reference satisfied the rule**, so the skew arm was not needed; it was stopped with its partial files kept. The selected setting is stored privately (strengths file digest prefix `39d67e5532e5efae`); it is not a setting used in any earlier arm and none of the validation seeds was used to choose it. Independent validation has started: treated leagues on seeds 950001-950176 (resumable, 2 workers), to be analysed alone with `--analysis stage2-independent-validation` against the control leagues that already exist for those seeds. The exploratory arms are exploratory calibration, not validation. Nothing is adopted. Owner-facing reporting stays at the five qualitative answers.
+
+## Result of the independent validation and plan v3, 2026-12-12 (qualitative; written before the skew arm is analysed)
+
+**Independent validation of the selected setting** (176 fresh treated leagues on seeds 950001-950176, analysed alone with the unchanged reading rules): mechanism effectiveness **inconclusive**; objectives **undetermined**; evidence **insufficient**; more testing **yes**; adoption **no**. Reported as in earlier analyses; no objective, direction or magnitude is stated.
+
+**What the designer learned about the method (not about Sacramento's outcomes).** The selection rule of plan v2 assumed that each measure moves roughly linearly in the strength multiplier between arms. The validation shows that assumption was not good enough to rely on, so the selected setting must not be treated as calibrated. Disclosure: the designer has now seen the private detail of the validation seeds 950001-950176, so those seeds can no longer serve as an independent validation of anything chosen afterwards.
+
+**Plan v3 (fixed now, before the skew arm is analysed).**
+
+1. The skew arm of plan v2 (seeds 960001-960048, 8 years, treated arm only) is completed from its checkpoint; its partial files are kept and the remaining seeds are run. It was stopped early under the plan's own rule and is resumed because validation showed the uniform family may not be able to satisfy the objectives jointly.
+2. After it completes, **no new setting is chosen by interpolation**. The candidate settings are the arms actually run (reference, s050, s150, s200, skew, and the validated-inconclusive setting). A candidate is "promising" only if its own point estimates (treated arm, league-clustered) fall inside all three objective bands. If none is, the result is "not jointly achievable within the families tried" and the next step is a decision for the owner (for example a different mechanism family, or relaxing one objective), not another blind search.
+3. A promising candidate gets a **new** independent validation on fresh seeds (never previously analysed), treated leagues with matching controls, analysed alone with unchanged reading rules, before spatial confirmation.
+4. Owner-facing reporting remains the five qualitative answers; nothing is adopted.
