@@ -342,3 +342,12 @@ Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as inde
 | Long-horizon preparation study | Stage B alone: inconclusive, objectives undetermined, evidence insufficient, no adoption. Pooled A+B (exploratory): insufficient, objectives not all met, no adoption. Targets conflict at the franchise level; **owner decision needed** before any different fixed advantage is tested. Spatial league-level confirmation deliberately not started. Scouting shelved. |
 | Multiseason benchmarks | 1, 3, 10 and 25 seasons done on a disposable spatial league (verified clean): about 8 to 10.5 min and 145 MB a season; memory about 17 MB a season; backup 7.5 min, restore 15 min, digest identical. 100 seasons estimated at about 17 h and 25 to 40 GB all-in; not run, needs authorization. See `docs/MULTISEASON_BENCHMARKS_2026-12-12.md`. |
 | Still waiting on gates or decisions | Draft history and ledger recording (after baseline validation); franchise identities and assets (owner, ChatGPT, daughter); candidate validation (ChatGPT); the target-conflict decision above. |
+
+## Update 2026-12-11 (late evening): eighth owner message
+
+| Item | State |
+|---|---|
+| Franchise objectives over net margin | Decided by the owner. Plan v2 (exploratory arms, selection rule, independent validation, spatial confirmation) is fixed in `docs/PREPARATION_LONG_HORIZON_PLAN.md` on the experiment branch before any v2 league existed. Exploratory arms (seeds 960001-960048) are running. Nothing adopted. |
+| 100-season benchmark | Authorized (disposable league, no spend). Will run on the benchmark harness with a free-space and memory guard; to start when a core is free. |
+| Real-league narrative journal builder | Authorized; in development. |
+| Animated viewer | Continue with temporary assets. |
