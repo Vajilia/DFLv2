@@ -349,5 +349,5 @@ Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as inde
 |---|---|
 | Franchise objectives over net margin | Decided by the owner. Plan v2 (exploratory arms, selection rule, independent validation, spatial confirmation) is fixed in `docs/PREPARATION_LONG_HORIZON_PLAN.md` on the experiment branch before any v2 league existed. Exploratory arms (seeds 960001-960048) are running. Nothing adopted. |
 | 100-season benchmark | Authorized (disposable league, no spend). Will run on the benchmark harness with a free-space and memory guard; to start when a core is free. |
-| Real-league narrative journal builder | Authorized; in development. |
+| Real-league narrative journal builder | Built and run on a real 3-season disposable league (18,137 rows; 5,324 stories; 11 outlets). Postseason recaps and week reviews added (round-aware, traceable); Bowl side names fixed. Opt-in real-journal test suite and per-checkpoint measurement on the benchmark league still to do. |
 | Animated viewer | Continue with temporary assets. |

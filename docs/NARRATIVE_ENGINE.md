@@ -32,7 +32,11 @@ Sample (synthetic league, same game, four desks; the facts are identical, order 
 ## Known limits (honest list)
 
 * The prose is templated and plain. It is correct, traceable and varied by profile, not literary. Repetition across many seasons has not been measured yet; that needs a longer run.
-* Not built: milestones, rivalry and dynasty stories, career retrospectives, governance coverage, cross-outlet disagreement and criticism, league-wide predictions, postseason and Ambassador Bowl stories (their journal steps are not defined yet).
+* Not built: milestones, rivalry and dynasty stories, career retrospectives, governance coverage, cross-outlet disagreement and criticism, league-wide predictions, postseason features beyond the round (series and seeding context, bracket paths, upsets, a champion's season story).
 * Draft coverage is impossible until the league records drafts.
 * The outlets' editorial traits and names are untested taste; the 15 percent repetition ceiling and the 60-to-180-word range are measured, not targets, and the engine does not pad to reach them.
-* Tested on a synthetic league and eleven real box scores. A run over a real multi-season league is the next test.
+* Tested on a synthetic league, eleven real box scores, and now a real disposable 3-season play-level league (`tools/build_narrative_journal.py`, `tools/run_narrative.py`): 18,137 journal rows (1,200 games, 11,705 transactions, 5,226 identities, 6 awards), 5,324 stories from 11 outlets in about 6 minutes on a shared core, 16 MB archive. The full isolation/determinism/traceability suite still runs on the synthetic league (about 2.5 minutes); an opt-in suite over a real journal is not written yet.
+
+## Postseason (2026-12-12)
+
+Game rows carry a `round` (`wild_card`, `divisional`, `conference`, `bowl`, `coronation`), read from the archive game id. Postseason recaps say which round it was and only what the round settled (advance and eliminated; Coronation champions; nothing for the Bowl, which settles nothing in the record). They omit regular-season records. Postseason weeks (23 to 27) get a weekly review listing each game with its round and result, with no standings and no calls. The Ambassador Bowl's two All-Star sides are not member clubs; they are known by their public-box-score names. Every round claim cites the game row (`{"t": "game", "path": "round"}`). `tests/test_news_postseason.py` runs this on the twelve real postseason box scores of a disposable league (`tests/fixtures/journal_postseason_v1`).

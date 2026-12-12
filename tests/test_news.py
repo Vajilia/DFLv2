@@ -186,6 +186,10 @@ class Traceability(unittest.TestCase):
                         for part in s["path"].split("."):
                             node = node[int(part)] if isinstance(node, list) else node[part]
                         got.append(node)
+                    elif s["t"] == "game":
+                        node = BYGID[s["gid"]]["data"][s["path"]]
+                        self.assertEqual(c["vals"][0], node, (it["id"], c["text"]))
+                        got = c["vals"]
                     elif s["t"] == "record":
                         self.assertEqual(c["vals"], self.record(rows, s["club"], s["season"], s["through"]), (it["id"], c["text"]))
                         got = c["vals"]

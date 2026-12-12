@@ -32,7 +32,7 @@ ROW_KEYS = {"n", "step", "kind", "season", "data"}
 DATA_KEYS = {
     "transaction": {"year", "week", "type", "club", "from_club", "to_club", "slot", "cap_hit", "players", "gives", "event"},
     "identity": {"id", "name", "pos"},
-    "game": {"gid", "game_kind", "stat_group", "home", "away", "final", "periods", "box"},
+    "game": {"gid", "game_kind", "stat_group", "home", "away", "final", "periods", "box", "round"},
     "award": {"year", "award", "club", "side", "scope", "pos", "recipients", "hall_kind"},
 }
 RING_STEP_WEEK, YEAR_CLOSE_WEEK = 97, 98      # the Ambassador Bowl's close and the league year's close, as steps after the last game week

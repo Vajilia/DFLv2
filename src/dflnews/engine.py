@@ -61,9 +61,25 @@ TIE = {"measured": "{A} and {B} tied, {s}–{s}.", "exuberant": "{A} and {B} cou
        "stern": "{A} and {B} tied, {s}–{s}; neither earned a win.", "warm": "{A} and {B} shared the points, {s}–{s}."}
 
 
+ROUND_LABEL = {"wild_card": "the wild card round", "divisional": "the divisional round", "conference": "the conference championship", "bowl": "the Ambassador Bowl",
+               "coronation": "the Diamond Coronation"}
+
+
 def club_name(clubs, abbr):
     c = clubs.get(abbr)
-    return c["city"] if c else abbr
+    return c["city"] if c else abbr            # the Ambassador Bowl's All-Star sides are not member clubs and are known by their names
+
+
+def stage_texts(rnd, winner, loser):
+    """(what the round was, what it settled) for a postseason game; the second is None when the round settles nothing the record shows (the Bowl)."""
+    stage = f"This was {ROUND_LABEL[rnd]}."
+    if rnd in ("wild_card", "divisional"):
+        return stage, f"{winner} advance; {loser} are eliminated."
+    if rnd == "conference":
+        return stage, f"{winner} advance to the Diamond Coronation; {loser} are eliminated."
+    if rnd == "coronation":
+        return stage, f"{winner} are the Diamond Coronation champions."
+    return stage, None
 
 
 # ---------------------------------------------------------------------------------------------------------------- coverage
@@ -76,6 +92,8 @@ def significance(reader, box, gid):
         why.append("one-score game")
     if box["final"]["home"] == 0 or box["final"]["away"] == 0:
         why.append("shutout")
+    if box["stat_group"] in ("postseason", "bowl"):
+        why.append("postseason")
     if box["stat_group"] == "regular":
         season = box["season"]
         for club in (d["home"], d["away"]):
@@ -97,11 +115,11 @@ def covers(outlet, reader, gid, box):
 # ---------------------------------------------------------------------------------------------------------------- game recap
 # What each lens looks at first: the order in which a desk tells the parts of a game. Every desk tells only what the record supports; the lens changes order and emphasis.
 LENS_ORDER = {
-    "offense": ["lead", "yards", "scorer", "half", "give", "series", "memory", "record_a", "record_b", "opinion"],
-    "defense": ["lead", "give", "half", "yards", "scorer", "series", "memory", "record_a", "record_b", "opinion"],
-    "history": ["lead", "series", "half", "scorer", "yards", "give", "memory", "record_a", "record_b", "opinion"],
-    "balance": ["lead", "half", "scorer", "yards", "give", "series", "memory", "record_a", "record_b", "opinion"],
-    "underdog": ["lead", "half", "give", "scorer", "yards", "series", "memory", "record_a", "record_b", "opinion"],
+    "offense": ["lead", "stage", "outcome", "yards", "scorer", "half", "give", "series", "memory", "record_a", "record_b", "opinion"],
+    "defense": ["lead", "stage", "outcome", "give", "half", "yards", "scorer", "series", "memory", "record_a", "record_b", "opinion"],
+    "history": ["lead", "stage", "outcome", "series", "half", "scorer", "yards", "give", "memory", "record_a", "record_b", "opinion"],
+    "balance": ["lead", "stage", "outcome", "half", "scorer", "yards", "give", "series", "memory", "record_a", "record_b", "opinion"],
+    "underdog": ["lead", "stage", "outcome", "half", "give", "scorer", "yards", "series", "memory", "record_a", "record_b", "opinion"],
 }
 DROP_FIRST = ("series", "memory", "scorer", "half")      # what a long story gives up first (never the lead, the records or the desk's reading)
 
@@ -129,6 +147,17 @@ def recap(reader, outlet, gid, memory, clubs):
         wc, lc = d[wside], d[lside]
         lead = rng.choice(LEAD[tone]).format(W=club_name(clubs, wc), L=club_name(clubs, lc), ws=fin[wside], ls=fin[lside])
         parts["lead"] = fact(lead, [{"t": "box", "gid": gid, "path": f"final.{wside}"}, {"t": "box", "gid": gid, "path": f"final.{lside}"}], [fin[wside], fin[lside]])
+    # the stage of the postseason, and what it settled
+    rnd = d.get("round")
+    if rnd:
+        src = [{"t": "game", "gid": gid, "path": "round"}]
+        if wside:
+            stage, outcome = stage_texts(rnd, club_name(clubs, d[wside]), club_name(clubs, d[lside]))
+        else:
+            stage, outcome = stage_texts(rnd, "", "")[0], None
+        parts["stage"] = fact(stage, src, [rnd])
+        if outcome:
+            parts["outcome"] = fact(outcome, src + [{"t": "box", "gid": gid, "path": "winner"}], [rnd, box["winner"]])
     # scoring by half
     sbp = box.get("scoring_by_period")
     if sbp and box["periods"] >= 4 and wside:
@@ -249,7 +278,7 @@ def item(outlet, kind, season, step, horizon, subject, headline, claims):
 
 # ---------------------------------------------------------------------------------------------------------------- weekly (segment) story, predictions, resolutions
 def week_games_in_view(reader, season, week):
-    return [r for r in reader.week_games(season, week) if r["data"]["stat_group"] == "regular"]
+    return [r for r in reader.week_games(season, week) if r["data"]["stat_group"] == "regular" or r["data"].get("round")]
 
 
 def weekly(reader, outlet, season, week, seg, memory, clubs):
@@ -261,6 +290,9 @@ def weekly(reader, outlet, season, week, seg, memory, clubs):
     if not mine:
         return []
     traits, tone = outlet["traits"], outlet["traits"]["tone"]
+    post = [r for r in mine if r["data"].get("round")]
+    if post:
+        return postseason_weekly(outlet, season, week, close, post, clubs)
     claims = []
     if season not in memory.get("weekly_seasons", []) and memory.get("last_resolution"):
         last = memory["last_resolution"]
@@ -293,6 +325,24 @@ def weekly(reader, outlet, season, week, seg, memory, clubs):
         out.append(item(outlet, "weekly", season, close, close, {"week": week}, f"Week {week}: the {outlet['key'] or 'league'} in review", claims))
     out += predictions(reader, outlet, season, week, seg, close, memory, clubs)
     return out
+
+
+def postseason_weekly(outlet, season, week, close, games, clubs):
+    """The postseason week in review: each game of the week the desk covers, with its round and what it settled; no standings and no calls (a postseason week has neither)."""
+    claims = []
+    for r in sorted(games, key=lambda r: r["data"]["gid"]):
+        d, rnd = r["data"], r["data"]["round"]
+        fin = d["final"]
+        if fin["home"] == fin["away"]:
+            continue
+        w, l = ("home", "away") if fin["home"] > fin["away"] else ("away", "home")
+        _stage, outcome = stage_texts(rnd, club_name(clubs, d[w]), club_name(clubs, d[l]))
+        txt = f"In {ROUND_LABEL[rnd]}, {club_name(clubs, d[w])} beat {club_name(clubs, d[l])} {fin[w]}\u2013{fin[l]}." + (f" {outcome}" if outcome else "")
+        claims.append(fact(txt, [{"t": "game", "gid": d["gid"], "path": "round"}] + [{"t": "box", "gid": d["gid"], "path": f"final.{s}"} for s in (w, l)], [rnd, fin[w], fin[l]]))
+    if not claims:
+        return []
+    names = sorted({ROUND_LABEL[r["data"]["round"]] for r in games})
+    return [item(outlet, "weekly", season, close, close, {"week": week}, f"Week {week}: {' and '.join(names)} in review", claims)]
 
 
 def predictions(reader, outlet, season, week, seg, close, memory, clubs):

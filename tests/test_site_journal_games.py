@@ -41,6 +41,21 @@ class Slots(unittest.TestCase):
             G.step_of(rec, MAPS)
 
 
+    def test_postseason_rounds_take_their_weeks_from_the_calendar_notes(self):
+        base = dict(GAMES[0], season=1, date="2000-12-03", kickoff=None)
+        want = {"S001/po:Eastern:wild_card:s6v3": ("playoff", 23), "S001/po:Western:divisional:s3v2": ("playoff", 24), "S001/po:Eastern:conference:s5v3": ("playoff", 25),
+                "S001/bowl": ("bowl", 26), "S001/coronation": ("coronation", 27)}
+        for gid, (kind, week) in want.items():
+            rec = dict(base, kind=kind, gid=gid)
+            self.assertEqual(G.step_of(rec, MAPS), "S001-W%02d-4sunA" % week)
+
+    def test_postseason_game_with_a_kickoff_uses_its_kickoff_group(self):
+        rec = dict(GAMES[0], season=1, date="2000-12-24", kickoff="12:00", kind="bowl", gid="S001/bowl")
+        self.assertEqual(G.step_of(rec, MAPS), "S001-W26-4sunA")
+        rec = dict(rec, kickoff="18:00")
+        self.assertEqual(G.step_of(rec, MAPS), "S001-W26-5sunE")
+
+
 class Rows(unittest.TestCase):
     def test_one_row_per_game_in_step_order(self):
         rows = journal().rows
@@ -57,13 +72,21 @@ class Rows(unittest.TestCase):
 
     def test_rows_hold_only_the_public_box_score(self):
         for r in journal().rows:
-            self.assertEqual(set(r["data"]), J.DATA_KEYS["game"])
+            want = J.DATA_KEYS["game"] if r["data"]["game_kind"] in ("playoff", "bowl", "coronation") else J.DATA_KEYS["game"] - {"round"}
+            self.assertEqual(set(r["data"]), want)
             self.assertEqual(r["data"]["box"]["gid"], r["data"]["box"]["gid"])
             self.assertNotIn("traces", json.dumps(r["data"]))
 
     def test_deterministic(self):
         self.assertEqual(journal().digest(), journal().digest())
         self.assertEqual(journal(list(reversed(GAMES))).digest(), journal().digest())
+
+
+class Rounds(unittest.TestCase):
+    def test_round_is_read_from_the_game_id(self):
+        for gid, kind, want in (("S001/po:Eastern:wild_card:s6v3", "playoff", "wild_card"), ("S002/po:West:conference:s1v2", "playoff", "conference"),
+                                ("S001/bowl", "bowl", "bowl"), ("S001/coronation", "coronation", "coronation"), ("S001/reg:w01:g01", "regular", None), ("S001/tour:r1:g01", "tour", None)):
+            self.assertEqual(G.round_of({"gid": gid, "kind": kind}), want)
 
 
 class Isolation(unittest.TestCase):
