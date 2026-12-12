@@ -617,7 +617,7 @@
       return playbackReady().then(function (P) {
         if (tk !== render.token) return [];
         destroyViewer();
-        pb.viewer = P.create({ base: PB_BASE, entry: entry }); pb.gid = gid;
+        pb.viewer = P.create({ base: PB_BASE, entry: entry, league: ix.league_id || '' }); pb.gid = gid;
         return [back, pb.viewer.node];
       });
     }).catch(function (e) { return msg('This replay could not be shown: ' + e.message); });

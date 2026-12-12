@@ -37,6 +37,57 @@
   function ordinal(n) { return n + (n === 1 ? 'st' : n === 2 ? 'nd' : n === 3 ? 'rd' : 'th'); }
   function periodName(p, total) { return p <= total ? 'Q' + p : 'OT'; }
 
+
+  // ---------------------------------------------------------------- athletes (temporary assets)
+  // A player's looks are a pure function of (league id, player id), the same function as src/dflsite/assets.py `appearance` (tests/test_site_sprites.py checks the two agree). Tokens carry no
+  // meaning beyond a swatch; the swatches below are TEMPORARY placeholders and change nothing about what a file records. Athletes are helmetless; only the uniform comes from the club.
+  var SKIN = ['#F6D9C0', '#EBC3A0', '#DDAA82', '#C98F66', '#B07650', '#8F5B3A', '#6E4429', '#4F301D'];
+  var HAIR = ['#1B1410', '#3A281B', '#5C3B22', '#8A5A2B', '#B98A4A', '#D8B96A', '#8B2E22', '#555B63'];
+  var K256 = [0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2];
+  function sha256hex(str) {                       // synchronous SHA-256 of a string's UTF-8 bytes (the page's own crypto.subtle is asynchronous; a sprite is needed at draw time)
+    var b = new TextEncoder().encode(str), n = b.length, total = ((n + 9 + 63) >> 6) << 6, m = new Uint8Array(total), dv = new DataView(m.buffer), i, j;
+    m.set(b); m[n] = 0x80; dv.setUint32(total - 4, (n * 8) >>> 0); dv.setUint32(total - 8, Math.floor(n / 0x20000000));
+    var H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19], w = new Array(64);
+    function rr(x, k) { return (x >>> k) | (x << (32 - k)); }
+    for (i = 0; i < total; i += 64) {
+      for (j = 0; j < 16; j++) w[j] = dv.getUint32(i + j * 4);
+      for (j = 16; j < 64; j++) { var s0 = rr(w[j - 15], 7) ^ rr(w[j - 15], 18) ^ (w[j - 15] >>> 3), s1 = rr(w[j - 2], 17) ^ rr(w[j - 2], 19) ^ (w[j - 2] >>> 10); w[j] = (w[j - 16] + s0 + w[j - 7] + s1) | 0; }
+      var a = H[0], bb = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], hh = H[7];
+      for (j = 0; j < 64; j++) {
+        var S1 = rr(e, 6) ^ rr(e, 11) ^ rr(e, 25), ch = (e & f) ^ (~e & g), t1 = (hh + S1 + ch + K256[j] + w[j]) | 0, S0 = rr(a, 2) ^ rr(a, 13) ^ rr(a, 22), mj = (a & bb) ^ (a & c) ^ (bb & c), t2 = (S0 + mj) | 0;
+        hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+      }
+      H = [(H[0] + a) | 0, (H[1] + bb) | 0, (H[2] + c) | 0, (H[3] + d) | 0, (H[4] + e) | 0, (H[5] + f) | 0, (H[6] + g) | 0, (H[7] + hh) | 0];
+    }
+    return H.map(function (x) { return ('00000000' + (x >>> 0).toString(16)).slice(-8); }).join('');
+  }
+  var appCache = {};
+  function appearance(league, pid) {
+    var key = league + '|' + pid;
+    if (appCache[key]) return appCache[key];
+    var n = BigInt('0x' + sha256hex('appearance|' + league + '|' + pid).slice(0, 16));
+    function f(sh, mod) { return Number((n >> BigInt(sh)) % BigInt(mod)); }
+    return (appCache[key] = { skin: f(0, 8), hairStyle: f(8, 10), hair: f(16, 8), build: ['slim', 'average', 'sturdy'][f(24, 3)], height: Math.round((0.94 + f(32, 13) / 100) * 100) / 100 });
+  }
+  var BUILD_W = { slim: 0.8, average: 0.92, sturdy: 1.04 };
+  // One athlete centred on (x, y) with body radius r. Too small to show a face (r < 6) she is the plain disc the viewer always drew.
+  function drawAthlete(c, x, y, r, a, jersey, ring, outline, label) {
+    var hr = r * a.height, bw = hr * BUILD_W[a.build];
+    c.beginPath(); c.ellipse(x, y + hr * 0.15, bw, hr * 0.95, 0, 0, Math.PI * 2); c.fillStyle = jersey; c.fill();
+    c.lineWidth = Math.max(1, r * 0.16); c.strokeStyle = outline; c.stroke();
+    c.beginPath(); c.ellipse(x, y + hr * 0.15, bw, hr * 0.95, 0, Math.PI * 0.15, Math.PI * 0.85); c.strokeStyle = ring; c.lineWidth = Math.max(1, r * 0.2); c.stroke();
+    var hx = x, hy = y - hr * 0.78, rad = hr * 0.42;
+    c.fillStyle = HAIR[a.hair];
+    if (a.hairStyle % 3 === 0) { c.beginPath(); c.arc(hx + rad * 0.9, hy + rad * 0.5, rad * 0.38, 0, Math.PI * 2); c.fill(); }          // ponytail
+    else if (a.hairStyle % 3 === 1) { c.beginPath(); c.ellipse(hx, hy + rad * 0.15, rad * 1.15, rad * 1.2, 0, 0, Math.PI * 2); c.fill(); }          // longer
+    c.beginPath(); c.arc(hx, hy, rad, 0, Math.PI * 2); c.fillStyle = SKIN[a.skin]; c.fill();
+    c.beginPath(); c.arc(hx, hy, rad, Math.PI * 1.05, Math.PI * 1.95); c.fillStyle = HAIR[a.hair]; c.fill();                                      // hair over the crown
+    if (label) { c.fillStyle = ink(jersey); c.font = 'bold ' + Math.round(hr * 0.8) + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(label, x, y + hr * 0.3); }
+  }
+
   // ---------------------------------------------------------------- reading the files
   function checkFormat(o, what) {
     if (!o || o.format !== FORMAT) throw new Error(what + ' is not a ' + FORMAT + ' file');
@@ -328,8 +379,9 @@
         var side = k < 11 ? offSide : defSide, pt = abs(p, buf.p[k * 2], buf.p[k * 2 + 1]), q = X(pt[0], pt[1]);
         var fill = col[side], ring = side === 'home' ? col.homeRing : col.awayRing;
         st.hits.push([q[0], q[1], k, side]);
-        c.beginPath(); c.arc(q[0], q[1], r, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); c.lineWidth = Math.max(1, s * 0.22); c.strokeStyle = k < 11 ? '#FFFFFF' : ring; c.stroke();
         var pid = String(tr.ids[k]), info = g.roster[pid], label = info && info.number != null ? String(info.number) : (tr.roles[k] || '').replace(/_.*/, '').toUpperCase().slice(0, 2);
+        if (r >= 6 && opts.athletes !== false) { drawAthlete(c, q[0], q[1], r, appearance(String(g.league_id || opts.league || ''), pid), fill, k < 11 ? '#FFFFFF' : ring, k < 11 ? '#FFFFFF' : ring, r >= 8 ? label : ''); continue; }
+        c.beginPath(); c.arc(q[0], q[1], r, 0, Math.PI * 2); c.fillStyle = fill; c.fill(); c.lineWidth = Math.max(1, s * 0.22); c.strokeStyle = k < 11 ? '#FFFFFF' : ring; c.stroke();
         if (r >= 6) { c.fillStyle = ink(fill); c.font = 'bold ' + Math.round(r * 0.95) + 'px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(label, q[0], q[1] + 0.5); }
       }
       var showBall = st.t >= (tr.ball_from || 0) * tr.dt - 1e-9;           // before the first recorded ball sample the ball is not drawn
@@ -375,5 +427,5 @@
     };
   }
 
-  window.DFLPlayback = { create: create, FORMAT: FORMAT, VERSION: VERSION };
+  window.DFLPlayback = { create: create, FORMAT: FORMAT, VERSION: VERSION, _appearance: appearance, _sha256: sha256hex, _drawAthlete: drawAthlete };
 })();
