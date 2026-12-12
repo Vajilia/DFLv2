@@ -95,3 +95,9 @@ The three uniform exploratory arms (s050, s150, s200; 48 leagues each) completed
 2. After it completes, **no new setting is chosen by interpolation**. The candidate settings are the arms actually run (reference, s050, s150, s200, skew, and the validated-inconclusive setting). A candidate is "promising" only if its own point estimates (treated arm, league-clustered) fall inside all three objective bands. If none is, the result is "not jointly achievable within the families tried" and the next step is a decision for the owner (for example a different mechanism family, or relaxing one objective), not another blind search.
 3. A promising candidate gets a **new** independent validation on fresh seeds (never previously analysed), treated leagues with matching controls, analysed alone with unchanged reading rules, before spatial confirmation.
 4. Owner-facing reporting remains the five qualitative answers; nothing is adopted.
+
+## Plan v3 outcome, 2026-12-12 (qualitative)
+
+The venue-redistributed (skew) arm is complete (48 leagues, seeds 960001-960048). Plan v3 was applied exactly as written: candidates are only the arms actually run, and a candidate is "promising" only if its own point estimates sit inside all three objective bands. **No arm run is promising.** Result: *not jointly achievable within the families tried* (uniform multiples of the reference strengths, and one venue-redistributed variant).
+
+This is an exploratory finding on 48-league arms, not an independent validation, and it names no objective, direction or magnitude. It does not say whether unmodified Sacramento meets the objectives. Per plan v3 the next step is a decision for the owner on the mechanism family, not another search by the designer. Nothing is adopted; spatial confirmation is not started because there is no validated setting to confirm. Seeds 950001-950176 and 960001-960048 are now spent for any later selection.
