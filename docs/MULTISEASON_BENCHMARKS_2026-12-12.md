@@ -33,3 +33,11 @@ Tool: `tools/benchmark_seasons.py` (resumable; durable `league_store.py` path; p
 * **Memory** (peak so far): 249 MB at 3 seasons, 340 at 9, 481 at 15, 644 at 25: about 17 MB a season, so roughly 2 GB at 100 seasons (this machine has 64 GB).
 * **League file growth is slightly super-linear:** 51 MB at 10, 80 at 15, 112 at 20, 149 at 25 (now about 7 MB a season). A straight line to 100 seasons gives about 0.6 GB; at the current growth rate the figure is closer to 1 to 1.5 GB. Either is small next to the archive.
 * **Revised 100-season estimate:** generation about 17 hours at the current host speed (14 hours at the earlier speed); archive about 14.5 GB; league file 1 to 1.5 GB; memory about 2 GB. Still no purchase indicated (56 GB free). Not run; needs the owner's authorization.
+
+## Backup, restore and public exports at 25 seasons (measured 2026-12-13; same disposable league)
+
+* **Backup** (`league_store.py backup-all`, league and archive as a consistent pair, 3.8 GB): 7.5 minutes. **Restore** (`restore-all`): 15 minutes. The restored league's deep digest is identical to the original's (`ad07609...`, 1,175 events), and the digest takes under 4 seconds.
+* **Public feed** (`export_public_feed.py`) at 25 seasons: 59 files, 1.1 MB, 1.5 seconds, 263 MB peak memory. Small and not growing meaningfully with the archive.
+* **Playback files** (`export_playback.py`, 40 spatial games): 600 KB raw and 166 KB gzipped per game, 0.07 s per game. At 400 games a season that is about 240 MB raw (66 MB gzipped) a season: **24 GB raw or 6.6 GB gzipped for 100 seasons**, the largest public-side item. Playback files are immutable and cannot be re-made from the archive (see `docs/PUBLIC_PLAYBACK_FORMAT.md`), so they count as permanent.
+* **Whole-project 100-season total (straight-line estimate):** archive about 14.5 GB + league 1 to 1.5 GB + playback 7 to 24 GB (gzipped or not) + feeds under 1 GB: about 25 to 40 GB, against 56 GB free here. Enough with room to spare if the 100 seasons live on this machine, but only one backup copy would fit beside them, so durable off-machine storage still matters. No purchase is proposed or made.
+* Not measured: narrative generation cost per season (the narrative layer is validated on small samples only), live-recording copies the broadcast builder makes, and a full restore test at 100 seasons.
