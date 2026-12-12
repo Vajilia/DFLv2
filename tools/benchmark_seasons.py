@@ -16,6 +16,8 @@ import argparse
 import json
 import os
 import resource
+import shutil
+import math
 import subprocess
 import sys
 import time
@@ -59,6 +61,35 @@ def is_contaminated(load_start, cpu_s, wall_s, max_load):
     return load_start > limit or cpu_s < 0.9 * wall_s
 
 
+def positive_gib(value):
+    n = float(value)
+    if not math.isfinite(n) or n <= 0:
+        raise argparse.ArgumentTypeError("must be a finite positive GiB amount")
+    return n
+
+
+def capacity_check(directory, reserve_gib, year_budget_gib):
+    """Require enough free disk for one more year plus a protected reserve."""
+    free = shutil.disk_usage(directory).free
+    required = math.ceil((reserve_gib + year_budget_gib) * 1024**3)
+    return free >= required, free, required
+
+
+def stop_for_capacity(a, league, done):
+    allowed, free, required = capacity_check(a.dir, a.reserve_gib, a.year_budget_gib)
+    if allowed:
+        return False
+    verified = False
+    if os.path.exists(league):
+        verified = store("verify", league)["ok"]
+        if not verified:
+            sys.exit("capacity stop: existing league verification failed")
+    print(json.dumps({"status": "capacity_stop", "years_completed": done,
+                      "free_bytes": free, "required_bytes": required,
+                      "existing_league_verified": verified}), flush=True)
+    return True
+
+
 def bench(a):
     if a.seed < 970000:
         sys.exit("refusing seed %d: benchmarks use disposable seeds of 970000 and above" % a.seed)
@@ -66,6 +97,8 @@ def bench(a):
     league = os.path.join(a.dir, "bench.dfl")
     log = os.path.join(a.dir, "bench.jsonl")
     if not os.path.exists(league):
+        if stop_for_capacity(a, league, 0):
+            return 3
         store("init", league, "--seed", str(a.seed), *(["--play-level"] if a.engine == "play" else []))
     done = years_done(league)
     resumed = False
@@ -75,6 +108,8 @@ def bench(a):
                 if load1() <= a.max_load:
                     break
                 time.sleep(20)
+        if stop_for_capacity(a, league, done):
+            return 3
         l0, c0, t0 = load1(), child_cpu()[0], time.time()
         mid = store("status", league)["last"]
         resumed = bool(mid) and mid[2] != "year_close"
@@ -118,6 +153,8 @@ def main():
     b.add_argument("--seed", type=int, default=970001)
     b.add_argument("--engine", choices=["spatial", "play"], default="spatial")
     b.add_argument("--until-years", type=int, required=True)
+    b.add_argument("--reserve-gib", type=positive_gib, default=4.0, help="minimum free disk to retain after the next year; increase for planned backup/export work")
+    b.add_argument("--year-budget-gib", type=positive_gib, default=1.0, help="conservative disk allowance for one more year, including transient files")
     b.add_argument("--max-load", type=float, help="wait (up to an hour) for the one-minute load average to fall to this before each year; years run busier are flagged")
     s = sp.add_parser("summary")
     s.add_argument("--dir", required=True)
