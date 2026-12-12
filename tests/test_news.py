@@ -68,6 +68,8 @@ def strip(items):
 
 
 class Isolation(unittest.TestCase):
+    SEGMENT_WEEK = 5            # a week with games in slots 3sunM, 4sunA and 5sunE (the real schedule has no games in week 5 of season 2)
+
     def pick(self, season, week, slot):
         return sorted((r for r in JOURNAL.rows if r["step"] == J.step_id(season, week, slot) and r["data"]["stat_group"] == "regular"), key=lambda r: r["data"]["gid"])
 
@@ -83,7 +85,7 @@ class Isolation(unittest.TestCase):
 
     def test_a_game_in_the_same_hard_gate_segment_is_invisible(self):
         """Segment B (Sunday): changing the 4sunA game must not change a word of the stories about the 3sunM and 5sunE games of that week."""
-        season, week = 2, 5
+        season, week = 2, self.SEGMENT_WEEK
         mid = self.pick(season, week, "4sunA")[0]["data"]["gid"]
         other = generate(L.altered(JOURNAL, mid, 0, 38), closes=(1, 2))
         sib_gids = {r["data"]["gid"] for slot in ("3sunM", "5sunE") for r in self.pick(season, week, slot)}
@@ -268,7 +270,10 @@ class Traceability(unittest.TestCase):
 
     def test_no_hidden_words_and_no_invented_quotes(self):
         for it in BASE:
-            self.assertIsNone(J.HIDDEN_WORDS.search(it["text"]), it["text"])
+            text = it["text"]
+            for name in sorted({n for n in JOURNAL_IDENT.values() if n}, key=len, reverse=True):          # a surname such as "Morales" is not the word it starts with
+                text = text.replace(name, "")
+            self.assertIsNone(J.HIDDEN_WORDS.search(text), it["text"])
             self.assertNotIn('"', it["text"])
             self.assertNotIn("“", it["text"])
             self.assertEqual(it["text"], " ".join(c["text"] for c in it["claims"]))
