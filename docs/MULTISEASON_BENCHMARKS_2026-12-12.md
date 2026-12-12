@@ -2,13 +2,14 @@
 
 Tool: `tools/benchmark_seasons.py` (resumable; durable `league_store.py` path; per-year lines in a private `bench.jsonl`). League: seed 970001 (disposable; never the viewing league). Machine: 2 cores, otherwise idle during the runs. Archive on, default 22-player spatial engine.
 
-## Result at 1, 3 and 10 seasons (measured)
+## Result at 1, 3, 10 and 25 seasons (measured)
 
 | Seasons | Wall time so far | Archive (games and traces) | League file |
 |---|---|---|---|
 | 1 | 8.0 min | 144 MB | 9 MB |
 | 3 | 25 min | 430 MB | 17 MB |
 | 10 | about 1.4 h | 1.44 GB | 51 MB |
+| 25 | about 4.1 h | 3.62 GB | 149 MB |
 
 * Time per season is steady at about 8.3 minutes (one core): 400 games, 4,000 games after 10 seasons, 471,665 recorded traces. Nothing in the first 10 seasons slows a season down.
 * Peak memory 356 MB at 10 seasons (205 MB after 1).
@@ -24,3 +25,11 @@ Tool: `tools/benchmark_seasons.py` (resumable; durable `league_store.py` path; p
 ## Not yet measured
 
 25-season milestone (running), narrative generation cost per season, public feed and playback export size per season, restore time from backup at 10 or more seasons, the 100-season run itself (needs the owner's authorization).
+
+## 25-season milestone (2026-12-13)
+
+* 25 seasons, 10,000 games, 3.62 GB archive (3.09 GB of it traces), league file 149 MB; `verify`: ok, no problems.
+* **Season time:** about 8.3 minutes up to season 10, then about 10.4 minutes from season 11 on, and flat after that (604 to 659 s through season 25). The step happened exactly where the cloud environment restarted, with no growth afterwards, so it is most likely a slower host, not the league getting bigger. Not proven; a rerun of season 1 on the current host would settle it.
+* **Memory** (peak so far): 249 MB at 3 seasons, 340 at 9, 481 at 15, 644 at 25: about 17 MB a season, so roughly 2 GB at 100 seasons (this machine has 64 GB).
+* **League file growth is slightly super-linear:** 51 MB at 10, 80 at 15, 112 at 20, 149 at 25 (now about 7 MB a season). A straight line to 100 seasons gives about 0.6 GB; at the current growth rate the figure is closer to 1 to 1.5 GB. Either is small next to the archive.
+* **Revised 100-season estimate:** generation about 17 hours at the current host speed (14 hours at the earlier speed); archive about 14.5 GB; league file 1 to 1.5 GB; memory about 2 GB. Still no purchase indicated (56 GB free). Not run; needs the owner's authorization.
