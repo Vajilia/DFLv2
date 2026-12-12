@@ -351,3 +351,12 @@ Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as inde
 | 100-season benchmark | Running (resumable; guard stops between closed years if free disk < 15 GB or free memory < 1.5 GB). Years run alongside the preparation arms are flagged shared (about 12 to 14 min each rather than 10). |
 | Real-league narrative journal builder | Built and run on a real 3-season disposable league (18,137 rows; 5,324 stories; 11 outlets). Postseason recaps and week reviews added (round-aware, traceable); Bowl side names fixed. Opt-in real-journal suite (`tests/test_news_real.py`) passes on a real 2-season league. Per-checkpoint narrative measurement on the benchmark league still to do. |
 | Animated viewer | Temporary helmetless athletes; cosmetic huddles and line-ups; drive and period graphics; full screen; top-centre scoreboard; clickable live-score ticker and history ticker (see `docs/VIEWER_ASSET_ARCHITECTURE.md`). Franchise art still the owner's, ChatGPT's and the daughter's. |
+
+## Update 2026-12-12 (scheduling, long-history narrative validation)
+
+| Item | State |
+|---|---|
+| Scheduling | Heavy jobs now run one at a time in the owner's order via `queue/queue.sh` (private): narrative validation, exploratory preparation arms, then (by hand) independent validation and spatial confirmation, then the 100-season benchmark (waits for a go file). |
+| 10-season narrative validation | **Passed.** On a real 10-season disposable play-level league (4,000 games, 18,022 stories, 11 outlets): a changed game in season 8 changes nothing published before it; memory references point only backwards and stay within the desk; regeneration is byte-identical; each desk calls each club once a season and every call is revisited in its own season. Repetition and growth were measured and are in a private file (headline repeats rise slowly with history; not forced). `tests/test_news_long.py`, opt-in. |
+| Narrative scaling | Defect found by this run and fixed with identical output: generation was quadratic in history (57 min for 10 seasons). It now takes 74 s. See `docs/NARRATIVE_ENGINE.md`. |
+| Viewer | Stagecraft features added (huddles, between-play graphics, full screen, scoreboard, tickers) with browser tests. |
