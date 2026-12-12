@@ -33,6 +33,8 @@ class Archive:
         if new:
             self.db.execute(SCHEMA)
             self.db.commit()
+        self.db.execute("CREATE INDEX IF NOT EXISTS items_outlet_kind_step ON items (outlet, kind, step)")          # an index only: no item is touched; makes `memory` independent of history length
+        self.db.commit()
 
     def close(self):
         self.db.close()
@@ -68,9 +70,11 @@ class Archive:
     def memory(self, outlet, upto):
         """What an outlet knows of its own past, read back from its own items at or before `upto`: calls still open, its latest resolution, the calls it has made, and the
         seasons in which it has already run a weekly story. Nothing else of its past coverage (recaps especially) is carried."""
-        mine = self.items(outlet=outlet, upto=upto)
-        resolved = {x["subject"]["prediction"] for x in mine if x["kind"] == "resolution"}
-        preds = [x for x in mine if x["kind"] == "prediction"]
-        res = [x for x in mine if x["kind"] == "resolution"]
+        # Only calls and resolutions are read in full; the weekly stories contribute only their seasons, and the (far more numerous) recaps and trades nothing. Reading every item of
+        # the outlet at every step made generation quadratic in the length of the history.
+        preds = self.items(outlet=outlet, kind="prediction", upto=upto)
+        res = self.items(outlet=outlet, kind="resolution", upto=upto)
+        resolved = {x["subject"]["prediction"] for x in res}
+        weekly = self.db.execute("SELECT DISTINCT season FROM items WHERE outlet=? AND kind='weekly' AND step<=?", (outlet, upto)).fetchall()
         return {"open": [x for x in preds if x["id"] not in resolved], "last_resolution": res[-1] if res else None,
-                "made": [[x["season"], x["subject"]["club"]] for x in preds], "weekly_seasons": sorted({x["season"] for x in mine if x["kind"] == "weekly"})}
+                "made": [[x["season"], x["subject"]["club"]] for x in preds], "weekly_seasons": sorted(r[0] for r in weekly)}
