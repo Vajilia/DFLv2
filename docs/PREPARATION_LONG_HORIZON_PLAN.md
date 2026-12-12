@@ -51,3 +51,30 @@ Default gameplay is bit-identical with the switch off (hash-checked against cand
 * Reading: the mechanism does what it was built to do at the game level (the advantage is evident), but the pooled evidence says the set of targets is not met by this mechanism alone. This is a conflict between targets and franchise-level outcomes, not a defect found in the engine; it is a competitive-balance question for the owner. Detail stays private. No criterion was changed after any result.
 * **Open decisions for the owner** (not made here): which target takes precedence when the net-margin interpretation and the franchise-level targets disagree, and whether to test any different fixed advantage. Neither is adopted or tested without that decision.
 * The spatial-engine league-level confirmation was not started: confirming a league-level result that is already short of the targets would spend compute without informing the decision.
+
+## Plan v2, 2026-12-11 (written before any v2 league exists; owner decision of that date)
+
+**Owner decision:** the franchise-level objectives take precedence over the net +3 margin, which was a calibration instrument. Objectives: average regular-season winning percentage 50-60%; annual title probability centred on 7% (range 5-9%); exile frequency below the league average; natural volatility. Authorized: further experimental recalibration of the fixed balanced preparation mechanism, different fixed strengths and venue distributions, league-wide home field unchanged, caps, salary cap, permanent attributes and determinism preserved; smallest effective intervention preferred; no assumption that "more" is the answer; practical, not exact, precision; the final mechanism must be confirmed in the default spatial engine; nothing is adopted without the owner's approval; the reports stay spoiler-free (no statement of which objective is missed, in which direction or by how much).
+
+**Honest disclosure of what the designer knows.** Before writing this plan I had read the private detail of Stage B and the pooled analysis. That informs which region of the design space is plausible, so the v2 exploratory arms below are NOT a blind test; they are exploratory calibration. Independent validation uses a separate stage (below). The arms deliberately span both directions and a venue redistribution, so the evidence, not my prior, picks the direction.
+
+**Family.** Balanced preparation, split evenly between the club's offense and the opponent's offense, fixed for every league and game. A setting is a triple of per-venue strengths (home, away, neutral) in z. The reference vector B is the Stage A/B setting (home 0.458, away 0.650, neutral 0.354 in the play-level engine). Because the play-level and spatial engines differ in margin per z, every arm is defined by its multipliers of the reference *game-level margins*, and is converted to z separately for each engine by the same linear dose-response used in the calibration (the spatial conversion repeats the spatial solve with the multiplied margin targets).
+
+**Exploratory arms (play-level league proxy, fresh seeds 960001-960048, treated arm only; the objectives are judged on the treated arm against the owner's absolute targets):**
+
+| Arm | Multipliers of B (home, away, neutral) | Why |
+|---|---|---|
+| s050 | 0.5, 0.5, 0.5 | the smaller intervention |
+| s150 | 1.5, 1.5, 1.5 | a uniformly larger one |
+| s200 | 2.0, 2.0, 2.0 | a clearly larger one, to bracket the response |
+| skew | 1.5, 0.5, 1.5 | same average strength, redistributed toward home and neutral venues (the postseason and neutral-site games) |
+
+Stage A and B (multiplier 1, all venues) are the existing reference point. 48 leagues per arm, 8 years, burn-in 2, the same seed set for every arm (paired across arms).
+
+**Selection rule, fixed now.** From the exploratory detail (private) take, per arm, the point estimates of the treated club's regular-season win rate, title rate and exile rate (league clustered). Among the scaled arms plus the reference, interpolate linearly in the multiplier for each of the three quantities and take the **smallest multiplier** whose interpolated win rate is within 50-60%, title rate within 5-9% and exile rate below 1/6. If no uniform multiplier satisfies all three, look at the skew arm in the same way. If neither family does, the finding is "not jointly achievable by this mechanism family", reported qualitatively, and nothing is adopted. Ties and near-misses go to the smaller intervention. A chosen setting is rounded to two decimals. The rule uses point estimates because the owner asked for a practical decision, not exact precision; the validation stage supplies the interval.
+
+**Independent validation of the chosen setting:** fresh treated leagues on seeds 950001-950176, with the control leagues that already exist for those seeds (a control league is a function of its seed and the shipped code). This uses a different setting from any earlier arm, and the seeds were not used to choose it, so it is independent of the selection. Analysed alone with the unchanged tested report (`stage2-independent-validation`), reading rules unchanged: "yes" only if an interval lies wholly inside a target, "no" only if wholly outside.
+
+**Spatial confirmation (required before any recommendation):** (1) game-level: solve the chosen venue margins in the spatial engine and validate on fresh pairings (800 pairs per venue) with the existing tool, caps preserved, cap-share counters reported; (2) a modest spatial league sample (12 leagues, 8 years) of the treated arm, checked against the win-rate and exile targets with the same wholly-inside / wholly-outside rule, and reported as unable to resolve the title rate at that size (title confirmation then rests on the game-level margins matching the play-level proxy at every venue). If the cap binds so that the margins cannot be reached, the finding is reported and the caps are not raised.
+
+**Reporting:** the five answers only. No statement of which objective is missed, in which direction, or by how much.
