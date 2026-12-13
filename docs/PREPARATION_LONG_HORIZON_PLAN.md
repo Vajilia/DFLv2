@@ -101,3 +101,7 @@ The three uniform exploratory arms (s050, s150, s200; 48 leagues each) completed
 The venue-redistributed (skew) arm is complete (48 leagues, seeds 960001-960048). Plan v3 was applied exactly as written: candidates are only the arms actually run, and a candidate is "promising" only if its own point estimates sit inside all three objective bands. **No arm run is promising.** Result: *not jointly achievable within the families tried* (uniform multiples of the reference strengths, and one venue-redistributed variant).
 
 This is an exploratory finding on 48-league arms, not an independent validation, and it names no objective, direction or magnitude. It does not say whether unmodified Sacramento meets the objectives. Per plan v3 the next step is a decision for the owner on the mechanism family, not another search by the designer. Nothing is adopted; spatial confirmation is not started because there is no validated setting to confirm. Seeds 950001-950176 and 960001-960048 are now spent for any later selection.
+
+## Status: discontinued, 2026-12-12
+
+The owner withdrew Sacramento's competitive advantage. This branch is preserved as historical reference only and must not be merged or imported into the production engine. No further runs, validation or spatial confirmation will be done.
