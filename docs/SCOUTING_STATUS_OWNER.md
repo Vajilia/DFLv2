@@ -34,3 +34,7 @@ Seasons within one simulated league are correlated, so a season is never treated
 ## Process rules
 
 Reports come from `tools/scouting_study.py report`, which prints only the answers above. Detail goes to a private path outside the repository via `--detail-out`, and the tool refuses a path inside the repository. If scouting alone proves insufficient, structural alternatives are proposed before anything is implemented. Any recommended mechanism is confirmed on the default spatial engine before adoption. No corrective mechanism steers Sacramento toward preset outcomes.
+
+## Status: discontinued, 2026-12-12
+
+The owner withdrew Sacramento's competitive advantage. This branch is preserved for historical reference only; it must not be merged or imported into the production engine.
