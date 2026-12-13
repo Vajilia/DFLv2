@@ -97,3 +97,15 @@ Records and feeds (design, drive discrepancy, identity, combined view, transacti
 * **Narrative layer:** the real-league multiseason narrative journal builder is authorized: integrate with the eleven-outlet architecture and permanent historical records; strict chronological isolation, persistent editorial memory, factual accuracy, institutional bias, deterministic publication controls; test on genuine disposable multiseason leagues, not only synthetic fixtures; the full narrative must be generatable privately before broadcast.
 * **Animated viewer:** continue the shared viewer and animation infrastructure with temporary graphical assets; unfinished franchise artwork must not block asset-independent functionality (approved designs will be supplied separately).
 * **Continuing:** baseline-validation requirements still gate draft-history recording and any other gated changes; keep the canonical state document; broad technical autonomy; no permanent viewing league, no adoption of Sacramento's advantage, no production deployment, no expenditure without authorization.
+
+## Owner update (2026-12-12, late evening): Sacramento's competitive advantage withdrawn
+
+Decision by the owner, superseding every earlier instruction about a Sacramento advantage:
+
+1. **All franchise-specific competitive-advantage development and experimentation is discontinued indefinitely.** Sacramento operates under the same rules and mechanisms as every other franchise. This covers scouting, institutional preparation, the objectives set for them (franchise win-rate, title and exile targets) and the long-horizon study.
+2. **The completed research and experimental branches are preserved for historical reference only** (`experiment/sacramento-scouting-2026-12-09` and its follow-ups, `experiment/institutional-preparation-2026-12-10`). They are not integrated into the production engine and must not be merged. No code from them is to be imported.
+3. **Future objective, not to be implemented yet: interactive GM mode.** The owner intends to manage Sacramento personally. Information privileges, scouting accuracy and other aspects of human participation will be discussed with him at that stage. Until then nothing is built, prototyped or pre-wired for it, and no engine or data-model change is made in anticipation of it.
+4. **Resources go to** the core DFL, the 100-season benchmark, the narrative architecture, the animated viewer and the outstanding validation requirements.
+5. **Unchanged:** all other authorizations and safeguards (no expenses or deletions without authorization, candidate 5 untouched, no deployment, no permanent viewing league, no unapproved franchise identities, test and threshold integrity, spoiler-free handling). The spoiler-free rules keep protecting the private Sacramento research already produced: it stays outside the repositories.
+
+Consequences: the preparation and scouting work needs no further validation, spatial confirmation or adoption decision, and the open question put to the owner on the mechanism family is closed. The "Sacramento advantage" items in earlier sections of this file and in `PROJECT_STATE.md` are historical.
