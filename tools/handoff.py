@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Assistant handoff channel: read and write append-only notes on the `handoff` branch (notes only, never merged, never force-pushed).
 
-  handoff.py check [--show] [--mark]     list notes not yet seen (fetches first); --show prints them; --mark records them as seen
+  handoff.py check [--show] [--mark]     list notes not yet seen (fetches first); --show prints them; --mark (with --show) records the notes shown as seen
   handoff.py post --to chatgpt --type result --topic slug --body-file F [--in-reply-to NOTE] [--supersedes NOTE]
                   [--repo-state TEXT] [--owner-decision no|yes] [--dry-run]
 
@@ -70,8 +70,13 @@ def cmd_check(a):
         if a.show:
             print(body + "\n" + "-" * 70)
     if a.mark:
+        if not a.show:
+            raise SystemExit("--mark records only notes that were shown; use it with --show")
         os.makedirs(os.path.dirname(SEEN), exist_ok=True)
-        json.dump(sorted(seen | set(names)), open(SEEN, "w"))
+        tmp = SEEN + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sorted(seen | set(new)), f)
+        os.replace(tmp, SEEN)                                  # atomic: a restart cannot leave a half-written list
     return 0
 
 
@@ -101,6 +106,7 @@ def cmd_post(a):
             f"In-reply-to: {a.in_reply_to or 'none'}", f"Supersedes: {a.supersedes or 'none'}", f"Repo state referred to: {a.repo_state or 'none'}",
             f"Needs owner decision: {a.owner_decision}", ""]
     text = "\n".join(head) + "\n" + body + "\n"
+    scan(text)                                                  # headers and links too, not only the body; this is a backstop, not a privacy guarantee
     if a.dry_run:
         print(name + "\n" + text)
         return 0

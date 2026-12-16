@@ -181,7 +181,7 @@ def describe(e, nm, who):
     return k.capitalize() + "."
 
 
-def build_game(rec, traces, teams, roster, feed_id, every=2):
+def build_game(rec, traces, teams, roster, feed_id, every=2, identity_note=None):
     """rec: the archive's game record (dict, as stored); traces: {play_i: container bytes}; teams: {club name: {"abbr", "name", "colors": [hex...]}} for
     the two clubs (or All-Star sides); roster: {player id (int): {"name", "number", "pos"}} (public rosters, may be partial); feed_id: the id the
     public schedule uses for this game. -> the public game dict (checked by check_public)."""
@@ -251,7 +251,7 @@ def build_game(rec, traces, teams, roster, feed_id, every=2):
            "teams": {"away": {k: teams[away][k] for k in ("abbr", "name", "colors")}, "home": {k: teams[home][k] for k in ("abbr", "name", "colors")}},
            "final": {"away": as_, "home": hs}, "periods": rec["periods"], "tie": bool(rec["tie"]), "winner": ("home" if rec["winner"] == home else "away") if rec.get("winner") else None,
            "roster": ros,
-           "identity_note": "Names, numbers and positions come from the public rosters when this file was made; a player who has since left a roster has no name here.",
+           "identity_note": identity_note or "Names, numbers and positions come from the public rosters when this file was made; a player who has since left a roster has no name here.",
            "sampling": {"every": every, "step_seconds": STEP, "note": "Positions are recorded every 0.05 s; this file keeps one sample every %d steps (%.2f s). The viewer draws a straight line at constant speed between kept samples." % (every, every * STEP)},
            "plays": plays, "traced_plays": sum(1 for p in plays if p["trace"]), "field": {"length": 100, "width": 53.33, "end_zone": 10}}
     check_public(out)

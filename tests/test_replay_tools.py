@@ -335,6 +335,27 @@ class Tools(unittest.TestCase):
         self.assertEqual(len(full["plays"]), len(empty["plays"]))
         self.assertEqual(full["traced_plays"], empty["traced_plays"])
 
+    def test_identities_name_a_departed_player_only_from_a_record_public_by_that_season(self):
+        db = sqlite3.connect(f"file:{ARCHIVE}?mode=ro", uri=True)
+        rec = json.loads(zlib.decompress(db.execute("SELECT payload FROM games").fetchone()[0]))
+        traces = {i: zlib.decompress(p) for i, p in db.execute("SELECT play_i, payload FROM traces WHERE game_id = ?", (GID,))}
+        db.close()
+        _, teams, roster, _ = EXP.feed_public(FEED)
+        pids = [int(p) for p in PB.build_game(rec, traces, teams, {}, "reg:w01:g02")["roster"]]
+        season = rec["season"]
+        early = {p: (season, f"Name {p}", "QB") for p in pids}
+        late = {p: (season + 1, f"Name {p}", "QB") for p in pids}
+        named = PB.build_game(rec, traces, teams, EXP.Fallback({}, early, season), "reg:w01:g02", 2, EXP.NOTE)
+        self.assertTrue(all(v["name"] == f"Name {p}" and v["number"] is None and v["pos"] == "QB" for p, v in zip(pids, named["roster"].values())))
+        self.assertIn("identity record", named["identity_note"])
+        not_yet = PB.build_game(rec, traces, teams, EXP.Fallback({}, late, season), "reg:w01:g02", 2, EXP.NOTE)
+        self.assertTrue(all(set(v) == {"side"} for v in not_yet["roster"].values()), "an identity first made public in a later season is never used for an earlier game")
+        mixed = PB.build_game(rec, traces, teams, EXP.Fallback(roster, early, season), "reg:w01:g02", 2, EXP.NOTE)
+        plain = PB.build_game(rec, traces, teams, roster, "reg:w01:g02")
+        for k, v in plain["roster"].items():
+            if "name" in v:
+                self.assertEqual(mixed["roster"][k], v, "the live public roster wins whenever it has the player")
+
     # ------------------------------------------------------------------------------------------------ nothing about the engine moves
     def test_the_replay_tools_are_outside_the_code_fingerprint(self):
         from dfl import persist

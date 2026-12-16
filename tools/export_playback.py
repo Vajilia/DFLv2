@@ -57,6 +57,38 @@ def feed_public(feed):
     return events, teams, roster, (man.get("league") or {}).get("id")
 
 
+NOTE = ("Names and positions come from the public rosters when this file was made, and for a player who had left every roster by then from the public identity record "
+        "(first made public no later than this game's season); such a player has no jersey number here.")
+
+
+def load_identities(path):
+    """player id -> (season first made public, name, pos), from a narrative journal's identity rows (public identities only)."""
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        out = {}
+        for season, body in db.execute("SELECT season, body FROM journal WHERE kind = 'identity'"):
+            d = json.loads(body)
+            if d.get("name"):
+                out[int(d["id"])] = (int(season), d["name"], d.get("pos"))
+        return out
+    finally:
+        db.close()
+
+
+class Fallback:
+    """The live public roster first; otherwise an identity that was already public by the game's season. Never a later one."""
+
+    def __init__(self, roster, ids, season):
+        self.roster, self.ids, self.season = roster, ids, season
+
+    def get(self, pid):
+        r = self.roster.get(pid)
+        if r:
+            return r
+        i = self.ids.get(pid)
+        return {"name": i[1], "number": None, "pos": i[2]} if i and i[0] <= self.season else None
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--archive", required=True)
@@ -65,12 +97,14 @@ def main(argv=None):
     ap.add_argument("--every", type=int, default=2, help="keep every n-th 0.05 s step (default 2: 0.1 s)")
     ap.add_argument("--gid", action="append", help="only these archive game ids")
     ap.add_argument("--limit", type=int)
+    ap.add_argument("--identities", help="a narrative journal file: players who have left every public roster are named from its identity rows (name and position; their jersey number is unknown)")
     a = ap.parse_args(argv)
     t0 = time.time()
     events, teams, roster, league_id = feed_public(a.feed)
     all_star = {"Western All-Stars": ("WAS", ["#C9A227", "#222222"]), "Eastern All-Stars": ("EAS", ["#C9A227", "#222222"])}
     for name, (ab, cols) in all_star.items():
         teams.setdefault(name, {"abbr": ab, "name": name, "colors": cols})
+    ids = load_identities(a.identities) if a.identities else None
     idx_path = os.path.join(a.out, "index.json")
     known = {}
     if os.path.exists(idx_path):
@@ -95,7 +129,7 @@ def main(argv=None):
             if rec.get("engine") != "spatial":
                 continue
             traces = {i: zlib.decompress(p) for i, p in db.execute("SELECT play_i, payload FROM traces WHERE game_id = ?", (gid,))}
-            game = P.build_game(rec, traces, teams, roster, P.feed_id_for(gid, gids), a.every)
+            game = P.build_game(rec, traces, teams, Fallback(roster, ids, rec["season"]) if ids else roster, P.feed_id_for(gid, gids), a.every, NOTE if ids else None)
             rel, size, sha = P.write_game(a.out, game)
             entries[gid] = P.index_entry(game, rel, size, sha)
             done += 1

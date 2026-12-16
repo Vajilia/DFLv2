@@ -77,8 +77,13 @@ class Tool(unittest.TestCase):
         self.assertEqual(self.post("after the race"), 0)
         self.assertEqual(len(H.notes(H.fetch("origin"))), 3)
 
+    def test_mark_needs_show(self):
+        with self.assertRaises(SystemExit):
+            H.main(["check", "--mark"])
+        self.assertFalse(os.path.exists(H.SEEN))
+
     def test_check_marks_seen(self):
-        H.main(["check", "--mark"])
+        H.main(["check", "--show", "--mark"])
         with open(H.SEEN) as f:
             self.assertEqual(len(__import__("json").load(f)), 1)
 

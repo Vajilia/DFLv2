@@ -29,14 +29,14 @@ One real league (35 closed seasons, 14,000 games, default spatial engine) was ta
 
 * **Baseline validation (candidate 5)** is being run by the owner's other assistant. Nothing in this branch changes the candidate. Gated by it: draft-history recording, ledger changes, anything merged.
 * **Franchise artwork and outlet names** are the owner's. All viewer and narrative work runs on temporary assets and placeholder outlet identities; shared functionality is not blocked.
-* **Open owner decisions:** whether Tour and Bowl games count in career totals; where and how the private site is hosted (any purchase needs his explicit authorization).
-* **Architecture conflicts found:** (a) immutable playback files versus late export (F3); (b) the broadcast builder's whole-season daemon is not yet wired to delayed announcements and dependent reveals, so an unattended whole-season broadcast is not ready (`docs/BROADCAST_PLAN.md`); (c) the browser preview built on the older repository uses overall ratings that the public feed forbids, so it was rebuilt, not ported.
+* **Owner decisions:** the Tour and Bowl career-total question is **already decided** (owner decision item 8: four separate groups, regular season by default, optional computed combined view; correction made 2026-12-16 after ChatGPT's review). Still open: where and how the private site is hosted (any purchase needs his explicit authorization).
+* **Architecture conflicts found:** (a) immutable playback files versus late export (F3); (b) the season daemon does wire delayed announcements, overruns and dependent reveals (built and tested locally in virtual time and in a real-time smoke test; an earlier paragraph of `docs/BROADCAST_PLAN.md` saying otherwise is now marked superseded), but there has been **no real-time end-to-end rehearsal** on a fresh disposable league, so an unattended whole-season broadcast is not qualified; the plan also accepts whole-play lookahead inside a five-second release bucket, so "zero peeking" must not be claimed; (c) the browser preview built on the older repository uses overall ratings that the public feed forbids, so it was rebuilt, not ported.
 * **Draft history is not recorded by the league**, so no draft story can exist yet and none is faked.
 
 ## 4. Bottlenecks (measured)
 
-* Generation: about 11 minutes a season on one core, steady; one league cannot use the second core. 100 seasons is about 17 hours of continuous running.
-* Storage for 100 seasons (estimate, 25-season trend): archive about 14.5 GB, league file 1 to 1.5 GB, playback 7 GB gzipped (24 GB raw), narrative archive about 0.6 GB, feeds under 1 GB. This machine has about 54 GB free.
+* Generation: about 12 minutes a season (725 s measured, wall time) on one core, steady; one league cannot use the second core. 100 seasons is about 20 hours of continuous running (the earlier "11 minutes, 17 hours" was an estimate from the first clean seasons).
+* Storage for 100 seasons (estimate, 25-season trend): archive about 14.5 GB, league file 1 to 1.5 GB, playback 7 GB gzipped (24 GB raw), narrative archive about 0.6 GB, feeds under 1 GB. This machine had about 52 GB free at the last reading, which is a point-in-time reading and not a capacity proof: the remaining growth, the playback copies, broadcast staging and recordings, WAL and temporary files, and a backup plus a restore destination must be budgeted together (to be done at the end of the run, keeping the 15 GB disk and 1.5 GB memory stop guards).
 * Backup 7.5 minutes and restore 15 minutes at 3.8 GB; expect about four times that at 15 GB (to be measured at 100 seasons).
 
 ## 5. Roadmap
