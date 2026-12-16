@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Read-only evaluation of a finished (or partly finished) disposable benchmark league: every step is a separate niced child process measured for wall time, CPU time and peak memory.
+
+  century_evaluate.py --league-dir DIR --out OUTDIR [--seasons N] [--sample 60] [--skip narrative,...]
+
+Steps: integrity (league and archive quick_check), continuity (tools/century_check.py), journal from the real league, eleven-outlet narrative, public feed, public statistics with the public
+identity record, a sample of playback files spread over the whole history (also with the identity record), and the sizes of everything. It never writes into DIR (the league
+stays as it is) and refuses to start when free disk is under --min-free-gb. Backup and restore are NOT run here: they need a budget decision first (see docs/CENTURY_EVALUATION_RUNBOOK.md).
+Results go to OUTDIR/century_eval.json. Only league-wide quantities are written; nothing per franchise.
+"""
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def step(name, argv, rec):
+    t0 = time.time()
+    p = subprocess.Popen(["nice", "-n", "19", sys.executable, "-I", *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    out, err = p.communicate()
+    code = p.returncode
+    import resource
+    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    rec[name] = {"seconds": round(time.time() - t0, 1), "exit": code, "child_cpu_s_cumulative": round(ru.ru_utime + ru.ru_stime, 1), "peak_child_rss_mb_so_far": round(ru.ru_maxrss / 1024, 1), "stderr_tail": err[-300:] if code else ""}
+    return out
+
+
+def du(path):
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    return sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--league-dir", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--seasons", type=int, help="closed seasons to use (default: the number of years recorded in bench.jsonl)")
+    ap.add_argument("--sample", type=int, default=60)
+    ap.add_argument("--skip", default="")
+    ap.add_argument("--min-free-gb", type=float, default=15)
+    a = ap.parse_args(argv)
+    skip = set(filter(None, a.skip.split(",")))
+    free = shutil.disk_usage(a.out if os.path.isdir(a.out) else os.path.dirname(os.path.abspath(a.out))).free / 2**30
+    if free < a.min_free_gb:
+        raise SystemExit(f"refused: {free:.1f} GB free is under {a.min_free_gb} GB")
+    os.makedirs(a.out, exist_ok=True)
+    league, arch = os.path.join(a.league_dir, "bench.dfl"), os.path.join(a.league_dir, "bench.dfl.archive")
+    seasons = a.seasons or sum(1 for _ in open(os.path.join(a.league_dir, "bench.jsonl")) if '"year_index"' in _)
+    rec = {"seasons_closed_used": seasons, "free_gb_at_start": round(free, 1)}
+    if "integrity" not in skip:
+        t0 = time.time()
+        rec["integrity"] = {}
+        for label, path in (("league", league), ("archive", arch)):
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            rec["integrity"][label] = db.execute("PRAGMA quick_check").fetchone()[0]
+            db.close()
+        rec["integrity"]["seconds"] = round(time.time() - t0, 1)
+    if "continuity" not in skip:
+        out = step("continuity", [os.path.join(HERE, "century_check.py"), "--archive", arch, "--out", os.path.join(a.out, "century_check.json")], rec)
+        try:
+            d = json.loads(out)
+            rec["continuity"].update(ok=d["ok"], games=d["games"], problems=d["problems"], league_drift=d["league_drift"], league_average=d["league_average"])
+        except ValueError:
+            pass
+    journal = os.path.join(a.out, f"journal_{seasons}.journal")
+    if os.path.exists(journal):
+        os.remove(journal)
+    if "journal" not in skip:
+        step("journal", [os.path.join(HERE, "build_narrative_journal.py"), "--league", league, "--out", journal, "--through-season", str(seasons)], rec)
+    if "narrative" not in skip and os.path.exists(journal):
+        nd = os.path.join(a.out, "narrative")
+        shutil.rmtree(nd, ignore_errors=True)
+        os.makedirs(nd)
+        out = step("narrative", [os.path.join(HERE, "run_narrative.py"), "--journal", journal, "--out", os.path.join(nd, "run")], rec)
+        try:
+            d = json.loads(out)
+            rec["narrative"].update(items=d["items"], by_kind=d["by_kind"], archive_bytes=d["archive_bytes"], digest=d["narrative_digest"], seasons=d["seasons"])
+        except ValueError:
+            pass
+    feed = os.path.join(a.out, "feed")
+    if "feed" not in skip:
+        shutil.rmtree(feed, ignore_errors=True)
+        step("feed", [os.path.join(HERE, "export_public_feed.py"), "--out", feed, "--league-name", "DFL evaluation", "--no-status", league], rec)
+        rec["feed"]["bytes"] = du(feed)
+    if "stats" not in skip and os.path.isdir(feed):
+        sd = os.path.join(a.out, "stats")
+        shutil.rmtree(sd, ignore_errors=True)
+        step("stats", [os.path.join(HERE, "export_stats.py"), "--archive", arch, "--feed", feed, "--out", sd, "--identities", journal], rec)
+        rec["stats"]["bytes"] = du(sd)
+    if "playback" not in skip and os.path.isdir(feed):
+        db = sqlite3.connect(f"file:{arch}?mode=ro", uri=True)
+        gids = [r[0] for r in db.execute("SELECT game_id FROM games WHERE engine = 'spatial' AND kind = 'regular' ORDER BY seq")]
+        db.close()
+        pick = gids[:: max(1, len(gids) // a.sample)][: a.sample]
+        pb = os.path.join(a.out, "playback")
+        shutil.rmtree(pb, ignore_errors=True)
+        args = [os.path.join(HERE, "export_playback.py"), "--archive", arch, "--feed", feed, "--out", pb, "--identities", journal]
+        for g in pick:
+            args += ["--gid", g]
+        step("playback_sample", args, rec)
+        rec["playback_sample"]["games"] = len(pick)
+        rec["playback_sample"]["bytes"] = du(pb)
+        named = total = 0
+        for f in os.listdir(os.path.join(pb, "games")) if os.path.isdir(os.path.join(pb, "games")) else []:
+            with open(os.path.join(pb, "games", f)) as fh:
+                for v in json.load(fh)["roster"].values():
+                    total += 1
+                    named += bool(v.get("name"))
+        rec["playback_sample"]["players_named_share"] = round(named / total, 4) if total else None
+    rec["sizes_bytes"] = {"league": du(league), "archive": du(arch), "narrative_archive": du(os.path.join(a.out, "narrative")) if os.path.isdir(os.path.join(a.out, "narrative")) else None}
+    with open(os.path.join(a.out, "century_eval.json"), "w") as f:
+        json.dump(rec, f, indent=1)
+    print(json.dumps(rec, indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
