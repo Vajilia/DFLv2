@@ -219,3 +219,27 @@ def merge(*journals):
     for r in rows:
         out.append(r["step"], r["kind"], r["season"], r["data"])
     return out
+
+
+def identities_from_file(path):
+    """player id -> (season of the first identity row, name, pos) from a narrative journal file (sqlite, read-only). Only rows that carry a public name; a withheld name stays absent."""
+    import sqlite3
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        out = {}
+        for season, body in db.execute("SELECT season, body FROM journal WHERE kind = 'identity' ORDER BY n"):
+            d = json.loads(body)
+            if d.get("name") and int(d["id"]) not in out:                     # the first row for an id wins, as in Journal.identities
+                out[int(d["id"])] = (int(season), d["name"], d.get("pos"))
+        return out
+    finally:
+        db.close()
+
+
+def merge_public_identities(ident, journal_ids, last_season):
+    """The roster identities, plus the public identity record for anyone the rosters no longer carry, if it was first made public no later than `last_season`. The roster wins."""
+    out = dict(ident)
+    for pid, (season, name, pos) in journal_ids.items():
+        if pid not in out and season <= last_season:
+            out[pid] = {"name": name, "pos": pos}
+    return out

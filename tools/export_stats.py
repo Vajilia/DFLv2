@@ -17,6 +17,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "src"))
 sys.path.insert(0, HERE)
+from dflsite import journal as J  # noqa: E402
 from dflsite import playback as P  # noqa: E402
 from dflsite import stats as S  # noqa: E402
 from export_playback import feed_public, ro  # noqa: E402
@@ -28,6 +29,7 @@ def main(argv=None):
     ap.add_argument("--feed", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--keep", type=int, default=4, help="releases to keep (default 4)")
+    ap.add_argument("--identities", help="a narrative journal file: players who are on no public roster any more are named from its public identity rows (first made public no later than the last exported season)")
     a = ap.parse_args(argv)
     t0 = time.time()
     events, teams, roster, league_id = feed_public(a.feed)
@@ -41,6 +43,8 @@ def main(argv=None):
         db.close()
     gids = [r[0] for r in rows]
     games = [(json.loads(zlib.decompress(z)), P.feed_id_for(gid, gids)) for gid, _, z in rows]
+    if a.identities:
+        ident = J.merge_public_identities(ident, J.identities_from_file(a.identities), max((g[0]["season"] for g in games), default=0))
     files, summary = S.build_release(games, teams, ident, league_id, events)
     os.makedirs(a.out, exist_ok=True)
     rel = S.publish_release(a.out, files, events, league_id, keep=a.keep)

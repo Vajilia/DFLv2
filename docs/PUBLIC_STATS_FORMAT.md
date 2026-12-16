@@ -78,3 +78,8 @@ positive values are listed.
 * Per-game club is derived from the play table; a player with no settled side is not credited to a club.
 * Comparisons (team vs team, player vs player) are computed by the client from the `teams/` and `players/` files; there is no separate comparison file.
 * Draft history, transactions and awards: see `docs/RECORDS_VERIFICATION_M2.md`.
+
+
+## Retired players and the public identity record (2026-12-16)
+
+On a real 38-season league the roster-only rule left **18,393 of 20,500 player pages and every career leaderboard row for players who had left the rosters without a name**. `tools/export_stats.py --identities <journal>` (and `tools/export_playback.py --identities <journal>` for replays) now name such a player from the public identity record (the narrative journal's identity rows: name and position, first made public no later than the last exported season; the roster always wins; a withheld name stays `null`). With a journal through season 35, 829 players remained unnamed, all first public after the journal's last season. Nothing private is added: only players in published games appear, and appearing in a published game made the name public. `src/dflsite/journal.py: identities_from_file, merge_public_identities`; tests in `tests/test_public_identities.py`. Open: the same limit applies to the public feed's own profile and search pages; and a production export must be given a journal that covers every closed season.

@@ -22,6 +22,7 @@ import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
+from dflsite import journal as J  # noqa: E402
 from dflsite import playback as P  # noqa: E402
 
 
@@ -63,16 +64,7 @@ NOTE = ("Names and positions come from the public rosters when this file was mad
 
 def load_identities(path):
     """player id -> (season first made public, name, pos), from a narrative journal's identity rows (public identities only)."""
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        out = {}
-        for season, body in db.execute("SELECT season, body FROM journal WHERE kind = 'identity'"):
-            d = json.loads(body)
-            if d.get("name"):
-                out[int(d["id"])] = (int(season), d["name"], d.get("pos"))
-        return out
-    finally:
-        db.close()
+    return J.identities_from_file(path)
 
 
 class Fallback:
