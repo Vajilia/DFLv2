@@ -65,3 +65,19 @@ One real league (35 closed seasons, 14,000 games, default spatial engine) was ta
 * F3, stats side: the same roster-only rule left 90% of player pages and every career leaderboard row without a name at 38 seasons; fixed the same way (`export_stats.py --identities`, 829 of 20,500 unnamed with a journal through season 35). Feed profile and search pages still need the same treatment (owner decision item 8: "retired-player identity limits").
 * Public statistics export at 38 seasons, 14,864 games: 78 s, 35,454 files, 269 MB, read-only on the live archive.
 * Fixed team attack directions verified on every game in the fixtures (`tests/test_playback_directions.py`); viewer, stagecraft, sprites, broadcast, replay-link, static, honors and home browser suites all pass on this revision.
+
+## Progress note, 2026-12-16 (century evaluation dry run at 41 seasons)
+
+Run with `tools/century_evaluate.py` (read-only, niced, one core, a step per child process) on the disposable benchmark league while the benchmark continued. League-wide quantities only.
+
+| Step | 41 seasons | Notes |
+|---|---|---|
+| integrity | league and archive `quick_check` ok (51 s) | |
+| continuity (`century_check.py`) | 16,716 games, no problems, 9 s | plays per game drifts +2.8 standard errors first to last third (about +0.45 plays); watch at 100 |
+| journal build | 57 s, 0.5 GB peak | was 71 s and 4.5 GB; linear 108 MB/season before the streaming fix |
+| narrative generation | 380 s, largest process 1.25 GB, 73,438 items from 11 outlets, 225 MB archive | worker memory grows with history, about 3 GB projected at 100 |
+| public feed | 2.5 s, 0.36 GB, 1.2 MB | does not grow with history |
+| public statistics | 87 s, 0.36 GB (was 3.3 GB), 216 MB | |
+| playback sample (40 games spread over the history) | 4 s, 100% of players named, 24 MB (about 600 KB a game) | |
+
+Findings (all fixed on this revision, outputs checked identical where the change was memory only): the journal builder's honors error (every season carried the latest year's awards; see `NARRATIVE_ENGINE.md`), and three memory-growth problems that would have made the 100-season journal, narrative and statistics runs impossible on this 8 GB machine. A chronological check of award years is now part of the evaluation. `tests/test_news_long.py` on a 10-season slice of the corrected journal: 6 of 6 pass. Not yet done: the same on the finished 100-season league, backup and restore at 100 seasons (budget rule in the runbook), the rehearsal gates of section 6.
