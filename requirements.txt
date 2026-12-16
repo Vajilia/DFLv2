@@ -1,2 +1,0 @@
-# The 22-player engine (src/dfl/engine/spatial/), the league default since Edition 8.52, needs numpy; everything else is the standard library.
-numpy>=1.26
