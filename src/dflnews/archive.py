@@ -67,14 +67,27 @@ class Archive:
             a.append(upto)
         return [dict(json.loads(b), id=i) for i, b in self.db.execute(q + " ORDER BY n", a)]
 
+    def _refresh(self):
+        """Decode, once, the calls, resolutions and weekly seasons written since the last look. The archive is append-only and its steps never decrease, so for any horizon the
+        items at or before it are a prefix of each outlet's list: `memory` then costs nothing that grows with history (it used to decode every call again at every step)."""
+        c = self.__dict__.setdefault("_mem", {"n": 0, "pred": {}, "res": {}, "wk": {}})
+        for n, outlet, kind, step, season, iid, body in self.db.execute(
+                "SELECT n, outlet, kind, step, season, id, body FROM items WHERE n>? AND kind IN ('prediction','resolution','weekly') ORDER BY n", (c["n"],)):
+            c["n"] = n
+            if kind == "weekly":
+                c["wk"].setdefault(outlet, []).append((step, season))
+            else:
+                c["pred" if kind == "prediction" else "res"].setdefault(outlet, []).append((step, dict(json.loads(body), id=iid)))
+        return c
+
     def memory(self, outlet, upto):
         """What an outlet knows of its own past, read back from its own items at or before `upto`: calls still open, its latest resolution, the calls it has made, and the
         seasons in which it has already run a weekly story. Nothing else of its past coverage (recaps especially) is carried."""
-        # Only calls and resolutions are read in full; the weekly stories contribute only their seasons, and the (far more numerous) recaps and trades nothing. Reading every item of
-        # the outlet at every step made generation quadratic in the length of the history.
-        preds = self.items(outlet=outlet, kind="prediction", upto=upto)
-        res = self.items(outlet=outlet, kind="resolution", upto=upto)
+        # Only calls and resolutions are read; the weekly stories contribute only their seasons, and the (far more numerous) recaps and trades nothing.
+        c = self._refresh()
+        preds = [dict(x) for st, x in c["pred"].get(outlet, ()) if st <= upto]
+        res = [dict(x) for st, x in c["res"].get(outlet, ()) if st <= upto]
         resolved = {x["subject"]["prediction"] for x in res}
-        weekly = self.db.execute("SELECT DISTINCT season FROM items WHERE outlet=? AND kind='weekly' AND step<=?", (outlet, upto)).fetchall()
+        weekly = {sn for st, sn in c["wk"].get(outlet, ()) if st <= upto}
         return {"open": [x for x in preds if x["id"] not in resolved], "last_resolution": res[-1] if res else None,
-                "made": [[x["season"], x["subject"]["club"]] for x in preds], "weekly_seasons": sorted(r[0] for r in weekly)}
+                "made": [[x["season"], x["subject"]["club"]] for x in preds], "weekly_seasons": sorted(weekly)}
