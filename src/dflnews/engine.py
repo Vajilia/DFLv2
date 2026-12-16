@@ -459,7 +459,9 @@ def honors(reader, outlet, season, close_step, memory, clubs):
         if r["season"] != season or r["step"] != close_step or r["data"]["award"] not in ("tour_ring", "tiara"):
             continue
         d = r["data"]
-        recs = d["recipients"]
+        everyone = d["recipients"]
+        recs = [p for p in everyone if p["club"] is not None]      # a real league records some recipients with no club (not under contract at the time); they belong to no club desk
+        none_n = len(everyone) - len(recs)
         by_club = {}
         for p in recs:
             by_club.setdefault(p["club"], []).append(p)
@@ -468,16 +470,20 @@ def honors(reader, outlet, season, close_step, memory, clubs):
             mine = sorted(by_club)
         else:
             mine = sorted(c for c in by_club if c in outlet["loyal"])
-        if not mine:
+        if not mine and not (outlet["scope"] == "league" and none_n):
             continue
         title = "Tiara" if d["award"] == "tiara" else "Ambassador Tour ring"
         claims = []
         if outlet["scope"] == "league":
-            if d["award"] == "tiara":
+            if not mine:
+                pass
+            elif d["award"] == "tiara":
                 claims.append(fact(f"The {d['year']} Tiara went to {club_name(clubs, mine[0])}: {len(recs)} recipients." if len(by_club) == 1 else f"The {d['year']} Tiara went to {len(recs)} recipients from {len(by_club)} clubs.",
                                    src, [len(recs), len(by_club)]))
             else:
                 claims.append(fact(f"The {d['year']} Ambassador Tour rings went to {len(recs)} recipients from {len(by_club)} clubs.", src, [len(recs), len(by_club)]))
+            if none_n:
+                claims.append(fact(f"{none_n} of the {len(everyone)} {d['year']} {title} recipients had no club on record.", src, [None, none_n]))
         else:
             for c in mine:
                 ps = sorted(by_club[c], key=lambda p: (p.get("id") is None, p.get("id") or 0, p.get("name") or ""))      # players first; staff entries carry a role and no id

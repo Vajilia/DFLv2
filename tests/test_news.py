@@ -212,10 +212,13 @@ class Traceability(unittest.TestCase):
                         row = next(r for r in JOURNAL.rows if r["kind"] == "award" and r["step"] == s["step"] and r["data"]["award"] == s["award"])
                         self.assertLessEqual(row["step"], it["step"])
                         recs = row["data"]["recipients"]
-                        if isinstance(c["vals"][0], str):
+                        if c["vals"][0] is None:
+                            self.assertEqual(c["vals"][1], len([p for p in recs if p["club"] is None]))
+                        elif isinstance(c["vals"][0], str):
                             self.assertEqual(c["vals"][1], len([p for p in recs if p["club"] == c["vals"][0]]))
                         else:
-                            self.assertEqual(c["vals"], [len(recs), len({p["club"] for p in recs})])
+                            clubbed = [p for p in recs if p["club"] is not None]
+                            self.assertEqual(c["vals"], [len(clubbed), len({p["club"] for p in clubbed})])
                         got = c["vals"]
                     elif s["t"] == "item":
                         ref = by_id[s["id"]]
