@@ -21,12 +21,13 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 from dflnews import archive as A  # noqa: E402
 from dflnews import pipeline as PL  # noqa: E402
 from dflnews import profiles as P  # noqa: E402
+from dflnews import source as S  # noqa: E402
 from dflsite import journal as J  # noqa: E402
 
 
 def generate(journal_path, out, seasons=None):
-    j = J.load(journal_path)
-    have = sorted({r["season"] for r in j.rows if r["kind"] == "game"})
+    j = S.FileSource(journal_path)                                  # read from the file: memory does not grow with the number of seasons
+    have = sorted({r["season"] for r in j.game_stubs()})
     closes = tuple(s for s in have if seasons is None or s <= seasons)
     if os.path.exists(out):
         raise SystemExit(f"{out} already exists; a narrative archive is append-only and is never regenerated in place")

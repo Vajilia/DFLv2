@@ -38,3 +38,24 @@ class Feeder:
         self.count += len(new)
         self.horizon = horizon
         return len(new)
+
+    def advance_file(self, src_path, horizon):
+        """As `advance`, from a journal file: the rows are copied by SQL, never decoded. The rows are the same bytes `advance` would write."""
+        J.check_step(horizon)
+        if self.horizon is not None and horizon < self.horizon:
+            raise J.JournalError(f"horizon {horizon} is earlier than the slice's {self.horizon}")
+        db = sqlite3.connect(self.path)
+        try:
+            db.execute("ATTACH DATABASE ? AS src", (src_path,))
+            first = db.execute("SELECT MIN(n) FROM src.journal WHERE n > ? AND step <= ?", (self.count, horizon)).fetchone()[0]
+            if first is not None and first != self.count + 1:
+                raise J.JournalError("the journal is not a prefix-extension of the slice")
+            cur = db.execute("INSERT INTO main.journal SELECT n, step, kind, season, body FROM src.journal WHERE n > ? AND step <= ? ORDER BY n", (self.count, horizon))
+            added = cur.rowcount
+            db.commit()
+            db.execute("DETACH DATABASE src")
+        finally:
+            db.close()
+        self.count += added
+        self.horizon = horizon
+        return added

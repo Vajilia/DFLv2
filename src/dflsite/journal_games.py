@@ -87,19 +87,22 @@ def round_of(rec):
     return rec["kind"] if rec["kind"] in ("bowl", "coronation") else None
 
 
+def game_row(rec, teams, ident, maps, feed_id=None):
+    """-> (step, gid, data, season) for one decoded archive game."""
+    step = step_of(rec, maps)
+    box = S.box_score(rec, teams, ident, feed_id(rec) if feed_id else S.slug(rec["gid"]))
+    S.check_public(box)
+    data = {"gid": rec["gid"], "game_kind": rec["kind"], "stat_group": box["stat_group"], "home": _side(box, "home"),
+            "away": _side(box, "away"), "final": box["final"], "periods": box["periods"], "box": box}
+    rnd = round_of(rec)
+    if rnd:
+        data["round"] = rnd
+    return step, rec["gid"], data, rec["season"]
+
+
 def from_archive_games(records, teams, ident, maps, feed_id=None):
     """-> Journal of game rows in step order. `teams`: {city: {"abbr","name","colors"}}; `ident`: {pid: {"name","pos"}}."""
-    staged = []
-    for rec in records:
-        step = step_of(rec, maps)
-        box = S.box_score(rec, teams, ident, feed_id(rec) if feed_id else S.slug(rec["gid"]))
-        S.check_public(box)
-        data = {"gid": rec["gid"], "game_kind": rec["kind"], "stat_group": box["stat_group"], "home": _side(box, "home"),
-                "away": _side(box, "away"), "final": box["final"], "periods": box["periods"], "box": box}
-        rnd = round_of(rec)
-        if rnd:
-            data["round"] = rnd
-        staged.append((step, rec["gid"], data, rec["season"]))
+    staged = [game_row(rec, teams, ident, maps, feed_id) for rec in records]
     staged.sort(key=lambda t: (t[0], t[1]))
     j = J.Journal()
     for step, _, data, season in staged:

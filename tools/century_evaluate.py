@@ -20,15 +20,38 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+_LAUNCH = ("import resource,subprocess,sys,json;"
+           "p=subprocess.run([sys.executable,'-I']+sys.argv[1:],capture_output=True,text=True);"
+           "r=resource.getrusage(resource.RUSAGE_CHILDREN);"
+           "sys.stdout.write(json.dumps({'code':p.returncode,'cpu':r.ru_utime+r.ru_stime,'rss_mb':r.ru_maxrss/1024,'out':p.stdout,'err':p.stderr[-300:]}))")
+
+
 def step(name, argv, rec):
+    """Run one tool as its own niced process; the launcher reports that child's own CPU and peak memory (not a running maximum)."""
     t0 = time.time()
-    p = subprocess.Popen(["nice", "-n", "19", sys.executable, "-I", *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    out, err = p.communicate()
-    code = p.returncode
-    import resource
-    ru = resource.getrusage(resource.RUSAGE_CHILDREN)
-    rec[name] = {"seconds": round(time.time() - t0, 1), "exit": code, "child_cpu_s_cumulative": round(ru.ru_utime + ru.ru_stime, 1), "peak_child_rss_mb_so_far": round(ru.ru_maxrss / 1024, 1), "stderr_tail": err[-300:] if code else ""}
-    return out
+    p = subprocess.run(["nice", "-n", "19", sys.executable, "-I", "-c", _LAUNCH, *argv], capture_output=True, text=True)
+    r = json.loads(p.stdout)
+    rec[name] = {"seconds": round(time.time() - t0, 1), "exit": r["code"], "cpu_s": round(r["cpu"], 1), "peak_rss_mb": round(r["rss_mb"], 1), "stderr_tail": r["err"] if r["code"] else ""}
+    return r["out"]
+
+
+def journal_isolation(path):
+    """Chronological sanity of a built journal: every award is for the calendar year of the season it is filed under (the honors module answers for the latest year unless it is told the year), and nothing is filed
+    under a season the journal does not have. Returns counts of violations (all must be 0)."""
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        first_year = None
+        bad_year = bad_step = 0
+        seasons = {r[0] for r in db.execute("SELECT DISTINCT season FROM journal WHERE kind = 'game'")}
+        for step, season, body in db.execute("SELECT step, season, body FROM journal WHERE kind = 'award'"):
+            d = json.loads(body)
+            if first_year is None:
+                first_year = d["year"] - season + 1
+            bad_year += d["year"] != first_year + season - 1
+            bad_step += season not in seasons or int(step[1:4]) != season
+        return {"awards_in_wrong_year": bad_year, "awards_in_wrong_season": bad_step}
+    finally:
+        db.close()
 
 
 def du(path):
@@ -73,7 +96,12 @@ def main(argv=None):
     if os.path.exists(journal):
         os.remove(journal)
     if "journal" not in skip:
-        step("journal", [os.path.join(HERE, "build_narrative_journal.py"), "--league", league, "--out", journal, "--through-season", str(seasons)], rec)
+        out = step("journal", [os.path.join(HERE, "build_narrative_journal.py"), "--league", league, "--out", journal, "--through-season", str(seasons)], rec)
+        try:
+            rec["journal"].update({k: v for k, v in json.loads(out).items() if k in ("rows", "games", "transactions", "awards", "identities", "digest")})
+        except ValueError:
+            pass
+        rec["journal"]["isolation"] = journal_isolation(journal)
     if "narrative" not in skip and os.path.exists(journal):
         nd = os.path.join(a.out, "narrative")
         shutil.rmtree(nd, ignore_errors=True)

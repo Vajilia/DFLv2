@@ -65,7 +65,7 @@ def build(league, through=None, scratch=None):
             docs = []
             for s in range(1, n_seasons + 1):
                 for part in honors.PARTS:
-                    d = honors.build_part(u, part, s, teams)
+                    d = honors.build_part(u, part, s, teams, year=first + s - 1)
                     if d.get("status") == "recorded":
                         docs.append(d)
             hon = J.from_honors_docs(docs)
@@ -101,14 +101,120 @@ def build(league, through=None, scratch=None):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
+def build_to_file(league, out, through=None, scratch=None):
+    """The same journal as `build` + `J.save`, written row by row so memory does not grow with the number of seasons (the games are decoded one at a time, twice: once for the
+    step and the player ids, once to write). -> summary with the same fields as `build`. Row order, numbering and digest are identical to `build`."""
+    import hashlib
+    import heapq
+    import sqlite3
+    if os.path.exists(out):
+        raise SystemExit(f"{out} already exists")
+    t0 = time.time()
+    own = scratch is None
+    scratch = scratch or tempfile.mkdtemp(prefix="narr_journal_")
+    try:
+        copy = os.path.join(scratch, "league.db")
+        persist.backup(league, copy)
+        r = persist.Runner.open(copy, heal=False, with_archive=False)
+        try:
+            u, meta = r.u, r.meta
+            events = list(u.world.L.events)
+            last_year = max((e["year"] for e in events), default=2000)
+            teams = teams_of(u, last_year)
+            look = honors._Lookup(u, teams)
+            abbr = {city: t["abbr"] for city, t in teams.items()}
+
+            def identity(pid):
+                p = look.person(pid)
+                return (p["name"], p.get("pos")) if p.get("name") else None
+
+            seasons = sorted({e["year"] for e in events})
+            first = seasons[0] if seasons else 2000
+            n_seasons = len(seasons) if through is None else min(through, len(seasons))
+            if through is not None:
+                events = [e for e in events if e["year"] - first + 1 <= n_seasons]
+            tx = J.from_ledger_events(events, abbr, identity, base_year=first)
+            docs = []
+            for s in range(1, n_seasons + 1):
+                for part in honors.PARTS:
+                    d = honors.build_part(u, part, s, teams, year=first + s - 1)
+                    if d.get("status") == "recorded":
+                        docs.append(d)
+            hon = J.from_honors_docs(docs)
+            arch_path = persist._resolve_archive(league, meta["archive"]["file"]) if meta.get("archive") else None
+            if arch_path is None:
+                raise SystemExit("this league has no archive: there are no games to build a journal from")
+        finally:
+            r.close()
+        t1 = time.time()
+        maps = JG.week_maps(os.path.join(os.path.dirname(HERE), "data", "season1"))
+        adb = sqlite3.connect("file:%s?mode=ro" % arch_path, uri=True)
+        try:
+            gids = [g for (g,) in adb.execute("SELECT game_id FROM games WHERE season <= ? ORDER BY seq, game_id", (n_seasons,))]
+            ident, staged = {}, []
+            for gid, z in adb.execute("SELECT game_id, payload FROM games WHERE season <= ?", (n_seasons,)):
+                rec = json.loads(zlib.decompress(z))
+                for pid in rec.get("players", {}):
+                    pid = int(pid)
+                    if pid not in ident:
+                        got = identity(pid)
+                        ident[pid] = {"name": got[0] if got else None, "pos": got[1] if got else None}
+                staged.append((JG.step_of(rec, maps), gid))
+            staged.sort()
+
+            def game_rows():
+                for step, gid in staged:
+                    (z,) = adb.execute("SELECT payload FROM games WHERE game_id = ?", (gid,)).fetchone()
+                    rec = json.loads(zlib.decompress(z))
+                    st, _, data, season = JG.game_row(rec, teams, ident, maps, feed_id=lambda rr: P.feed_id_for(rr["gid"], gids))
+                    yield {"step": st, "kind": "game", "season": season, "data": data}
+
+            sources = [iter(tx.rows), game_rows(), iter(hon.rows)]
+            merged = heapq.merge(*[((r_["step"], i, r_) for r_ in src) for i, src in enumerate(sources)], key=lambda t: (t[0], t[1]))
+            db = sqlite3.connect(out)
+            counts = {"game": 0, "transaction": 0, "award": 0, "identity": 0}
+            h, n, last = hashlib.sha256(), 0, None
+            h.update(b"[")
+            try:
+                db.execute(J.SCHEMA)
+                batch = []
+                for step, _, row in merged:
+                    n += 1
+                    full = {"n": n, "step": row["step"], "kind": row["kind"], "season": row["season"], "data": row["data"]}
+                    J.check_row(full)
+                    if last is not None and step < last:
+                        raise J.JournalError(f"step {step} is earlier than the journal's last step {last}")
+                    last = step
+                    counts[row["kind"]] = counts.get(row["kind"], 0) + 1
+                    if n > 1:
+                        h.update(b",")
+                    h.update(json.dumps(full, sort_keys=True, separators=(",", ":")).encode())
+                    batch.append((n, full["step"], full["kind"], full["season"], json.dumps(full["data"], sort_keys=True, separators=(",", ":"))))
+                    if len(batch) >= 2000:
+                        db.executemany("INSERT INTO journal VALUES (?,?,?,?,?)", batch)
+                        batch = []
+                if batch:
+                    db.executemany("INSERT INTO journal VALUES (?,?,?,?,?)", batch)
+                db.commit()
+            finally:
+                db.close()
+            h.update(b"]")
+        finally:
+            adb.close()
+        return {"seasons": n_seasons, "games": counts["game"], "transactions": counts["transaction"], "awards": counts["award"], "identities": counts["identity"], "rows": n,
+                "digest": h.hexdigest(), "seconds": {"league": round(t1 - t0, 1), "games": round(time.time() - t1, 1), "total": round(time.time() - t0, 1)}}
+    finally:
+        if own:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--league", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--through-season", type=int)
     a = ap.parse_args(argv)
-    journal, summary = build(a.league, a.through_season)
-    J.save(journal, a.out)
+    summary = build_to_file(a.league, a.out, a.through_season)
     print(json.dumps(summary, sort_keys=True))
     return 0
 

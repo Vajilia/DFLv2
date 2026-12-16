@@ -38,14 +38,18 @@ def main(argv=None):
     ident = {pid: {"name": r["name"], "pos": r["pos"]} for pid, r in roster.items()}
     db = ro(a.archive)
     try:
-        rows = db.execute("SELECT game_id, seq, payload FROM games WHERE seq <= ? ORDER BY seq, game_id", (events,)).fetchall()
+        gids = [g for (g,) in db.execute("SELECT game_id FROM games WHERE seq <= ? ORDER BY seq, game_id", (events,))]
+        if a.identities:
+            last = db.execute("SELECT MAX(season) FROM games WHERE seq <= ?", (events,)).fetchone()[0] or 0
+            ident = J.merge_public_identities(ident, J.identities_from_file(a.identities), last)
+
+        def games():                                       # one decoded game at a time: memory does not grow with the number of seasons
+            for gid, z in db.execute("SELECT game_id, payload FROM games WHERE seq <= ? ORDER BY seq, game_id", (events,)):
+                yield json.loads(zlib.decompress(z)), P.feed_id_for(gid, gids)
+
+        files, summary = S.build_release(games(), teams, ident, league_id, events)
     finally:
         db.close()
-    gids = [r[0] for r in rows]
-    games = [(json.loads(zlib.decompress(z)), P.feed_id_for(gid, gids)) for gid, _, z in rows]
-    if a.identities:
-        ident = J.merge_public_identities(ident, J.identities_from_file(a.identities), max((g[0]["season"] for g in games), default=0))
-    files, summary = S.build_release(games, teams, ident, league_id, events)
     os.makedirs(a.out, exist_ok=True)
     rel = S.publish_release(a.out, files, events, league_id, keep=a.keep)
     print(json.dumps(dict(summary, release=rel, feed_events=events, seconds=round(time.time() - t0, 2))))

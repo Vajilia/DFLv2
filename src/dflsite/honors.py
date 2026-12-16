@@ -121,20 +121,22 @@ def _base(kind, season, year, status, note, **extra):
     return d
 
 
-def build_part(universe, part, season, teams, rules=None):
-    """One public honors document from the finished league `universe` (a private copy opened read-only in effect). `teams`: {city: {"abbr", "name"}}."""
+def build_part(universe, part, season, teams, rules=None, year=None):
+    """One public honors document from the finished league `universe` (a private copy opened read-only in effect). `teams`: {city: {"abbr", "name"}}.
+    `year`: the calendar year the document is for. Left out, it is the league's latest recorded year (the live broadcast). A journal of a PAST season must pass that season's own
+    year: without it every season would show the latest year's recipients and entrants."""
     if part not in PARTS:
         raise HonorsError("unknown part " + part)
     w = universe.world
     look = _Lookup(universe, teams)
     rules = rules or {}
     if part == "rings":
-        return _rings(w, look, season, teams, universe)
+        return _rings(w, look, season, teams, universe, year)
     if part == "tiara":
-        return _tiara(w, look, season, universe)
+        return _tiara(w, look, season, universe, year)
     if part == "halls":
-        return _halls(w, look, season, universe, rules)
-    return _fan(w, look, season, universe, rules)
+        return _halls(w, look, season, universe, rules, year)
+    return _fan(w, look, season, universe, rules, year)
 
 
 def _latest(table):
@@ -142,15 +144,17 @@ def _latest(table):
     return max(years) if years else None
 
 
-def _rings(w, look, season, teams, universe):
-    year = _latest(w.rings)
+def _rings(w, look, season, teams, universe, year=None):
+    year = _latest(w.rings) if year is None else year
+    if year is not None and not any(year in ys for ys in w.rings.values()):
+        year = None
     if year is None:
         return _base("rings", season, None, "not_recorded", "No Tour Ring is recorded for this season.", recipients=[], counts={"players": 0, "staff": 0},
                      unavailable=[{"field": "recipients", "reason": "no ring is recorded in the league"}])
     pids = sorted(p for p, ys in w.rings.items() if year in ys)
     people = [look.person(p) for p in pids]
     side = None
-    for conf, rec in sorted(w.bowl_final.items()):
+    for conf, rec in (sorted(w.bowl_final.items()) if year == _latest(w.rings) else ()):         # only the latest Bowl's roster is held: an older side is not guessed
         if sum(1 for p in pids if p in set(rec["roster"])) > len(pids) // 2:
             side = "%s All-Stars" % conf
     players = _sorted([p for p in people if "id" in p])
@@ -159,8 +163,10 @@ def _rings(w, look, season, teams, universe):
                  "and the four Bowl coaches.", side=side, recipients=players + staff, counts={"players": len(players), "staff": len(staff)})
 
 
-def _tiara(w, look, season, universe):
-    year = _latest(w.tiaras)
+def _tiara(w, look, season, universe, year=None):
+    year = _latest(w.tiaras) if year is None else year
+    if year is not None and not any(year in ys for ys in w.tiaras.values()):
+        year = None
     if year is None:
         return _base("tiara", season, None, "not_recorded", "No Tiara is recorded for this season.", recipients=[], counts={"players": 0, "staff": 0},
                      unavailable=[{"field": "recipients", "reason": "no Tiara is recorded in the league"}])
@@ -189,8 +195,8 @@ def _scope(look, scope):
     return {"level": "club", "club": look.abbr(scope[1])}
 
 
-def _halls(w, look, season, universe, rules):
-    year = _latest(w.tiaras)
+def _halls(w, look, season, universe, rules, year=None):
+    year = _latest(w.tiaras) if year is None else year
     need = rules.get("hall_min_seasons")
     rule = ("A player is eligible for the halls with a Tiara and %s credited seasons (a season with an active-list or Tour appearance counts once)."
             % (int(need) if need is not None else "the required number of"))
@@ -210,12 +216,15 @@ def _halls(w, look, season, universe, rules):
                               {"field": "staff halls", "reason": "staff hold Tiaras but have no halls yet"}])
 
 
-def _fan(w, look, season, universe, rules):
-    year = _latest(w.tiaras)
+def _fan(w, look, season, universe, rules, year=None):
+    fixed_year = year is not None
+    year = _latest(w.tiaras) if year is None else year
     if not w.hall["fan"] or year is None:
         return _base("fan_entrant", season, year, "none", "No fan entrant this season: the ranked-choice vote needs an eligible player (a Tiara and the required credited seasons) "
                      "who is not already in the league hall.", entrant=None)
     last = [e for e in w.hall["log"] if e["kind"] == "fan"]
+    if year is not None and fixed_year:
+        last = [e for e in last if e["year"] == year]
     if not last or last[-1]["year"] != year:
         return _base("fan_entrant", season, year, "none", "No fan entrant was recorded for this season.", entrant=None)
     p = look.person(last[-1]["pid"])
