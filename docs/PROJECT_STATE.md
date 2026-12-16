@@ -364,3 +364,15 @@ Stage 2 (48 fresh paired seeds, 8 years) finished and was analysed alone as inde
 ## Update 2026-12-12 (late evening): Sacramento advantage withdrawn; GM mode recorded as a future objective
 
 Per the owner (full text in `docs/OWNER_DECISIONS_2026-12-10.md`): no franchise-specific competitive advantage will be developed, tested or adopted; Sacramento plays under the same rules as every franchise. Research and experimental branches are kept for history and never merged. **Future objective (not started): an interactive GM mode** for Sacramento, to be discussed with the owner (information privileges, scouting accuracy, human participation) before any design. Active work: the 100-season benchmark, narrative architecture, animated viewer, outstanding validation requirements. Earlier "Sacramento scouting study" and "preparation" rows are historical.
+
+
+## Update 2026-12-16 (reconciliation, integration, century benchmark resumed)
+
+Reconciled: remote branch heads equal the local ones; no new activity on the validation line; the benchmark files passed integrity checks; the century benchmark resumed from its last closed season and is running alone (about 39 of 100 seasons; interrupted several times by environment restarts, no recorded season lost). Sacramento advantage work is discontinued; GM mode is a future objective, not started.
+
+| Item | State |
+|---|---|
+| Narrative on a real 35-season spatial league | **Done**: 63,164 stories, 11 outlets, 197 s. Two defects found on real data and fixed (recipients with no club; remaining superlinear memory cost, 874 s to 197 s, output byte-identical). Isolation suite passes on a 10-season slice. |
+| Integration run (journal, narrative, feed, playback, browser) on the real league | Works; findings and roadmap in `docs/INTEGRATION_ROADMAP_2026-12-16.md` (late playback export loses names; harness false positive; restarts) |
+| Century benchmark | Running; the full evaluation and the century narrative validation follow its completion |
+| Gated | Baseline validation (owner's other assistant); draft-history recording; no merge, deploy, purchase or permanent viewing league without the owner |

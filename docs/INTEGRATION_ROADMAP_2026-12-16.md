@@ -1,0 +1,51 @@
+# Integration findings and roadmap to a privately hosted viewing experience (2026-12-16)
+
+Sanitized: no hosts, ids or private evidence. Nothing here was deployed, merged or bought. The league used is the disposable spatial benchmark league (seed 970001, never the viewing league).
+
+## 1. What was run together (not in isolation)
+
+One real league (35 closed seasons, 14,000 games, default spatial engine) was taken through the whole private chain, read-only on the league files:
+
+| Step | Result |
+|---|---|
+| Journal from the real league (`tools/build_narrative_journal.py`) | 36 s for all 35 seasons (180,701 rows, 26,389 identities); 12 s for 10 seasons |
+| Eleven-outlet narrative over all 35 seasons | **63,164 stories** (43,198 recaps, 8,438 weeklies, 7,993 trades, 1,400 calls and 1,400 resolutions, 735 honors), 193 MB archive. 874 s before the fixes below, **197 s after**, byte-identical output |
+| Isolation, memory, regeneration suite on a 10-season slice of this league (`tests/test_news_long.py`) | **6 of 6 pass** (177 s), the same result as on the earlier play-level league |
+| Public feed export (`tools/export_public_feed.py`) at 37 seasons | 59 files, 1.2 MB, 2.2 s, 325 MB peak memory: does not grow with history |
+| Playback export of 20 games from season 30 | 593 KB raw and 162 KB gzipped per game, 0.12 s per game: matches the 25-season measurement |
+| Browser on that feed and playback (Chromium): home, standings, history, playoffs, schedule, a season-30 game replay | All render, no script errors; the only failed request was the status file, which this export had switched off |
+
+## 2. Defects and findings
+
+| # | Finding | State |
+|---|---|---|
+| F1 | **Honors desk crashed on real data.** Real leagues record some Tiara and Tour-ring recipients with no club; the synthetic leagues never did. Fixed (the league desk reports them as "no club on record"; club desks never mention them); regression test `tests/test_news_honors_noclub.py` | Fixed, pushed |
+| F2 | **Narrative generation was still superlinear.** The main process decoded every open call again at every game (7 million JSON decodes at 20 seasons). `Archive.memory` now decodes each call once. Output is byte-identical on 20 and 35 seasons; 35 seasons 874 s to 197 s. Remaining growth is mild (about n^1.4); a 100-season generation is expected at roughly 15 minutes | Fixed, pushed; to be measured at 100 |
+| F3 | **Replays exported long after the game lose player names** (they show "player 23424"). Playback files take names from the current public rosters, and players who have left are not named; files cannot be re-made from the archive. This is by design when a game is exported at broadcast time, but it means **export must happen when the game is published, never as a later batch**. The journal does hold public identities (name, position), so a late export could be made complete if it were ever wanted; that is a format decision, not made | Recorded; no change |
+| F4 | **Benchmark harness false positive.** `contaminated` compares the one-minute load average at the start of a season with 0.5, but the average still contains the previous season's own run (about 1.0). Seasons flagged this way had CPU time about 99% of wall time, i.e. were clean | Harness left unchanged during the run (provenance); clean seasons are classified by the CPU-to-wall ratio. Fix after the run |
+| F5 | **The cloud environment restarts between sessions and sometimes within one**, which ends background jobs. The benchmark has lost no recorded season to it (each season is committed whole; the database passed `quick_check` after the last restart), but it only advances while a session is active | Mitigation: relaunch from the checkpoint each time. Open question for the owner (compute options B and C in `COMPUTE_OPTIONS_2026-12-10.md`) |
+
+## 3. Dependencies and conflicts still open
+
+* **Baseline validation (candidate 5)** is being run by the owner's other assistant. Nothing in this branch changes the candidate. Gated by it: draft-history recording, ledger changes, anything merged.
+* **Franchise artwork and outlet names** are the owner's. All viewer and narrative work runs on temporary assets and placeholder outlet identities; shared functionality is not blocked.
+* **Open owner decisions:** whether Tour and Bowl games count in career totals; where and how the private site is hosted (any purchase needs his explicit authorization).
+* **Architecture conflicts found:** (a) immutable playback files versus late export (F3); (b) the broadcast builder's whole-season daemon is not yet wired to delayed announcements and dependent reveals, so an unattended whole-season broadcast is not ready (`docs/BROADCAST_PLAN.md`); (c) the browser preview built on the older repository uses overall ratings that the public feed forbids, so it was rebuilt, not ported.
+* **Draft history is not recorded by the league**, so no draft story can exist yet and none is faked.
+
+## 4. Bottlenecks (measured)
+
+* Generation: about 11 minutes a season on one core, steady; one league cannot use the second core. 100 seasons is about 17 hours of continuous running.
+* Storage for 100 seasons (estimate, 25-season trend): archive about 14.5 GB, league file 1 to 1.5 GB, playback 7 GB gzipped (24 GB raw), narrative archive about 0.6 GB, feeds under 1 GB. This machine has about 54 GB free.
+* Backup 7.5 minutes and restore 15 minutes at 3.8 GB; expect about four times that at 15 GB (to be measured at 100 seasons).
+
+## 5. Roadmap
+
+1. **Finish the century benchmark** (running; resumable). Then measure every item the owner listed on the finished league: generation, growth, continuity, statistical consistency, narrative generation, playback export, backup and restore, broadcast publication scalability.
+2. **Century narrative validation** on the finished league: the full isolation, regeneration, memory, repetition and premature-disclosure suite.
+3. **Integration rehearsal in a fresh isolated league** using the broadcast builder end to end: export playback at game time, publish through the supervisor, watch with two games switching, with names intact.
+4. **Resolve baseline validation** (owner's other assistant), then request approval for the gated recording changes (draft history) and revalidate.
+5. **Private hosting design** for the owner's decision: options and costs presented before anything is bought; the site is static files behind the existing deployment scripts.
+6. **Art integration** when the owner's franchise artwork exists (the asset manifest already has an approval gate and functional fallbacks).
+7. **Only after the owner's explicit authorization:** generate the permanent viewing league.
+8. **Future objective (not started, by the owner's instruction):** interactive GM mode for Sacramento. Sacramento plays under the same rules as every franchise; the earlier advantage research is archived and not part of the engine.

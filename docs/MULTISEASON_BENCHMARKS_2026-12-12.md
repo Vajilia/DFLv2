@@ -45,3 +45,11 @@ Tool: `tools/benchmark_seasons.py` (resumable; durable `league_store.py` path; p
 ## Narrative generation cost (rough, from the synthetic league; NOT a measurement on the benchmark league)
 
 The narrative layer has no feed from the benchmark league yet (the journal builder for real multiseason leagues is not part of this benchmark), so this uses the test league of `tests/synth_league.py`: 2 seasons of 8 weeks, 384 games, all 11 outlets. Generation took 15 seconds (0.04 s per game), produced 2,036 stories and a 6 MB archive. Scaled to a 400-game season that is about 16 seconds and about 3 MB a season, so **about 30 minutes and about 0.3 GB for 100 seasons**. Real box scores, longer seasons and richer memory will cost more; treat this as a lower bound and re-measure when a real-league journal exists.
+
+
+## Resume record and harness note (2026-12-16)
+
+* The 100-season run has been interrupted by environment restarts several times (the last recorded closed season is kept each time; `quick_check` was ok on both files after the latest restart). It resumes with `run100.sh` from the last closed season. Closed seasons are never redone; the partly done season is finished by the resumed call and is excluded from timing means.
+* Season time is about 11 minutes (CPU time about 99% of wall time). At about season 39 the archive is about 5.5 GB.
+* **Harness false positive.** `contaminated` is set when the one-minute load average at the start of a season exceeds 0.5, but that average still contains the previous season's own run (about 1.0), so most seasons were flagged although they ran alone. The harness is left as it is during the run so every season is produced by the same revision; clean seasons are identified by CPU time at least 0.9 of wall time. Fix after the run.
+* Real-league narrative generation is now measured (35 seasons, 197 s, see `NARRATIVE_ENGINE.md`); the earlier "not measured" entry is superseded.

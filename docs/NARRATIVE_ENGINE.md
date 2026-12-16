@@ -44,3 +44,13 @@ Game rows carry a `round` (`wild_card`, `divisional`, `conference`, `bowl`, `cor
 ## Scaling defect found and fixed (2026-12-12)
 
 A 10-season generation took 57 minutes (about 3 minutes per season at the start, 6 at the end) and profiling a 4-season run showed why: 97 percent of the time was the pipeline asking the archive for each outlet's memory before every segment, and `Archive.memory` decoded **every** item the outlet had ever published (recaps included) to find the few calls, resolutions and weekly seasons it needs. Cost therefore grew with the square of the history. `Archive.memory` now reads only predictions and resolutions in full and the distinct seasons of weekly stories, and the archive has an index on (outlet, kind, step) (an index only: no item is touched). **Output is byte-identical** (the narrative digest of the same 4-season real journal is `f3e86438...` before and after) and the 4-season run went from 430 s to 15 s; the synthetic suite from about 150 s to 30 s. At 100 seasons narrative generation is now roughly linear in the history.
+
+
+## Real spatial league, 35 seasons (2026-12-16)
+
+The narrative was run over the real disposable spatial benchmark league (35 closed seasons, 14,000 games): 63,164 stories from 11 outlets, 193 MB archive. Two defects surfaced only on real data and are fixed:
+
+* **Recipients with no club.** Real leagues record some Tiara and Tour-ring recipients with no club. The honors desk sorted clubs and crashed on the missing one. The league desk now says how many recipients had no club on record; club desks never mention them. `tests/test_news_honors_noclub.py`.
+* **Remaining superlinear cost.** `Archive.memory` decoded every call of an outlet again at every game. It now decodes each call once (items are append-only with non-decreasing steps, so any horizon is a prefix). Output is byte-identical (same digest at 20 and 35 seasons); 35 seasons went from 874 s to 197 s (both with the benchmark running alongside).
+
+The isolation, memory, regeneration and repetition suite (`tests/test_news_long.py`) passes on a 10-season slice of this league.
