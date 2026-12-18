@@ -53,11 +53,11 @@ def build(league, through=None, scratch=None, ledger=None, frozen=None):
             abbr = {city: t["abbr"] for city, t in teams.items()}
 
             def identity(pid):
+                if ledger is not None and pid in ledger["people"]:                 # captured at an earlier year close (tools/identity_ledger.py): the name and position a row first showed are kept
+                    return ledger["people"][pid]
                 p = look.person(pid)
                 if p.get("name"):
                     return (p["name"], p.get("pos"))
-                if ledger is not None and pid in ledger["people"]:                 # captured while the card existed (tools/identity_ledger.py)
-                    return ledger["people"][pid]
                 return None
 
             seasons = sorted({e["year"] for e in events})
@@ -131,11 +131,11 @@ def build_to_file(league, out, through=None, scratch=None, ledger=None, frozen=N
             abbr = {city: t["abbr"] for city, t in teams.items()}
 
             def identity(pid):
+                if ledger is not None and pid in ledger["people"]:                 # captured at an earlier year close (tools/identity_ledger.py): the name and position a row first showed are kept
+                    return ledger["people"][pid]
                 p = look.person(pid)
                 if p.get("name"):
                     return (p["name"], p.get("pos"))
-                if ledger is not None and pid in ledger["people"]:                 # captured while the card existed (tools/identity_ledger.py)
-                    return ledger["people"][pid]
                 return None
 
             seasons = sorted({e["year"] for e in events})

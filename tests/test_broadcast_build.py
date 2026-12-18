@@ -75,6 +75,55 @@ class HonorsAuthority(unittest.TestCase):
             self.BB.committed_honors(self.P, {'honors': {}, 'honors_digest': {}})
 
 
+class LedgerGate(unittest.TestCase):
+    """The identity ledger is trusted only when sound and when its years are exactly the committed year closes (tools/broadcast_build.load_ledger)."""
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import broadcast_build as BB
+        import identity_ledger as IL
+        from unittest import mock
+        self.BB, self.IL = BB, IL
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        st = os.path.join(self.tmp.name, 'store')
+        self.P = {'store': st, 'identity': os.path.join(st, 'identity'), 'season_n': 1}
+        os.makedirs(self.P['identity'])
+        self.path = os.path.join(self.P['identity'], 'ledger.sqlite')
+        players = [(i, 'Player %d' % i, 'QB') for i in range(1, 30)]
+        staff = [('Club', 'head_coach', 900, 'Coach A')]
+        for year in (2000, 2001):
+            with mock.patch.object(IL, 'read_league', lambda _l, _s=None, y=year: (y, players, staff, True, [], [(1, 'Club')])):
+                IL.snapshot('x', self.path)
+
+    def builds(self, years):
+        return {'events': {str(i): {'key': 'year_close', 'identity': {'year': y}} for i, y in enumerate(years, 1)}}
+
+    def test_exactly_the_committed_years_are_accepted_and_the_current_one_counts(self):
+        self.assertEqual(self.BB.load_ledger(self.P, self.builds([2000, 2001]))['years'], [2000, 2001])
+        self.assertEqual(self.BB.load_ledger(self.P, self.builds([2000]), {'year': 2001})['years'], [2000, 2001])
+
+    def test_a_year_the_broadcast_has_not_reached_or_a_missing_year_stops_the_builder(self):
+        with self.assertRaises(SystemExit) as c:
+            self.BB.load_ledger(self.P, self.builds([2000]))                       # 2001 is in the ledger but its year close is not committed
+        self.assertIn('2001', str(c.exception))
+        with self.assertRaises(SystemExit):
+            self.BB.load_ledger(self.P, self.builds([2000, 2001, 2002]))           # a committed year close the ledger lacks
+
+    def test_a_truncated_or_altered_ledger_stops_the_builder_and_a_missing_one_does_too(self):
+        import sqlite3
+        db = sqlite3.connect(self.path)
+        db.execute('DELETE FROM roster WHERE year = 2000')
+        db.commit()
+        db.close()
+        with self.assertRaises(SystemExit) as c:
+            self.BB.load_ledger(self.P, self.builds([2000, 2001]))
+        self.assertIn('not sound', str(c.exception))
+        os.unlink(self.path)
+        with self.assertRaises(SystemExit):
+            self.BB.load_ledger(self.P, self.builds([2000, 2001]))
+        self.assertIsNone(self.BB.load_ledger(self.P, self.builds([])))
+
+
 class JournalAcrossEvents(unittest.TestCase):
     """The journal is built after every event. Its row order is by STEP (chronology), but the broadcast's event order is not the step order: the first Tour round is broadcast after
     the first week yet sits on that week's Saturday night, before the week's Sunday games. So a later event can add rows in front of rows that are already public: the journal after

@@ -54,6 +54,52 @@ class Ledger(unittest.TestCase):
         import identity_ledger as IL
         self.assertEqual(len(IL.load(self.led)["roster"]), sum(per_year.values()))
 
+    def copy_ledger(self, name):
+        dst = os.path.join(self.d, name)
+        shutil.copyfile(self.led, dst)
+        return dst
+
+    def test_a_sound_ledger_verifies_and_a_truncated_or_altered_year_does_not(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import identity_ledger as IL
+        self.assertEqual(IL.verify(self.led), [])
+        cases = {
+            "staff": "DELETE FROM staff WHERE year = 2001 AND rowid IN (SELECT rowid FROM staff WHERE year = 2001 LIMIT 5)",
+            "roster": "DELETE FROM roster WHERE year = 2000 AND rowid IN (SELECT rowid FROM roster WHERE year = 2000 LIMIT 50)",
+            "people": "DELETE FROM person WHERE first_year = 2001 AND id IN (SELECT id FROM person WHERE first_year = 2001 LIMIT 3)",
+            "future year altered": "UPDATE person SET name = name || 'x' WHERE first_year = 2001 AND id IN (SELECT id FROM person WHERE first_year = 2001 LIMIT 1)",
+            "early year altered": "UPDATE person SET pos = 'ZZ' WHERE first_year = 2000 AND id IN (SELECT id FROM person WHERE first_year = 2000 LIMIT 1)",
+        }
+        for name, sql in cases.items():
+            path = self.copy_ledger("bad-" + name.replace(" ", "-") + ".sqlite")
+            db = sqlite3.connect(path)
+            self.assertGreater(db.execute(sql).rowcount, 0, name)
+            db.commit()
+            db.close()
+            problems = IL.verify(path)
+            self.assertTrue(problems, "%s must be detected" % name)
+
+    def test_a_later_rename_keeps_the_earlier_name_and_is_flagged_not_hidden(self):
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import identity_ledger as IL
+        path = os.path.join(self.d, "rename.sqlite")
+        year, players, staff, closed, means, roster = IL.read_league(self.league)                       # the league as it is at its second year close
+        victim = players[0]
+        fake = lambda _l, _s=None: (2000, players, staff, True, means, roster)
+        renamed = [(i, ("Renamed Person" if i == victim[0] else n), p) for i, n, p in players]
+        later = lambda _l, _s=None: (2001, renamed, staff, True, means, roster)
+        from unittest import mock
+        with mock.patch.object(IL, "read_league", fake):
+            first = IL.snapshot(self.league, path)
+        with mock.patch.object(IL, "read_league", later):
+            second = IL.snapshot(self.league, path)
+        self.assertEqual(first["conflicts"], 0)
+        self.assertEqual(second["conflicts"], 1)
+        self.assertEqual(IL.load(path)["people"][victim[0]][0], victim[1], "the earlier public name is the one kept")
+        flagged = [x for x in IL.verify(path) if x.startswith("conflict")]
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual([x for x in IL.verify(path) if not x.startswith("conflict")], [], "a flagged rename does not make the ledger unsound")
+
     def test_a_snapshot_is_idempotent_and_append_only(self):
         db = sqlite3.connect(self.led)
         before = db.execute("SELECT COUNT(*), SUM(id) FROM person").fetchone(), db.execute("SELECT COUNT(*) FROM staff").fetchone()

@@ -310,19 +310,45 @@ def capture_identity(P, key):
     year, players, staff, closed, _means, roster = IL.read_league(P["league"])
     if not closed or got["year"] != year or (got["players"], got["staff"]) != (len(players), len(staff)):
         raise SystemExit("identity capture could not be verified for year %s" % year)
+    bad = [x for x in IL.verify(ledger) if not x.startswith("conflict")]
+    if bad:
+        raise SystemExit("identity ledger is not sound after the capture: " + "; ".join(bad))
     d = IL.load(ledger)
-    if year not in d["years"] or any(d["people"].get(i, (None,))[0] != n for i, n, _p in players) or any(d["staff"].get((year, i), (None,))[0] != n for _c, _r, i, n in staff) or any(d["roster"].get((year, i)) != c for i, c in roster):
+    if year not in d["years"] or any(d["people"].get(i, (None,))[0] != n for i, n, _p in players if not conflicts_with(ledger, year, i)) or any(d["staff"].get((year, i), (None,))[0] != n for _c, _r, i, n in staff) or any(d["roster"].get((year, i)) != c for i, c in roster):
         raise SystemExit("identity ledger does not hold the year-%s league it was taken from" % year)
     return got
 
 
-def load_ledger(P):
-    """The identity ledger captured at earlier year closes, or None before the first year close. (Append-only: a person's first record is kept.)"""
+def conflicts_with(ledger, year, pid):
+    """True when the ledger recorded, for this year, that the person already had another name (the earlier name is kept and the difference is reported, not an error)."""
+    import sqlite3
+    db = sqlite3.connect("file:%s?mode=ro" % ledger, uri=True)
+    try:
+        return db.execute("SELECT 1 FROM conflicts WHERE year = ? AND id = ?", (year, pid)).fetchone() is not None
+    finally:
+        db.close()
+
+
+def load_ledger(P, builds=None, current=None):
+    """The identity ledger captured at earlier year closes, or None before the first. It is verified before it is trusted: every year must still hash to the digest recorded when it was
+    captured (a truncated or altered year stops the builder), and the years it holds must be exactly the years whose year-close events were committed (a missing year, or one from a
+    future the broadcast has not reached, stops the builder). Two names for one person are not hidden: the earliest is kept, and the count is reported. `current`: the identity record of
+    the event being built (its year close has captured but not yet committed)."""
     path = os.path.join(P["identity"], "ledger.sqlite")
     if not os.path.exists(path):
+        if builds is not None and current is None and any(ev.get("identity") for r in committed_records(P, builds) for ev in r["events"].values()):
+            raise SystemExit("the identity ledger is missing although a year close was committed")
         return None
     import identity_ledger as IL
-    return IL.load(path)
+    bad = [x for x in IL.verify(path) if not x.startswith("conflict")]
+    if bad:
+        raise SystemExit("identity ledger is not sound: " + "; ".join(bad))
+    d = IL.load(path)
+    if builds is not None:
+        want = sorted([ev["identity"]["year"] for r in committed_records(P, builds) for ev in r["events"].values() if ev.get("identity")] + ([current["year"]] if current else []))
+        if d["years"] != want:
+            raise SystemExit("identity ledger holds years %s but the committed year closes are %s" % (d["years"], want))
+    return d
 
 
 def committed_records(P, builds):
@@ -359,7 +385,7 @@ def committed_honors(P, builds):
     return out
 
 
-def build_journal(P, seq, plan, prev=None, honors_docs=None):
+def build_journal(P, seq, plan, prev=None, honors_docs=None, ledger=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
     simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
 
@@ -374,7 +400,7 @@ def build_journal(P, seq, plan, prev=None, honors_docs=None):
     tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
-    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P), frozen=honors_docs)
+    summary = NJ.build_to_file(P["league"], tmp, ledger=ledger, frozen=honors_docs)
     maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
     base = int(plan.get("event_base", 0))
     below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps, CL.calendar_breaks(os.path.join(ROOT, "data", "season1")))
@@ -516,7 +542,7 @@ def step_one(P, plan, slot_s):
     docs = compute_honors(P, key, plan, teams_of(P, release))
     honors_docs = committed_honors(P, builds)
     honors_docs.update({(int(plan["season"]), part): doc for part, doc in docs.items()})              # this event's documents: the journal and the release are made from the same ones
-    journal = build_journal(P, seq, plan, prev, honors_docs)
+    journal = build_journal(P, seq, plan, prev, honors_docs, load_ledger(P, builds, identity))
     if os.environ.get("DFL_BUILDER_FAULT") == "after_journal":            # fault injection (docs/INTEGRATION_REHEARSAL_DESIGN_2026-12-18.md): killed after the journal file was replaced, before anything was committed
         raise SystemExit("injected fault: stopped after the journal was replaced and before the event was committed")
     t3 = time.time()

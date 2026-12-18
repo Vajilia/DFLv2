@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS staff (year INTEGER NOT NULL, club TEXT NOT NULL, rol
 CREATE INDEX IF NOT EXISTS staff_id ON staff (year, id);
 CREATE TABLE IF NOT EXISTS roster (year INTEGER NOT NULL, id INTEGER NOT NULL, club TEXT NOT NULL, PRIMARY KEY (year, id));
 CREATE TABLE IF NOT EXISTS league_means (year INTEGER NOT NULL, pos TEXT NOT NULL, n INTEGER NOT NULL, mean_ovr REAL NOT NULL, mean_age REAL NOT NULL, PRIMARY KEY (year, pos));
+CREATE TABLE IF NOT EXISTS digest (year INTEGER PRIMARY KEY, sha256 TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS conflicts (year INTEGER NOT NULL, id INTEGER NOT NULL, kept TEXT NOT NULL, seen TEXT NOT NULL, PRIMARY KEY (year, id));
 CREATE TABLE IF NOT EXISTS snapshots (year INTEGER PRIMARY KEY, players INTEGER NOT NULL, staff INTEGER NOT NULL);
 """
 
@@ -66,6 +68,39 @@ def read_league(league, scratch=None):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
+def year_digest(db, year):
+    """sha256 over everything this ledger holds for `year`: the people first seen that year, the staff, the roster and the snapshot counts, in a fixed order. A truncated or altered year changes it."""
+    import hashlib
+    h = hashlib.sha256()
+    for q in ("SELECT id, name, pos FROM person WHERE first_year = ? ORDER BY id", "SELECT club, role, id, name FROM staff WHERE year = ? ORDER BY club, role",
+              "SELECT id, club FROM roster WHERE year = ? ORDER BY id", "SELECT players, staff FROM snapshots WHERE year = ?"):
+        for r in db.execute(q, (year,)):
+            h.update(json.dumps(r, separators=(",", ":")).encode())
+        h.update(b"|")
+    return h.hexdigest()
+
+
+def verify(ledger):
+    """-> a list of problems (empty when sound): a year whose rows no longer hash to what was recorded when it was captured (truncated or altered), a year with no digest, a staff or roster
+    count that exceeds the snapshot's, or a conflict between two names for one person (reported, not hidden: the earliest name is the one every journal row keeps)."""
+    db = sqlite3.connect(f"file:{ledger}?mode=ro", uri=True)
+    out = []
+    try:
+        recorded = dict(db.execute("SELECT year, sha256 FROM digest"))
+        for year, players, staff in db.execute("SELECT year, players, staff FROM snapshots ORDER BY year"):
+            if year not in recorded:
+                out.append("year %d has no digest" % year)
+            elif year_digest(db, year) != recorded[year]:
+                out.append("year %d no longer matches the digest recorded when it was captured" % year)
+            if db.execute("SELECT COUNT(*) FROM staff WHERE year = ?", (year,)).fetchone()[0] != staff:
+                out.append("year %d holds %d staff rows, the snapshot recorded %d" % (year, db.execute("SELECT COUNT(*) FROM staff WHERE year = ?", (year,)).fetchone()[0], staff))
+        for year, i, kept, seen in db.execute("SELECT year, id, kept, seen FROM conflicts ORDER BY year, id"):
+            out.append("conflict: person %d was %r and is %r in year %d (the earlier name is kept)" % (i, kept, seen, year))
+    finally:
+        db.close()
+    return out
+
+
 def snapshot(league, ledger, scratch=None, any_time=False):
     year, players, staff, closed, means, roster = read_league(league, scratch)
     if not closed and not any_time:
@@ -73,15 +108,20 @@ def snapshot(league, ledger, scratch=None, any_time=False):
     db = sqlite3.connect(ledger)
     try:
         db.executescript(SCHEMA)
+        have = dict(db.execute("SELECT id, name FROM person WHERE id IN (%s)" % ",".join(str(i) for i, _n, _p in players)).fetchall()) if players else {}
+        db.executemany("INSERT OR IGNORE INTO conflicts VALUES (?,?,?,?)", [(year, i, have[i], n) for i, n, _p in players if i in have and have[i] != n])
         db.executemany("INSERT OR IGNORE INTO person VALUES (?,?,?,?)", [(i, n, p, year) for i, n, p in players])
         db.executemany("INSERT OR IGNORE INTO staff VALUES (?,?,?,?,?)", [(year, c, r_, i, n) for c, r_, i, n in staff])
         db.executemany("INSERT OR IGNORE INTO roster VALUES (?,?,?)", [(year, i, c) for i, c in roster])
         db.executemany("INSERT OR IGNORE INTO league_means VALUES (?,?,?,?,?)", [(year, pos, n, o, a) for pos, n, o, a in means])
         db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?,?)", (year, len(players), len(staff)))
+        if not db.execute("SELECT 1 FROM digest WHERE year = ?", (year,)).fetchone():
+            db.execute("INSERT INTO digest VALUES (?,?)", (year, year_digest(db, year)))
+        conflicts = db.execute("SELECT COUNT(*) FROM conflicts").fetchone()[0]
         db.commit()
     finally:
         db.close()
-    return {"year": year, "players": len(players), "staff": len(staff)}
+    return {"year": year, "players": len(players), "staff": len(staff), "conflicts": conflicts}
 
 
 def load(ledger):
