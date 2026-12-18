@@ -19,7 +19,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TREES = ("src", "site", "data", "tools", "tests")
 CONTRACT_DOCS = ("docs/PUBLIC_FEED_FORMAT.md", "docs/PUBLIC_PLAYBACK_FORMAT.md", "docs/PUBLIC_STATS_FORMAT.md", "docs/PUBLIC_TRANSACTIONS_FORMAT.md", "docs/PUBLIC_AWARDS_FORMAT.md", "docs/PUBLIC_JOURNAL.md",
-                 "docs/BROADCAST_FRONTEND_CONTRACT.md")
+                 "docs/PUBLIC_STORIES_FORMAT.md", "docs/BROADCAST_FRONTEND_CONTRACT.md")
 
 
 def git(*args):
