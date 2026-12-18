@@ -1,0 +1,72 @@
+"""The identity ledger (tools/identity_ledger.py): written at each year close of a small real league, it is append-only and idempotent, refuses a mid-year league, and lets the
+journal builder name everybody the finished league no longer holds. Runs a disposable play-level league for two years (about 90 s)."""
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def tool(*args):
+    r = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "tools", args[0]), *args[1:]], capture_output=True, text=True, cwd=ROOT)
+    return r.returncode, r.stdout, r.stderr
+
+
+class Ledger(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix="idledger_")
+        cls.league, cls.led = os.path.join(cls.d, "t.dfl"), os.path.join(cls.d, "led.sqlite")
+        assert tool("league_store.py", "init", cls.league, "--seed", "970078", "--play-level")[0] == 0
+        cls.snaps = []
+        for _ in range(2):
+            assert tool("league_store.py", "run", cls.league, "--years", "1")[0] == 0
+            code, out, err = tool("identity_ledger.py", "snapshot", "--league", cls.league, "--ledger", cls.led)
+            assert code == 0, err
+            cls.snaps.append(json.loads(out))
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.d, ignore_errors=True)
+
+    def test_one_snapshot_per_year_with_every_club_staffed(self):
+        self.assertEqual([s["year"] for s in self.snaps], [2000, 2001])
+        self.assertTrue(all(s["staff"] == 288 and s["players"] > 3000 for s in self.snaps))
+
+    def test_a_snapshot_is_idempotent_and_append_only(self):
+        db = sqlite3.connect(self.led)
+        before = db.execute("SELECT COUNT(*), SUM(id) FROM person").fetchone(), db.execute("SELECT COUNT(*) FROM staff").fetchone()
+        db.close()
+        code, _, _ = tool("identity_ledger.py", "snapshot", "--league", self.league, "--ledger", self.led)
+        self.assertEqual(code, 0)
+        db = sqlite3.connect(self.led)
+        after = db.execute("SELECT COUNT(*), SUM(id) FROM person").fetchone(), db.execute("SELECT COUNT(*) FROM staff").fetchone()
+        db.close()
+        self.assertEqual(before, after)
+
+    def test_the_journal_names_everyone_with_the_ledger(self):
+        out = os.path.join(self.d, "j.journal")
+        code, _, err = tool("build_narrative_journal.py", "--league", self.league, "--out", out, "--identity-ledger", self.led)
+        self.assertEqual(code, 0, err)
+        db = sqlite3.connect(f"file:{out}?mode=ro", uri=True)
+        unnamed_ident = sum(1 for (b,) in db.execute("SELECT body FROM journal WHERE kind = 'identity'") if not json.loads(b).get("name"))
+        unnamed_award = sum(1 for (b,) in db.execute("SELECT body FROM journal WHERE kind = 'award'") for r in json.loads(b)["recipients"] if not r.get("name"))
+        db.close()
+        self.assertEqual((unnamed_ident, unnamed_award), (0, 0))
+
+    def test_a_league_in_the_middle_of_a_year_is_refused(self):
+        mid = os.path.join(self.d, "mid.dfl")
+        self.assertEqual(tool("league_store.py", "init", mid, "--seed", "970079", "--play-level")[0], 0)
+        self.assertEqual(tool("league_store.py", "run", mid, "--events", "5")[0], 0)
+        code, _, err = tool("identity_ledger.py", "snapshot", "--league", mid, "--ledger", os.path.join(self.d, "mid.sqlite"))
+        self.assertNotEqual(code, 0)
+        self.assertIn("year close", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

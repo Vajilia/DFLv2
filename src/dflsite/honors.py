@@ -78,7 +78,10 @@ def _strings(o):
 
 # ---------------------------------------------------------------------------------------------------------------------------------- reading the league
 class _Lookup:
-    def __init__(self, universe, teams):
+    def __init__(self, universe, teams, ledger=None, year=None):
+        """`ledger`/`year`: an identity ledger (tools/identity_ledger.py `load`) and the calendar year the document is for. With both, a person the ledger recorded as staff of a club in
+        that year is shown as that year's staff member, and a person the league no longer holds is named from the ledger; without them nothing changes."""
+        self.ledger, self.year = ledger, year
         self.w = universe.world
         self.teams = teams
         self.tpl = universe.tpl
@@ -98,6 +101,10 @@ class _Lookup:
 
     def person(self, pid):
         w = self.w
+        led = self.ledger
+        if led is not None and self.year is not None and (self.year, pid) in led["staff"]:
+            name, role, club = led["staff"][(self.year, pid)]
+            return {"name": name, "role": ROLE_NAMES.get(role, role), "club": self.abbr(club)}
         if pid in self.staff:
             club, role, card = self.staff[pid]
             return {"name": "%s %s" % (card.identity.first, card.identity.last), "role": ROLE_NAMES.get(role, role), "club": self.abbr(club)}
@@ -107,6 +114,9 @@ class _Lookup:
             return {"id": int(pid), "name": "%s %s" % (c.identity.first, c.identity.last), "pos": c.identity.pos, "club": self.abbr(club) if club else None}
         if pid in w.persona:
             name, pos = w.persona[pid]
+            return {"id": int(pid), "name": name, "pos": pos, "club": None}
+        if led is not None and pid in led["people"]:
+            name, pos = led["people"][pid]
             return {"id": int(pid), "name": name, "pos": pos, "club": None}
         return {"id": int(pid), "name": None, "pos": None, "club": None}
 
@@ -121,14 +131,14 @@ def _base(kind, season, year, status, note, **extra):
     return d
 
 
-def build_part(universe, part, season, teams, rules=None, year=None):
+def build_part(universe, part, season, teams, rules=None, year=None, ledger=None):
     """One public honors document from the finished league `universe` (a private copy opened read-only in effect). `teams`: {city: {"abbr", "name"}}.
     `year`: the calendar year the document is for. Left out, it is the league's latest recorded year (the live broadcast). A journal of a PAST season must pass that season's own
     year: without it every season would show the latest year's recipients and entrants."""
     if part not in PARTS:
         raise HonorsError("unknown part " + part)
     w = universe.world
-    look = _Lookup(universe, teams)
+    look = _Lookup(universe, teams, ledger, year)
     rules = rules or {}
     if part == "rings":
         return _rings(w, look, season, teams, universe, year)

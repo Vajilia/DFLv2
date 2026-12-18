@@ -35,7 +35,7 @@ def teams_of(u, year):
     return {t["city"]: {"abbr": t["abbr"], "name": t["full_name"], "colors": [c["hex"] for c in t["colors"]][:3]} for t in doc["teams"]}
 
 
-def build(league, through=None, scratch=None):
+def build(league, through=None, scratch=None, ledger=None):
     t0 = time.time()
     own = scratch is None
     scratch = scratch or tempfile.mkdtemp(prefix="narr_journal_")
@@ -54,7 +54,11 @@ def build(league, through=None, scratch=None):
 
             def identity(pid):
                 p = look.person(pid)
-                return (p["name"], p.get("pos")) if p.get("name") else None
+                if p.get("name"):
+                    return (p["name"], p.get("pos"))
+                if ledger is not None and pid in ledger["people"]:                 # captured while the card existed (tools/identity_ledger.py)
+                    return ledger["people"][pid]
+                return None
 
             seasons = sorted({e["year"] for e in events})
             first = seasons[0] if seasons else 2000
@@ -65,7 +69,7 @@ def build(league, through=None, scratch=None):
             docs = []
             for s in range(1, n_seasons + 1):
                 for part in honors.PARTS:
-                    d = honors.build_part(u, part, s, teams, year=first + s - 1)
+                    d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
                     if d.get("status") == "recorded":
                         docs.append(d)
             hon = J.from_honors_docs(docs)
@@ -101,7 +105,7 @@ def build(league, through=None, scratch=None):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-def build_to_file(league, out, through=None, scratch=None):
+def build_to_file(league, out, through=None, scratch=None, ledger=None):
     """The same journal as `build` + `J.save`, written row by row so memory does not grow with the number of seasons (the games are decoded one at a time, twice: once for the
     step and the player ids, once to write). -> summary with the same fields as `build`. Row order, numbering and digest are identical to `build`."""
     import hashlib
@@ -126,7 +130,11 @@ def build_to_file(league, out, through=None, scratch=None):
 
             def identity(pid):
                 p = look.person(pid)
-                return (p["name"], p.get("pos")) if p.get("name") else None
+                if p.get("name"):
+                    return (p["name"], p.get("pos"))
+                if ledger is not None and pid in ledger["people"]:                 # captured while the card existed (tools/identity_ledger.py)
+                    return ledger["people"][pid]
+                return None
 
             seasons = sorted({e["year"] for e in events})
             first = seasons[0] if seasons else 2000
@@ -137,7 +145,7 @@ def build_to_file(league, out, through=None, scratch=None):
             docs = []
             for s in range(1, n_seasons + 1):
                 for part in honors.PARTS:
-                    d = honors.build_part(u, part, s, teams, year=first + s - 1)
+                    d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
                     if d.get("status") == "recorded":
                         docs.append(d)
             hon = J.from_honors_docs(docs)
@@ -213,8 +221,14 @@ def main(argv=None):
     ap.add_argument("--league", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--through-season", type=int)
+    ap.add_argument("--identity-ledger", help="a ledger written at each year close by tools/identity_ledger.py: names players and past staff the finished league no longer holds")
     a = ap.parse_args(argv)
-    summary = build_to_file(a.league, a.out, a.through_season)
+    ledger = None
+    if a.identity_ledger:
+        sys.path.insert(0, HERE)
+        import identity_ledger as IL
+        ledger = IL.load(a.identity_ledger)
+    summary = build_to_file(a.league, a.out, a.through_season, ledger=ledger)
     print(json.dumps(summary, sort_keys=True))
     return 0
 

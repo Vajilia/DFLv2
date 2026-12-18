@@ -113,6 +113,10 @@ def bench(a):
         with open(log, "a") as f:
             f.write(json.dumps(line) + "\n")
         print(json.dumps({k: line[k] for k in ("year_index", "wall_s", "archive_bytes", "contaminated")}), flush=True)
+        if a.after_year_cmd:
+            import shlex
+            r = subprocess.run([w.replace("{league}", league) for w in shlex.split(a.after_year_cmd)], capture_output=True, text=True, cwd=ROOT)
+            print(json.dumps({"after_year_cmd": r.returncode, "out": r.stdout[-200:].strip(), "err": r.stderr[-200:].strip()}), flush=True)
     return 0
 
 
@@ -145,6 +149,8 @@ def main():
     b.add_argument("--until-years", type=int, required=True)
     b.add_argument("--min-free-gb", type=float, help="stop safely (between years, at a closed-year checkpoint) when free disk falls below this")
     b.add_argument("--min-mem-mb", type=float, help="stop safely when available memory falls below this")
+    b.add_argument("--after-year-cmd", help="a command (words split like a shell would; {league} is replaced by the league file) run after each closed year has been recorded, outside the timed part; "
+                   "a failure is printed and never stops the run. Used to take the identity snapshot (tools/identity_ledger.py) while the year's cards still exist")
     b.add_argument("--max-load", type=float, help="wait (up to an hour) for the one-minute load average to fall to this before each year; years run busier are flagged")
     s = sp.add_parser("summary")
     s.add_argument("--dir", required=True)
