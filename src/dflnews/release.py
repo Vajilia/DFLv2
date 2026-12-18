@@ -5,6 +5,9 @@ PUBLIC before everything it may use is public. `step_release_times` turns "when 
 time of any game at that step or an earlier one. Steps without games (league activities before Saturday, the Bowl's and the year's close) inherit the time of the last game before them;
 the caller may then raise them to the release time of the thing they report (an event or an honors part) with `raise_to`. Nothing here ever lowers a time, and times never decrease with the step.
 
+Games are not the only thing a story may use: a trade, a signing or an award must be public too. Each such surface has its own schedule of horizons (`cover_time`); an item is released no earlier than
+every required surface covers its step, and is HELD (never published) while one does not. `check_surfaces` is the matching property.
+
 `check` is the property the rehearsal must hold: every item's release time is at least the release time of every game at or before its step.
 """
 from dflsite import journal as J
@@ -69,4 +72,44 @@ def check(items, game_steps, game_release_s, release_of):
                 worst = g
         if worst is not None:
             bad.append((iid, step, scheduled, game_release_s[worst], worst))
+    return bad
+
+
+def cover_time(schedule, step):
+    """schedule: {horizon_step: seconds}: at `seconds` a public surface (for example the transactions surface) starts to show everything through `horizon_step`.
+    -> the earliest second at which `step` is covered, or None when no published horizon reaches it (the dependent item must then be HELD, never guessed)."""
+    J.check_step(step)
+    best = None
+    for h, t in schedule.items():
+        if J.check_step(h) >= step and (best is None or t < best):
+            best = t
+    return best
+
+
+def item_release_with_surfaces(item_step, times, surfaces):
+    """The release time of an item at `item_step`: no earlier than the games, and no earlier than the cover time of each required surface.
+    surfaces: {name: schedule}. -> (seconds or None, [names of the surfaces that do not cover the step yet]). An uncovered surface holds the item (None)."""
+    base = item_release_s(item_step, times)
+    held = []
+    for name, sched in sorted(surfaces.items()):
+        c = cover_time(sched, item_step)
+        if c is None:
+            held.append(name)
+        else:
+            base = max(base, c)
+    return (None if held else base), held
+
+
+def check_surfaces(items, surfaces, release_of):
+    """items: [(id, step)]. -> violations (id, step, scheduled, surface, cover_time): an item scheduled before a required surface covers its step. A held item (scheduled None)
+    is not a violation (it is not published); an item scheduled while a surface does not cover its step at all is."""
+    bad = []
+    for iid, step in items:
+        scheduled = release_of(iid)
+        if scheduled is None:
+            continue
+        for name, sched in sorted(surfaces.items()):
+            c = cover_time(sched, step)
+            if c is None or c > scheduled:
+                bad.append((iid, step, scheduled, name, c))
     return bad
