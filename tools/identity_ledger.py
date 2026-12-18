@@ -27,13 +27,15 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, pos TEXT, first_year INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS staff (year INTEGER NOT NULL, club TEXT NOT NULL, role TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (year, club, role));
 CREATE INDEX IF NOT EXISTS staff_id ON staff (year, id);
+CREATE TABLE IF NOT EXISTS roster (year INTEGER NOT NULL, id INTEGER NOT NULL, club TEXT NOT NULL, PRIMARY KEY (year, id));
 CREATE TABLE IF NOT EXISTS league_means (year INTEGER NOT NULL, pos TEXT NOT NULL, n INTEGER NOT NULL, mean_ovr REAL NOT NULL, mean_age REAL NOT NULL, PRIMARY KEY (year, pos));
 CREATE TABLE IF NOT EXISTS snapshots (year INTEGER PRIMARY KEY, players INTEGER NOT NULL, staff INTEGER NOT NULL);
 """
 
 
 def read_league(league, scratch=None):
-    """-> (year, players [(id, name, pos)], staff [(club, role, id, name)], at_year_close, league means by position [(pos, n, mean overall, mean age)] of rostered players: league-wide aggregates only) from a consistent copy of the league file."""
+    """-> (year, players [(id, name, pos)], staff [(club, role, id, name)], at_year_close, league means by position [(pos, n, mean overall, mean age)] of rostered players: league-wide aggregates only,
+    roster [(id, club)]: the club each rostered player is on, so a document of a past year can still say where she played) from a consistent copy of the league file."""
     own = scratch is None
     scratch = scratch or tempfile.mkdtemp(prefix="identity_ledger_")
     try:
@@ -54,17 +56,18 @@ def read_league(league, scratch=None):
                     m[1] += float(w.rating[pid])
                     m[2] += float(p.age)
             means = [(pos, n, o / n, a / n) for pos, (n, o, a) in sorted(means.items())]
+            roster = sorted((int(pid), club) for club, c in w.L.clubs.items() for pid in c.roster)
             staff = [(club, role, int(card.identity.id), card.identity.name) for club, roles in sorted(w.leaders.items()) for role, card in sorted(roles.items()) if card is not None]
         finally:
             r.close()
-        return year, players, staff, closed, means
+        return year, players, staff, closed, means, roster
     finally:
         if own:
             shutil.rmtree(scratch, ignore_errors=True)
 
 
 def snapshot(league, ledger, scratch=None, any_time=False):
-    year, players, staff, closed, means = read_league(league, scratch)
+    year, players, staff, closed, means, roster = read_league(league, scratch)
     if not closed and not any_time:
         raise SystemExit("refused: the league is not at a year close (a snapshot is only exact between years); --any-time overrides for experiments")
     db = sqlite3.connect(ledger)
@@ -72,6 +75,7 @@ def snapshot(league, ledger, scratch=None, any_time=False):
         db.executescript(SCHEMA)
         db.executemany("INSERT OR IGNORE INTO person VALUES (?,?,?,?)", [(i, n, p, year) for i, n, p in players])
         db.executemany("INSERT OR IGNORE INTO staff VALUES (?,?,?,?,?)", [(year, c, r_, i, n) for c, r_, i, n in staff])
+        db.executemany("INSERT OR IGNORE INTO roster VALUES (?,?,?)", [(year, i, c) for i, c in roster])
         db.executemany("INSERT OR IGNORE INTO league_means VALUES (?,?,?,?,?)", [(year, pos, n, o, a) for pos, n, o, a in means])
         db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?,?)", (year, len(players), len(staff)))
         db.commit()
@@ -87,7 +91,11 @@ def load(ledger):
         people = {i: (n, p) for i, n, p in db.execute("SELECT id, name, pos FROM person")}
         staff = {(y, i): (n, r, c) for y, c, r, i, n in db.execute("SELECT year, club, role, id, name FROM staff")}
         years = [y for (y,) in db.execute("SELECT year FROM snapshots ORDER BY year")]
-        return {"people": people, "staff": staff, "years": years}
+        try:
+            roster = {(y, i): c for y, i, c in db.execute("SELECT year, id, club FROM roster")}
+        except sqlite3.OperationalError:                                                       # a ledger written before the roster was recorded
+            roster = {}
+        return {"people": people, "staff": staff, "years": years, "roster": roster}
     finally:
         db.close()
 

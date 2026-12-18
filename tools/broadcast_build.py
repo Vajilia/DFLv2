@@ -228,11 +228,11 @@ def capture_identity(P, key):
     os.makedirs(P["identity"], exist_ok=True)
     ledger = os.path.join(P["identity"], "ledger.sqlite")
     got = IL.snapshot(P["league"], ledger)                                                 # refuses (SystemExit) when the league is not at a year close
-    year, players, staff, closed, _means = IL.read_league(P["league"])
+    year, players, staff, closed, _means, roster = IL.read_league(P["league"])
     if not closed or got["year"] != year or (got["players"], got["staff"]) != (len(players), len(staff)):
         raise SystemExit("identity capture could not be verified for year %s" % year)
     d = IL.load(ledger)
-    if year not in d["years"] or any(d["people"].get(i, (None,))[0] != n for i, n, _p in players) or any(d["staff"].get((year, i), (None,))[0] != n for _c, _r, i, n in staff):
+    if year not in d["years"] or any(d["people"].get(i, (None,))[0] != n for i, n, _p in players) or any(d["staff"].get((year, i), (None,))[0] != n for _c, _r, i, n in staff) or any(d["roster"].get((year, i)) != c for i, c in roster):
         raise SystemExit("identity ledger does not hold the year-%s league it was taken from" % year)
     return got
 

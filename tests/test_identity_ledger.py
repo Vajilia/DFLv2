@@ -38,6 +38,22 @@ class Ledger(unittest.TestCase):
         self.assertEqual([s["year"] for s in self.snaps], [2000, 2001])
         self.assertTrue(all(s["staff"] == 288 and s["players"] > 3000 for s in self.snaps))
 
+    def test_each_year_records_the_club_of_every_rostered_player(self):
+        db = sqlite3.connect(self.led)
+        try:
+            per_year = dict(db.execute("SELECT year, COUNT(*) FROM roster GROUP BY year").fetchall())
+            clubs = db.execute("SELECT COUNT(DISTINCT club) FROM roster WHERE year = 2000").fetchone()[0]
+            orphans = db.execute("SELECT COUNT(*) FROM roster r LEFT JOIN person p ON p.id = r.id WHERE p.id IS NULL").fetchone()[0]
+        finally:
+            db.close()
+        self.assertEqual(sorted(per_year), [2000, 2001])
+        self.assertTrue(all(n > 1500 for n in per_year.values()), per_year)
+        self.assertEqual(clubs, 48)
+        self.assertEqual(orphans, 0, "a roster row must belong to a person the ledger names")
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import identity_ledger as IL
+        self.assertEqual(len(IL.load(self.led)["roster"]), sum(per_year.values()))
+
     def test_a_snapshot_is_idempotent_and_append_only(self):
         db = sqlite3.connect(self.led)
         before = db.execute("SELECT COUNT(*), SUM(id) FROM person").fetchone(), db.execute("SELECT COUNT(*) FROM staff").fetchone()

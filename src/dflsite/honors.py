@@ -114,14 +114,15 @@ class _Lookup:
             return {"name": "%s %s" % (card.identity.first, card.identity.last), "role": ROLE_NAMES.get(role, role), "club": self.abbr(club)}
         c = w.cards.get(pid)
         if c is not None:
-            club = self.club_of.get(pid) if self.current else None
+            club = self.club_of.get(pid) if self.current else (led["roster"].get((self.year, pid)) if led is not None and self.year is not None and led.get("roster") else None)
             return {"id": int(pid), "name": "%s %s" % (c.identity.first, c.identity.last), "pos": c.identity.pos, "club": self.abbr(club) if club else None}
         if pid in w.persona:
             name, pos = w.persona[pid]
             return {"id": int(pid), "name": name, "pos": pos, "club": None}
         if led is not None and pid in led["people"]:
             name, pos = led["people"][pid]
-            return {"id": int(pid), "name": name, "pos": pos, "club": None}
+            club = led["roster"].get((self.year, pid)) if self.year is not None and led.get("roster") else None
+            return {"id": int(pid), "name": name, "pos": pos, "club": self.abbr(club) if club else None}
         return {"id": int(pid), "name": None, "pos": None, "club": None}
 
 
