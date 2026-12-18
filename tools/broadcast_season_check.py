@@ -293,6 +293,22 @@ def main(argv=None):
     report = {"forced": forced, "overruns_s": overruns, "violations": [], "scenarios": [], "scans": 0, "probes": 0, "ticks": 0}
     fail = lambda msg: (report["violations"].append(msg) if len(report["violations"]) < 60 else None)
 
+    # statistics, transactions and stories: private truth for the independent visibility check
+    story_meta, game_steps, seq_of_release = {}, {}, {}
+    for sq, ev in builds_full["events"].items():
+        seq_of_release[ev["release"]] = int(sq)
+        st = ev.get("stories") or {}
+        game_steps.update(st.get("game_steps") or {})
+        for e in st.get("new") or []:
+            story_meta[e["id"]] = (int(sq), e["step"], e["kind"])
+    story_at = {}
+    for r in full.reveals:
+        if r["dst"].startswith("stories/items/"):
+            story_at[os.path.basename(r["dst"])[:-5]] = r["at_s"]
+    surface_future = sorted((r["at_s"], os.path.basename(r["dst"])) for r in full.reveals if r["dst"].startswith(("stats/releases/", "transactions/releases/")) and "src" in r)
+    seen_stories, first_seen = set(), {}
+    report["stories"] = {"scheduled": len(story_at)}
+
     # builder-behind control: a stand-in for builds.json that withholds events from `withheld_from` on, while `stall` is true
     stall = {"on": False, "from_seq": None}
 
@@ -481,6 +497,36 @@ def main(argv=None):
                 for p in full.pointers:
                     if p["at_s"] > pos:
                         future.append(p["release"])
+                future += [name for at, name in surface_future if at > pos]
+                future += [i for i, at in story_at.items() if at > pos]
+                now_stories = {f[len("stories/items/"):-5] for f in have if f.startswith("stories/items/") and f.endswith(".json")}
+                for iid in sorted(now_stories - seen_stories):
+                    seen_stories.add(iid)
+                    first_seen[iid] = pos
+                    sq, step, kind = story_meta.get(iid, (None, None, None))
+                    if sq is None:
+                        fail("STORY %s is public but no committed event made it" % iid)
+                        continue
+                    late = [g for g, st in game_steps.items() if st <= step and ("broadcast/live/%s/end.json" % B.safe(g)) not in have]
+                    if late:
+                        fail("STORY %s (step %s) is public at %.1f while game %s is not over" % (iid, step, pos, late[0]))
+                    txp = os.path.join(public, "transactions", "latest.json")
+                    if not os.path.exists(txp):
+                        fail("STORY %s is public at %.1f before any transactions release" % (iid, pos))
+                    else:
+                        txi = B.get(os.path.join(public, "transactions", "releases", B.get(txp)["release"], "transactions", "index.json"))
+                        if txi["horizon"] < step:
+                            fail("STORY %s (step %s) is public at %.1f but transactions only reach %s" % (iid, step, pos, txi["horizon"]))
+                    lp_pub = os.path.join(public, "latest.json")
+                    if not os.path.exists(lp_pub) or seq_of_release.get(B.get(lp_pub)["release"], 0) < sq:
+                        fail("STORY %s is public at %.1f before event %d is" % (iid, pos, sq))
+                    if iid in story_at and pos < story_at[iid] - 1:
+                        fail("STORY %s is public at %.1f, scheduled for %.1f" % (iid, pos, story_at[iid]))
+                for f in have:
+                    if f.startswith("stories/S") and f.endswith(".json") and not f.endswith("index.json"):
+                        for e in json.loads(open(os.path.join(public, f), "rb").read())["stories"]:
+                            if e["id"] not in now_stories:
+                                fail("LIST %s names story %s that is not public at %.1f" % (f, e["id"], pos))
                 for f in have:
                     fp = os.path.join(public, f)
                     if f.startswith(("broadcast/replays/S", "playback/games/")) or (f.startswith("releases/") and not f.endswith("manifest.json")) or os.path.getsize(fp) > 400000:
@@ -512,6 +558,9 @@ def main(argv=None):
                         t = pos - w["start_s"]
                         ahead = int(t // B.SEG_S) + 3
                         guesses += [base + "end.json"] + ([base + "s%04d.json" % ahead] if ahead < g["segments"] else [])
+                for at, name in [x for x in surface_future if x[0] > pos][:4]:
+                    guesses += ["/stats/releases/%s/index.json" % name, "/transactions/releases/%s/transactions/index.json" % name]
+                guesses += ["/stories/items/%s.json" % i for i, at in sorted(story_at.items(), key=lambda kv: kv[1]) if at > pos][:6]
                 for part in ("rings", "tiara", "halls", "fan_entrant"):
                     if "broadcast/honors/s001/%s.json" % part not in exp:
                         guesses.append("/broadcast/honors/s001/%s.json" % part)
@@ -599,6 +648,16 @@ def main(argv=None):
     if pending:
         fail("scenarios never reached: %s" % [x["name"] for x in pending])
     report["ok"] = not report["violations"]
+    lag = sorted(first_seen[i] - story_at[i] for i in first_seen if i in story_at)
+    starts = {gid: oracle.games[gid][0]["start_s"] for gid in oracle.games}
+    pred = []
+    for iid, (sq, step, kind) in story_meta.items():
+        if kind == "prediction" and iid in first_seen:
+            nxt = min([starts[g] for g, st in game_steps.items() if st > step and g in starts] or [None], key=lambda x: (x is None, x))
+            pred.append((nxt, first_seen[iid]))
+    report["stories"].update({"seen": len(first_seen), "first_seen_minus_scheduled_s": {"min": lag[0] if lag else None, "median": lag[len(lag) // 2] if lag else None, "max": lag[-1] if lag else None},
+                              "predictions": len(pred), "predictions_seen_before_next_game_started": sum(1 for n, f in pred if n is not None and f <= n),
+                              "predictions_seen_after_next_game_started": sum(1 for n, f in pred if n is not None and f > n)})
     out = json.dumps(report, indent=1, sort_keys=True, default=str)
     if a.report:
         with open(a.report, "w") as f:
