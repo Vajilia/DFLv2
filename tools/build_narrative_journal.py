@@ -35,7 +35,7 @@ def teams_of(u, year):
     return {t["city"]: {"abbr": t["abbr"], "name": t["full_name"], "colors": [c["hex"] for c in t["colors"]][:3]} for t in doc["teams"]}
 
 
-def build(league, through=None, scratch=None, ledger=None):
+def build(league, through=None, scratch=None, ledger=None, frozen=None):
     t0 = time.time()
     own = scratch is None
     scratch = scratch or tempfile.mkdtemp(prefix="narr_journal_")
@@ -69,7 +69,9 @@ def build(league, through=None, scratch=None, ledger=None):
             docs = []
             for s in range(1, n_seasons + 1):
                 for part in honors.PARTS:
-                    d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
+                    d = frozen.get((s, part)) if frozen else None                 # a document already published is what is public: it is never recomputed from a later league
+                    if d is None:
+                        d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
                     if d.get("status") == "recorded":
                         docs.append(d)
             hon = J.from_honors_docs(docs)
@@ -105,7 +107,7 @@ def build(league, through=None, scratch=None, ledger=None):
             shutil.rmtree(scratch, ignore_errors=True)
 
 
-def build_to_file(league, out, through=None, scratch=None, ledger=None):
+def build_to_file(league, out, through=None, scratch=None, ledger=None, frozen=None):
     """The same journal as `build` + `J.save`, written row by row so memory does not grow with the number of seasons (the games are decoded one at a time, twice: once for the
     step and the player ids, once to write). -> summary with the same fields as `build`. Row order, numbering and digest are identical to `build`."""
     import hashlib
@@ -145,7 +147,9 @@ def build_to_file(league, out, through=None, scratch=None, ledger=None):
             docs = []
             for s in range(1, n_seasons + 1):
                 for part in honors.PARTS:
-                    d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
+                    d = frozen.get((s, part)) if frozen else None                 # a document already published is what is public: it is never recomputed from a later league
+                    if d is None:
+                        d = honors.build_part(u, part, s, teams, year=first + s - 1, ledger=ledger)
                     if d.get("status") == "recorded":
                         docs.append(d)
             hon = J.from_honors_docs(docs)

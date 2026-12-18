@@ -246,6 +246,21 @@ def load_ledger(P):
     return IL.load(path)
 
 
+def frozen_honors(P):
+    """The honors documents already published, {(season, part): document}, read back from the store. The journal uses these as they were published instead of recomputing them from a
+    later league (a ring recipient's club, a staff member's role: what the league held when the document was made is gone once the league moves on)."""
+    out = {}
+    root = P["honors"]
+    if not os.path.isdir(root):
+        return out
+    for d in sorted(os.listdir(root)):
+        if len(d) == 4 and d[0] == "s" and d[1:].isdigit() and os.path.isdir(os.path.join(root, d)):
+            for f in sorted(os.listdir(os.path.join(root, d))):
+                if f.endswith(".json"):
+                    out[(int(d[1:]), f[:-5])] = B.get(os.path.join(root, d, f))
+    return out
+
+
 def build_journal(P, seq, plan, prev=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
     simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
@@ -261,7 +276,7 @@ def build_journal(P, seq, plan, prev=None):
     tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
-    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P))
+    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P), frozen=frozen_honors(P))
     maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
     base = int(plan.get("event_base", 0))
     below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps, CL.calendar_breaks(os.path.join(ROOT, "data", "season1")))

@@ -64,6 +64,16 @@ Checked by search on 2026-12-18: the per-event builder (`tools/broadcast_build.p
 
 Order: (1) and (2) as small prototypes on the T1 league behind the daemon, each with its own mutation test, before the freeze; the freeze comes after they exist, because a rehearsal of a pipeline without them would pass without proving the viewer experience.
 
+## 4c. Season transition: what the first real rollover found (T1b, T1c, T1d; disposable seeds 970301, 970302, 970303)
+
+The closed-slice seal (rows below the closure must be byte-identical on every later rebuild) was run across a real season rollover for the first time. It refused to replace the journal three times, each time for a different true cause:
+
+1. T1b: the league drops a retired player's card at the league-year turn, so a journal rebuilt after it lost 117 identity names/positions and 48 box-score names inside season 1's closed slice. Fix: the year_close step captures identities (`tools/identity_ledger.py`) and refuses to commit until the capture is verified; every journal rebuild passes the ledger.
+2. T1c: with the ledger, only two Ring/staff award rows differed: the recipients' clubs (the ledger held names but not clubs). Fix: the ledger now also records each rostered player's club at year close; past-year honors documents use it.
+3. T1d: still 2 award rows differed (staff of the champion club at W97 and W98 were gone after the year-close event, so no ledger could place them). Cause: a published document was being recomputed from a later league. Fix: the journal takes every honors document already published (`store/honors`) exactly as published, and recomputes nothing it already has.
+
+Result on T1d after the third fix: season 1's closed slice is the same 9,734 rows with the same digest at events 47, 48, 49 and 50; the previous season's closed record is required and verified at event 48; the transactions horizon crosses the season boundary (`S001-W98-7post`). Honors W97 (rings) and W98 (tiara, halls, fan entrant) are unchanged after the turn. This is one transition on one seed; it does not prove every later transition (retirements, coach turnover, expansions of a longer league). The 100-season benchmark ledger predates the roster table, so its pre-fix years carry no club for past-year honors.
+
 ## 5. Fault injections for T1 (each with the state it must end in)
 
 1. Publisher process killed mid-release, then restarted: the public tree equals the plan's tree for the current second; no temp file left; nothing from the future.
