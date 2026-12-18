@@ -27,6 +27,7 @@ For each event N it does, in order, and each step leaves the store consistent:
 A builder killed anywhere restarts from the last builds.json. It never touches the engine, `src/dfl` or `data`.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -246,22 +247,36 @@ def load_ledger(P):
     return IL.load(path)
 
 
-def frozen_honors(P):
-    """The honors documents already published, {(season, part): document}, read back from the store. The journal uses these as they were published instead of recomputing them from a
-    later league (a ring recipient's club, a staff member's role: what the league held when the document was made is gone once the league moves on)."""
+def committed_honors(P, builds):
+    """The honors documents that are historical authority: only those named by a COMMITTED builds record (this season's `builds`, and the builds file of every earlier season), each
+    verified against the digest recorded with it, read back as {(season, part): document}. A file in the folder that no committed record names (an orphan left by a crash) is never read;
+    a committed file that is missing, altered or without a digest stops the builder (SystemExit) instead of being guessed at."""
+    records = [builds]
+    n = int(P["season_n"])
+    for k in range(1, n):
+        path = os.path.join(P["store"], S.BUILDS) if k == 1 else os.path.join(P["store"], S.SEASONS, "s%03d" % k, S.BUILDS)
+        if not os.path.exists(path):
+            raise SystemExit("the builds record of season %d is missing: the honors it published cannot be verified" % k)
+        records.append(B.get(path))
     out = {}
-    root = P["honors"]
-    if not os.path.isdir(root):
-        return out
-    for d in sorted(os.listdir(root)):
-        if len(d) == 4 and d[0] == "s" and d[1:].isdigit() and os.path.isdir(os.path.join(root, d)):
-            for f in sorted(os.listdir(os.path.join(root, d))):
-                if f.endswith(".json"):
-                    out[(int(d[1:]), f[:-5])] = B.get(os.path.join(root, d, f))
+    for rec in records:
+        for part, rel in sorted((rec.get("honors") or {}).items()):
+            want = (rec.get("honors_digest") or {}).get(part)
+            path = os.path.join(P["honors"], rel)
+            if not want or not os.path.isfile(path):
+                raise SystemExit("honors part %s (%s) is committed but its file or digest is missing" % (part, rel))
+            with open(path, "rb") as f:
+                got = hashlib.sha256(f.read()).hexdigest()
+            if got != want:
+                raise SystemExit("honors part %s (%s) does not match its committed digest" % (part, rel))
+            season = int(rel[1:4])
+            if (season, part) in out:
+                raise SystemExit("honors part %s of season %d is committed twice" % (part, season))
+            out[(season, part)] = B.get(path)
     return out
 
 
-def build_journal(P, seq, plan, prev=None):
+def build_journal(P, seq, plan, prev=None, honors_docs=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
     simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
 
@@ -276,7 +291,7 @@ def build_journal(P, seq, plan, prev=None):
     tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
-    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P), frozen=frozen_honors(P))
+    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P), frozen=honors_docs)
     maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
     base = int(plan.get("event_base", 0))
     below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps, CL.calendar_breaks(os.path.join(ROOT, "data", "season1")))
@@ -307,16 +322,19 @@ def build_journal(P, seq, plan, prev=None):
     return {"rows": summary["rows"], "digest": summary["digest"], "last_step": last, "closed_below": below, "closed_rows": closed_rows, "closed_digest": closed_digest}
 
 
-def build_honors(P, builds, key, plan, teams):
+def compute_honors(P, key, plan, teams):
+    """The honors documents this event publishes, {part: document}, made from the league as it is now and written nowhere. The journal and the release of this event are both made from
+    these very documents, so they cannot differ."""
     parts = [p["part"] for it in plan["items"] if it["kind"] == "block" for p in it["parts"] if p["event"] == key]
     if not parts:
-        return []
+        return {}
     from dflsite import honors as H
     sys.path.insert(0, os.path.join(ROOT, "src"))
     from dfl import persist
     from dfl.engine.production import tables
     rules = {"hall_min_seasons": int(tables()["a"]["hall_min_seasons"]), "fan_candidates": int(tables()["a"]["fan_candidates"])}
     tmp = tempfile.mkdtemp(prefix="dfl-honors-")
+    docs = {}
     try:
         copy = os.path.join(tmp, "league.db")
         persist.backup(P["league"], copy)
@@ -325,14 +343,26 @@ def build_honors(P, builds, key, plan, teams):
             for part in parts:
                 doc = H.build_part(r.u, part, plan["season"], teams, rules)
                 H.check_public(doc)
-                rel = "s%03d/%s.json" % (plan["season"], part)
-                B.put(os.path.join(P["honors"], rel), doc)
-                builds["honors"][part] = rel
+                docs[part] = doc
         finally:
             r.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return parts
+    return docs
+
+
+def write_honors(P, builds, plan, docs):
+    """Write the documents (an existing file of the same name is replaced by the identical bytes of a retry) and record, in the builds that the event is about to commit, each part's file and
+    the sha256 of its bytes. Nothing here is authority until that commit."""
+    builds.setdefault("honors_digest", {})
+    for part, doc in sorted(docs.items()):
+        rel = "s%03d/%s.json" % (plan["season"], part)
+        path = os.path.join(P["honors"], rel)
+        B.put(path, doc)
+        with open(path, "rb") as f:
+            builds["honors_digest"][part] = hashlib.sha256(f.read()).hexdigest()
+        builds["honors"][part] = rel
+    return sorted(docs)
 
 
 def teams_of(P, release):
@@ -400,11 +430,16 @@ def step_one(P, plan, slot_s):
     identity = capture_identity(P, key)
     stats = build_stats(P, seq)
     prev = previous_journal_record(P, plan, builds, seq)
-    journal = build_journal(P, seq, plan, prev)
+    docs = compute_honors(P, key, plan, teams_of(P, release))
+    honors_docs = committed_honors(P, builds)
+    honors_docs.update({(int(plan["season"]), part): doc for part, doc in docs.items()})              # this event's documents: the journal and the release are made from the same ones
+    journal = build_journal(P, seq, plan, prev, honors_docs)
     if os.environ.get("DFL_BUILDER_FAULT") == "after_journal":            # fault injection (docs/INTEGRATION_REHEARSAL_DESIGN_2026-12-18.md): killed after the journal file was replaced, before anything was committed
         raise SystemExit("injected fault: stopped after the journal was replaced and before the event was committed")
     t3 = time.time()
-    parts = build_honors(P, builds, key, plan, teams_of(P, release))
+    parts = write_honors(P, builds, plan, docs)
+    if os.environ.get("DFL_BUILDER_FAULT") == "after_honors":             # killed after the honors files were written, before the event (and so their digests) was committed
+        raise SystemExit("injected fault: stopped after the honors were written and before the event was committed")
     t4 = time.time()
     pending = dict(builds, events=dict(builds["events"], **{str(seq): {"journal": journal}}))      # this event's record, not committed yet, is what the surface is built from
     transactions = build_transactions(P, pending, seq)

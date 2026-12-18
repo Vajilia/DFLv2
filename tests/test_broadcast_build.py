@@ -21,6 +21,60 @@ def sh(*a, check=True, env=None):
     return p
 
 
+class HonorsAuthority(unittest.TestCase):
+    """Only honors documents named by a COMMITTED builds record, and matching the digest recorded with them, are historical authority (tools/broadcast_build.committed_honors)."""
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import broadcast_build as BB
+        self.BB = BB
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        st = os.path.join(self.tmp.name, 'store')
+        self.P = {'store': st, 'honors': os.path.join(st, 'honors'), 'season_n': 1}
+        self.docs = {'rings': {'kind': 'rings', 'recipients': [{'name': 'A', 'club': 'XXX'}]}, 'tiara': {'kind': 'tiara', 'recipients': []}}
+        self.builds = {'honors': {}, 'honors_digest': {}}
+        for part, doc in self.docs.items():
+            rel = 's001/%s.json' % part
+            B.put(os.path.join(self.P['honors'], rel), doc)
+            with open(os.path.join(self.P['honors'], rel), 'rb') as f:
+                self.builds['honors_digest'][part] = hashlib.sha256(f.read()).hexdigest()
+            self.builds['honors'][part] = rel
+
+    def test_committed_documents_are_returned_and_an_orphan_file_is_never_read(self):
+        B.put(os.path.join(self.P['honors'], 's001/halls.json'), {'kind': 'halls', 'orphan': True})          # written by a crashed event, in no committed record
+        B.put(os.path.join(self.P['honors'], 's009/rings.json'), {'kind': 'rings', 'orphan': True})
+        got = self.BB.committed_honors(self.P, self.builds)
+        self.assertEqual(sorted(got), [(1, 'rings'), (1, 'tiara')])
+        self.assertEqual(got[(1, 'rings')], self.docs['rings'])
+
+    def test_an_altered_committed_file_stops_the_builder(self):
+        B.put(os.path.join(self.P['honors'], 's001/rings.json'), {'kind': 'rings', 'recipients': [{'name': 'A', 'club': 'YYY'}]})
+        with self.assertRaises(SystemExit) as c:
+            self.BB.committed_honors(self.P, self.builds)
+        self.assertIn('digest', str(c.exception))
+
+    def test_a_missing_committed_file_or_digest_stops_the_builder(self):
+        os.unlink(os.path.join(self.P['honors'], 's001/tiara.json'))
+        with self.assertRaises(SystemExit):
+            self.BB.committed_honors(self.P, self.builds)
+        os.makedirs(os.path.join(self.P['honors'], 's001'), exist_ok=True)
+        B.put(os.path.join(self.P['honors'], 's001/tiara.json'), self.docs['tiara'])
+        del self.builds['honors_digest']['tiara']
+        with self.assertRaises(SystemExit):
+            self.BB.committed_honors(self.P, self.builds)
+
+    def test_earlier_seasons_come_from_their_own_committed_builds_and_a_missing_one_stops_the_builder(self):
+        self.P['season_n'] = 2
+        with self.assertRaises(SystemExit):
+            self.BB.committed_honors(self.P, {'honors': {}, 'honors_digest': {}})
+        B.put(os.path.join(self.P['store'], S.BUILDS), self.builds)                                     # season 1's committed record
+        got = self.BB.committed_honors(self.P, {'honors': {}, 'honors_digest': {}})
+        self.assertEqual(sorted(got), [(1, 'rings'), (1, 'tiara')])
+        B.put(os.path.join(self.P['honors'], 's001/rings.json'), {'tampered': True})                      # a later change to an earlier season's file is caught too
+        with self.assertRaises(SystemExit):
+            self.BB.committed_honors(self.P, {'honors': {}, 'honors_digest': {}})
+
+
 class JournalAcrossEvents(unittest.TestCase):
     """The journal is built after every event. Its row order is by STEP (chronology), but the broadcast's event order is not the step order: the first Tour round is broadcast after
     the first week yet sits on that week's Saturday night, before the week's Sunday games. So a later event can add rows in front of rows that are already public: the journal after

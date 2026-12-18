@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -52,6 +54,26 @@ class Surfaces(unittest.TestCase):
                 upto = {g for g, r in self.rig.builds['games'].items() if r['seq'] <= n}
                 self.assertGreaterEqual(times['e%05d-%s' % (n, suffix)], max([ev_at[n]] + [done[g] for g in upto]))
             self.assertEqual(sorted(times.values()), [times['e%05d-%s' % (n, suffix)] for n in (1, 2, 3)], 'releases are shown in event order')
+
+    def test_missing_extra_or_unmapped_games_are_errors_not_silently_skipped(self):
+        b = copy.deepcopy(self.rig.builds)
+        del b['games']['S901/reg:w01:g02']                                    # a game of an event that is built is missing
+        with self.assertRaises(S.SeasonError) as c:
+            S.materialize(self.rig.plan, b)
+        self.assertIn('expects 2', str(c.exception))
+        b = copy.deepcopy(self.rig.builds)
+        b['games']['S901/reg:w01:g01']['key'] = 'week_17'                      # a game under an event the plan does not have
+        with self.assertRaises(S.SeasonError):
+            S.materialize(self.rig.plan, b)
+        b = copy.deepcopy(self.rig.builds)
+        b['games']['S901/extra'] = dict(b['games']['S901/reg:w02:g01'])         # one more than the plan expects
+        with self.assertRaises(S.SeasonError):
+            S.materialize(self.rig.plan, b)
+        b = copy.deepcopy(self.rig.builds)
+        b['events']['2']['key'] = 'week_9'                                     # an event the plan does not have
+        with self.assertRaises(S.SeasonError):
+            S.materialize(self.rig.plan, b)
+        self.assertEqual(S.expected_games(self.rig.plan, 'offseason_open'), 0)
 
     def test_the_pointer_follows_its_release_and_carries_the_true_through_event_number(self):
         v = self.view()
@@ -112,6 +134,99 @@ class Surfaces(unittest.TestCase):
         names = {(r['dst'], r['at_s']) for r in v2.reveals}
         self.assertIn(('stats/releases/e00003-st', carry['offset_s']), names)
         self.assertIn(('transactions/latest.json', carry['offset_s']), names)
+
+
+class Failures(unittest.TestCase):
+    """The real daemon over a store with surfaces: a failed or late earlier publication keeps every later file unreachable; catch-up never repeats or regresses a pointer; the public
+    tree of a season whose later results differ is identical until the moment those results are due."""
+    def setUp(self):
+        B.FSYNC = False
+        self.addCleanup(setattr, B, 'FSYNC', True)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def rig(self, name):
+        r = TS.Rig(os.path.join(self.tmp.name, name) if os.makedirs(os.path.join(self.tmp.name, name)) is None else None)
+        add_surfaces(r)
+        bc = r.daemon()
+        bc.clock.start(TS.T0, 0.0, B.LEASE_S, ready_until=0.0)
+        return r, bc
+
+    def surface_files(self, r):
+        return [f for f in r.files() if f.startswith(('stats/', 'transactions/'))]
+
+    def test_a_failed_earlier_publication_keeps_every_later_surface_file_unreachable_and_catch_up_never_regresses(self):
+        r, bc = self.rig('fail')
+        v = S.materialize(r.plan, r.builds)
+        t2 = next(p['at_s'] for p in v.pointers if p['events'] == 2)
+        real = B.shutil.copytree
+
+        def failing(src, dst, *a, **k):
+            if 'e00002-0000000002' in str(dst):                                  # the feed release of event 2 (it is copied to a temporary name first)
+                raise OSError('disk full')                                       # week 1's feed release cannot be published
+            return real(src, dst, *a, **k)
+        seen = []
+        with patch.object(B.shutil, 'copytree', side_effect=failing):
+            t = TS.T0
+            while t < TS.T0 + t2 + 4000:
+                try:
+                    bc.tick(t)
+                except OSError:
+                    pass
+                t += 7
+            held = self.surface_files(r)
+            for name in ('stats', 'transactions'):
+                for n in (2, 3):
+                    self.assertFalse([f for f in held if 'e%05d' % n in f], 'event %d %s is reachable although the feed release of event 2 never published' % (n, name))
+                    self.assertFalse(os.path.exists(r.pub(name, 'releases', 'e%05d-%s' % (n, 'st' if name == 'stats' else 'tx'))))
+            self.assertEqual(B.get(r.pub('stats/latest.json'))['feed_events'], 1)
+        seen += [(n, B.get(r.pub(n, 'latest.json'))['feed_events']) for n in ('stats', 'transactions')]      # what was public before the restart
+        bc2 = r.daemon()                                                       # a new process after the outage
+        t = TS.T0 + t2 + 4000
+        for _ in range(4000):
+            bc2.tick(t)
+            t += 7
+            for name in ('stats', 'transactions'):
+                path = r.pub(name, 'latest.json')
+                if os.path.exists(path):
+                    seen.append((name, B.get(path)['feed_events']))
+        for name in ('stats', 'transactions'):
+            ev = [e for n, e in seen if n == name]
+            self.assertEqual(ev, sorted(ev), '%s pointer went backwards' % name)
+            self.assertEqual(ev[-1], 3)
+            self.assertEqual(sorted(set(ev)), [1, 2, 3], 'every release is shown once, in order')
+        self.assertTrue(os.path.isdir(r.pub('stats/releases/e00003-st')))
+
+    def test_a_season_with_different_later_results_has_the_same_public_tree_until_they_are_due_and_a_different_one_after(self):
+        a, bca = self.rig('a')
+        b, bcb = self.rig('b')
+        for n in (3,):                                                         # event 3 is the same event in both stores, with different results and different private surface files
+            for name, rel in (('stats', 'e00003-st'), ('transactions', 'e00003-tx')):
+                B.put(os.path.join(b.store, name, 'releases', rel, 'index.json'), {'through_event': 3, 'marker': 'DIFFERENT-RESULT-OF-EVENT-3'})
+            man = os.path.join(b.store, 'feed/releases', 'e00003-0000000003', 'manifest.json')
+            B.put(man, {'release': 'e00003-0000000003', 'secret_marker': 'DIFFERENT-RESULT-OF-EVENT-3'})
+        va = S.materialize(a.plan, a.builds)
+        due = min(r['at_s'] for r in va.reveals if '00003' in r['dst'])
+        t = TS.T0
+        while t < TS.T0 + due:
+            bca.tick(t)
+            bcb.tick(t)
+            t += 3
+        def tree(r):
+            return {f: Path(r.pub(f)).read_bytes() for f in r.files()}
+        ta, tb = tree(a), tree(b)
+        self.assertEqual(ta.keys(), tb.keys())
+        self.assertEqual([f for f in ta if ta[f] != tb[f]], [])               # before the due second the two public trees are byte-identical
+        for f in tb:
+            self.assertNotIn(b'DIFFERENT-RESULT', tb[f])
+        while t < TS.T0 + due + 3000:
+            bca.tick(t)
+            bcb.tick(t)
+            t += 3
+        ta, tb = tree(a), tree(b)
+        diff = sorted(f for f in set(ta) | set(tb) if ta.get(f) != tb.get(f))
+        self.assertTrue(diff, 'after the release the difference must be public (the check is not vacuous)')
+        self.assertTrue(all('e00003' in f for f in diff), diff)
 
 
 if __name__ == '__main__':

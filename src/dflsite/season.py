@@ -132,6 +132,39 @@ def _honors_index(parts):
             "unavailable": honors_unavailable()}
 
 
+def expected_games(plan, key):
+    """How many games the plan says belong to the event `key` (0 for an event that plays none)."""
+    if key.startswith("week_") and key[5:].isdigit():
+        return sum(1 for k in plan["games"] if k.startswith("reg:w%02d:" % int(key[5:])))
+    if key.startswith("tour_round_") and key[11:].isdigit():
+        return sum(1 for k in plan["games"] if k.startswith("tour:r%d:" % int(key[11:])))
+    if key in plan.get("round_sizes", {}):
+        return sum(plan["round_sizes"][key])
+    if key in plan.get("single", {}):
+        return 1
+    return 0
+
+
+def check_event_games(plan, builds):
+    """The built games must be exactly the games the plan expects for each built event: a missing game, an extra one or a game under an unknown event is an error, never skipped
+    (a statistics release or a story is a claim that every game through its event is public)."""
+    names = set(plan["events"])
+    built = {}
+    for gid, rec in builds["games"].items():
+        if rec["key"] not in names:
+            raise SeasonError("game %s belongs to event %r, which is not in the plan" % (gid, rec["key"]))
+        built[rec["key"]] = built.get(rec["key"], 0) + 1
+    for seq, rec in builds["events"].items():
+        if rec["key"] not in names:
+            raise SeasonError("event %s is %r, which is not in the plan" % (seq, rec["key"]))
+        want, got = expected_games(plan, rec["key"]), built.get(rec["key"], 0)
+        if want != got:
+            raise SeasonError("event %s (%s) has %d games built but the plan expects %d" % (seq, rec["key"], got, want))
+    unbuilt = set(built) - {rec["key"] for rec in builds["events"].values()}
+    if unbuilt:
+        raise SeasonError("games of events that are not built: %s" % sorted(unbuilt))
+
+
 def materialize(plan, builds, carry=None, hold_at_end=False):
     """-> View. Pure function of the plan, the builds and (for a later season) the carry record (no clock, no files).
     With a `carry` the season starts at `carry["offset_s"]` on the broadcast clock and every cumulative public file starts from what the earlier seasons made public.
@@ -150,6 +183,7 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         base = int(plan.get("event_base", 0))
         if base != int(carry["last"]["events"]) or any(int(k) <= base for k in builds["events"]):
             raise SeasonError("the season's events do not follow the last one made public (%s)" % carry["last"]["events"])
+    check_event_games(plan, builds)
     ev_seq = {rec["key"]: int(seq) for seq, rec in builds["events"].items()}
     games = builds["games"]
     by_window = {}
