@@ -54,6 +54,35 @@ def journal_isolation(path):
         db.close()
 
 
+def unnamed_share(path, ledger_path):
+    """Unnamed award recipients and unnamed identities in a journal, split by whether the identity ledger covers the season (a ledger year is a calendar year; season = year - first + 1)."""
+    covered = set()
+    if ledger_path:
+        sys.path.insert(0, HERE)
+        import identity_ledger as IL
+        covered_years = set(IL.load(ledger_path)["years"])
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        first_year = None
+        for season, body in db.execute("SELECT season, body FROM journal WHERE kind = 'award' ORDER BY n LIMIT 1"):
+            first_year = json.loads(body)["year"] - season + 1
+        if ledger_path and first_year is not None:
+            covered = {y - first_year + 1 for y in covered_years}
+        out = {"covered": {"award_recipients": 0, "unnamed_award_recipients": 0}, "not_covered": {"award_recipients": 0, "unnamed_award_recipients": 0}}
+        for season, body in db.execute("SELECT season, body FROM journal WHERE kind = 'award'"):
+            grp = out["covered" if season in covered else "not_covered"]
+            for r in json.loads(body)["recipients"]:
+                grp["award_recipients"] += 1
+                grp["unnamed_award_recipients"] += not r.get("name")
+        total = db.execute("SELECT COUNT(*) FROM journal WHERE kind = 'identity'").fetchone()[0]
+        named = sum(1 for (b,) in db.execute("SELECT body FROM journal WHERE kind = 'identity'") if json.loads(b).get("name"))
+        out["identities"] = {"rows": total, "unnamed": total - named}
+        out["ledger_seasons"] = sorted(covered)
+        return out
+    finally:
+        db.close()
+
+
 def du(path):
     if os.path.isfile(path):
         return os.path.getsize(path)
@@ -68,6 +97,7 @@ def main(argv=None):
     ap.add_argument("--sample", type=int, default=60)
     ap.add_argument("--skip", default="")
     ap.add_argument("--min-free-gb", type=float, default=15)
+    ap.add_argument("--identity-ledger", help="the ledger taken at each year close (tools/identity_ledger.py); names players and past staff the league no longer holds")
     a = ap.parse_args(argv)
     skip = set(filter(None, a.skip.split(",")))
     free = shutil.disk_usage(a.out if os.path.isdir(a.out) else os.path.dirname(os.path.abspath(a.out))).free / 2**30
@@ -96,12 +126,20 @@ def main(argv=None):
     if os.path.exists(journal):
         os.remove(journal)
     if "journal" not in skip:
-        out = step("journal", [os.path.join(HERE, "build_narrative_journal.py"), "--league", league, "--out", journal, "--through-season", str(seasons)], rec)
+        led = ["--identity-ledger", a.identity_ledger] if a.identity_ledger else []
+        out = step("journal", [os.path.join(HERE, "build_narrative_journal.py"), "--league", league, "--out", journal, "--through-season", str(seasons), *led], rec)
         try:
             rec["journal"].update({k: v for k, v in json.loads(out).items() if k in ("rows", "games", "transactions", "awards", "identities", "digest")})
         except ValueError:
             pass
         rec["journal"]["isolation"] = journal_isolation(journal)
+        rec["journal"]["unnamed"] = unnamed_share(journal, a.identity_ledger)
+    if "prefix" not in skip and seasons >= 4:
+        out = step("prefix_check", [os.path.join(HERE, "journal_prefix_check.py"), "--league", league, "--short", str(seasons // 2), "--long", str(seasons), *(["--identity-ledger", a.identity_ledger] if a.identity_ledger else [])], rec)
+        try:
+            rec["prefix_check"].update(json.loads(out))
+        except ValueError:
+            pass
     if "narrative" not in skip and os.path.exists(journal):
         nd = os.path.join(a.out, "narrative")
         shutil.rmtree(nd, ignore_errors=True)

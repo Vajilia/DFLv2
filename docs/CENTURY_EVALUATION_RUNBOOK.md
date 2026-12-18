@@ -8,7 +8,7 @@ Written 2026-12-16 so the evaluation can be resumed by anyone from the repositor
 
 ## 1. Read-only evaluation (one command, niced, one core)
 
-`python3 -I tools/century_evaluate.py --league-dir <benchmark dir> --out <private dir> [--seasons N] [--sample 60]`
+`python3 -I tools/century_evaluate.py --league-dir <benchmark dir> --out <private dir> [--seasons N] [--sample 60] [--identity-ledger /home/claude/private/bench/identity_ledger.sqlite]`
 
 Steps and what each answers:
 
@@ -16,7 +16,7 @@ Steps and what each answers:
 |---|---|
 | integrity | both files pass `quick_check` |
 | continuity (`tools/century_check.py`) | game ids unique, seasons contiguous, dates never go back, score/points/winner/tie consistent, player lines add up to team lines, trace counts match; league-wide drift of scoring, home-win share, tie share and play counts (first third against last third, in standard errors) |
-| journal, narrative | generation time, items by kind, archive size, digest, peak memory at the full length |
+| journal (with the ledger), prefix check, narrative | generation time, items by kind, archive size, digest, peak memory at the full length; every award in its own year; the journal through half the seasons equals the first half of the full one; unnamed award recipients and identities, reported separately for the seasons the identity ledger covers (benchmark seasons 48 onward) and the rest |
 | feed, stats, playback sample | export time and size at the full length; share of players named in a spread sample of replays and in statistics (the identity record) |
 | sizes | league, archive, narrative |
 
@@ -43,3 +43,9 @@ Feed size and export time at 100 seasons (step 1); playback bytes per game times
 ## 5. Reporting
 
 Write results qualitatively where they concern Sacramento (they do not: everything above is league-wide). Update `MULTISEASON_BENCHMARKS_2026-12-12.md` and `PROJECT_STATE.md`, and post a note on the handoff channel only if a result affects ChatGPT's work.
+
+## 6. Things the final evaluation must also report (added 2026-12-18)
+
+- Drift: `century_check.py` output `league_trend` (whole and second-half slope, 5-season blocks) for plays, drives, sacks, punts, third downs, passing and rushing yards, penalties and points; compare with `docs/LEAGUE_DRIFT_ANALYSIS_2026-12-18.md` and say which findings held, levelled off or reversed. The ledger's `league_means` table (position counts, mean overall and age of rostered players by year, from season 48) is the first candidate explanation.
+- Real peak memory of every step on the full length (the evaluation records each child's own peak), against the machine's 8 GB.
+- Replay completeness: `tools/replay_coverage.py` on the exported playback; report the share of games with a replay and the share of players named in the sample.
