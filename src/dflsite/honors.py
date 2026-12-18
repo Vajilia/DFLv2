@@ -83,6 +83,10 @@ class _Lookup:
         that year is shown as that year's staff member, and a person the league no longer holds is named from the ledger; without them nothing changes."""
         self.ledger, self.year = ledger, year
         self.w = universe.world
+        now = getattr(self.w.L, "year", None)
+        # What the league holds now (a club's staff, a player's club) is true of the year the league is IN. For a document of an earlier year it is not: using it would show a
+        # coach in the role and club she holds today, or a player at the club she plays for today (a later fact). Such a document gets only what is true for that year: the ledger, or nothing.
+        self.current = year is None or now is None or int(year) == int(now)
         self.teams = teams
         self.tpl = universe.tpl
         self.club_of = {}
@@ -105,12 +109,12 @@ class _Lookup:
         if led is not None and self.year is not None and (self.year, pid) in led["staff"]:
             name, role, club = led["staff"][(self.year, pid)]
             return {"name": name, "role": ROLE_NAMES.get(role, role), "club": self.abbr(club)}
-        if pid in self.staff:
+        if pid in self.staff and self.current:
             club, role, card = self.staff[pid]
             return {"name": "%s %s" % (card.identity.first, card.identity.last), "role": ROLE_NAMES.get(role, role), "club": self.abbr(club)}
         c = w.cards.get(pid)
         if c is not None:
-            club = self.club_of.get(pid)
+            club = self.club_of.get(pid) if self.current else None
             return {"id": int(pid), "name": "%s %s" % (c.identity.first, c.identity.last), "pos": c.identity.pos, "club": self.abbr(club) if club else None}
         if pid in w.persona:
             name, pos = w.persona[pid]

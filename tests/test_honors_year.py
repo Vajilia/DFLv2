@@ -49,6 +49,30 @@ class HonorsYear(unittest.TestCase):
         for part in ("rings", "tiara"):
             self.assertEqual(H.build_part(u, part, 1, T.TEAMS, year=1999)["status"], "not_recorded")
 
+    def test_a_past_year_never_shows_todays_staff_role_or_club_or_a_players_current_club(self):
+        u = two_years()
+        u.world.L.year = 2005                                            # the league is five years on
+        t = H.build_part(u, "tiara", 1, T.TEAMS, year=2000)               # tiara 2000 went to player 1 only here; add a current staff member and a rostered player
+        u.world.tiaras = {1: {2000}, 71: {2000}, 70: {2000}, 2: {2000}}
+        t = H.build_part(u, "tiara", 1, T.TEAMS, year=2000)
+        self.assertEqual([p for p in t["recipients"] if "role" in p], [])
+        self.assertTrue(all(p.get("club") is None for p in t["recipients"]))
+        self.assertEqual({p["id"] for p in t["recipients"]}, {1, 2, 70, 71})
+        self.assertEqual([p["name"] for p in t["recipients"] if p["id"] in (70, 71)], [None, None])
+        # the same year of the league the league is in keeps the live behaviour
+        u.world.L.year = 2000
+        live = H.build_part(u, "tiara", 1, T.TEAMS, year=2000)
+        self.assertEqual(sorted(p["role"] for p in live["recipients"] if "role" in p), ["CEO", "Head coach"])
+
+    def test_the_ledger_names_a_past_years_staff_with_that_years_role_and_club(self):
+        u = two_years()
+        u.world.L.year = 2005
+        u.world.tiaras = {1: {2000}, 71: {2000}}
+        led = {"staff": {(2000, 71): ("Old Boss", "gm", "Baja")}, "people": {}, "years": [2000]}
+        t = H.build_part(u, "tiara", 1, T.TEAMS, year=2000, ledger=led)
+        staff = [p for p in t["recipients"] if "role" in p]
+        self.assertEqual(staff, [{"name": "Old Boss", "role": "General manager", "club": "BAJ"}])
+
 
 if __name__ == "__main__":
     unittest.main()

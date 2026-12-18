@@ -1,0 +1,88 @@
+# Integration rehearsal design (2026-12-18; proposed, not run)
+
+Purpose: show, on a **fresh disposable league that is never the permanent one**, that the whole chain works together and fails safely: simulation, archive, journal, narrative, feeds, statistics, replays, broadcast scheduler, publisher, private hosting and the viewer. Nothing here deploys to production, spends money, or generates the permanent league. The permanent league is generated only after the owner authorizes it, from a revision that passed this rehearsal.
+
+## 1. Three things kept apart
+
+| Layer | What it is | Rule |
+|---|---|---|
+| **Pinned candidate** | engine and data at `512dd1e` (validated by ChatGPT; harness `c0ea1df`) | Never modified. `tools/release_identity.py` proves `src/dfl` and `data` are byte-identical to it. |
+| **Integration revision** | everything the rehearsal runs besides the engine: journal builder, honors, narrative, feeds, statistics, playback export, broadcast daemon, publisher, viewer assets, identity ledger | Frozen by a recorded identity (section 2) before each rehearsal. A change after the freeze means a new rehearsal; passes are not inherited. |
+| **Development tooling** | century benchmark, evaluation and analysis tools, handoff tool | May change freely; never part of the served tree. |
+
+## 2. Release identity (record before every rehearsal)
+
+`python3 -I tools/release_identity.py --candidate 512dd1e... --harness c0ea1df... --out <private>/identity.json` records: integration SHA and whether the tree is clean (a rehearsal requires clean), candidate and harness SHAs, whether engine and data equal the candidate, a content hash of each tree (src, site, data, tools, tests), hashes of the contract documents, and every public format and version the code declares. The file is kept with the rehearsal's evidence and quoted in any pass claim. Still to add to it when the rehearsal exists: the asset manifest and the alert manifest.
+
+## 3. Tiers (what can be done where)
+
+| Tier | Where | What | Needs |
+|---|---|---|---|
+| T0 | this workspace, virtual time | the suites that already exist (season, controller, broadcast run/build/supervisor/timetable/plan/guard, publish, future-result mutation, replay tools, viewer browser suites) | nothing new; rerun on the frozen revision |
+| T1 | this workspace, fresh disposable league (seed 970000 or above, not the benchmark), **real time, shortened season** | the real-league items below that virtual time cannot prove: real feeds, transactions, honors and narrative with a future-result mutation, name survival across trade/exile/restart, fault injection, desktop and mobile viewer measurements | existing resources only. Limit: this workspace restarts, which kills background jobs; a run longer than a few hours needs relaunch support (the daemon already resumes; the rehearsal must prove it) |
+| T2 | the capped 48-hour broadcast rehearsal package prepared in November (`docs/BROADCAST_REHEARSAL.md`, `FRESH_REHEARSAL_*`) on a private host | one complete real-time season (106 windows, 400 games) with the guard and drills | **owner authorization and a host** (a financial commitment). Not started and not assumed. |
+| T3 | ChatGPT's independent validation | candidate 5 on a real machine under its harness | owner's attended window; ChatGPT owns it |
+
+T1 is where this work can proceed now. T2 is where the remaining uncertainty about real-time behaviour over many hours lives, and the design should not claim it is covered by T1.
+
+## 4. Test matrix (gate, test, pass criterion, status)
+
+| Gate | Test | Pass criterion | Status |
+|---|---|---|---|
+| Release identity | `release_identity.py`, clean tree | recorded; engine/data identical to candidate | tool done; to run at the freeze |
+| Spoiler: daemon | `tests/test_season_future_mutation.py` | whole public tree byte-identical until release time; negative control differs after | passes (synthetic rig) |
+| Spoiler: journal | `tools/journal_prefix_check.py` | journal through season A equals the first A seasons of a longer one | passes (20 vs 41 seasons) |
+| Spoiler: narrative | `tests/test_news_long.py` on the real journal | changing a later game changes nothing earlier; regeneration identical | passes (10-season slice; 20 running); full length after the benchmark |
+| Spoiler: real surfaces | T1 mutation: change one future result in the disposable league's archive copy and compare every release before it, byte for byte, over feeds, transactions, honors, narrative, history, tickers, identities, indexes, replay URLs, status and network responses | identical until the release second; accepted lookahead stated (whole plays inside a five-second bucket) | **open** |
+| Award and name correctness | `century_evaluate.py` journal check; `tests/test_honors_year.py`; identity ledger test | every award in its own year; past staff and retired players named from records taken at the time, else blank | done on benchmark; ledger covers seasons recorded after 2026-12-18 only |
+| Scheduler and recovery | T1 fault injection, section 5 | each fault: no wrong or missing public file, no early result, daemon resumes at the right second | **open** |
+| Atomic publication | kill the publisher at every write boundary (reuse `tests/test_site_publish*.py` points) | readers never see a partial release; replay of publication idempotent | partly (unit level) |
+| Storage and recovery | `century_evaluate.py` plus backup/restore budget (runbook section 3) | restored league digest identical; publication cursor correct after restore | 25 seasons measured; 100 open |
+| Replay completeness | `tools/replay_coverage.py`, `replay_public_scan.py` on the T1 league | every released game has its replay; scan finds no private field | tools exist; to run |
+| Statistics reconciliation | `export_stats` totals against box scores by group and step | zero unreconciled | passes on the benchmark export (no problems reported); to repeat at the freeze |
+| Viewer | desktop and phone-size browser runs on T1 with frame rate and bytes per minute | within the budgets in `BROADCAST_FRONTEND_CONTRACT.md`; no console errors; the earlier failing status request fixed or explained | **open** |
+| Private hosting access control | requests without credentials; directory listing; private paths | all refused; no archive or journal served | design only (T2 host) |
+| Accessibility and browsers | existing browser suites plus keyboard and contrast checks | none failing | partly |
+| Rollback | section 6 drills | each ends in the stated state | **open** |
+| Draft history | owner decision 8: only after baseline validation, scope confirmed, validated separately | n/a now | not started, deliberately |
+
+## 5. Fault injections for T1 (each with the state it must end in)
+
+1. Publisher process killed mid-release, then restarted: the public tree equals the plan's tree for the current second; no temp file left; nothing from the future.
+2. Builder slow or hung past its deadline: the soft gate holds the broadcast, the hard gate stops it; no result appears early; resume releases the held items in order.
+3. Disk pressure (a capped scratch volume): the guard trips before a partial write; evidence kept; no deletion of existing evidence.
+4. Partial write (truncate a staged file): the manifest check refuses the release; the previous release stays live.
+5. Network interruption between the daemon and the host (T2 only; locally an unwritable publication root): publication retries idempotently.
+6. Host reboot and restore from backup: the daemon starts from the restored league, the publication cursor matches the public tree, no result before its time.
+7. Trade, exile and restart during the run: a player's name, number and past games stay named and unchanged (the ledger and journal agree).
+8. A long game and the postseason: the Bowl and delayed honors appear at their release times, not before.
+9. Late join and refresh: a viewer opening mid-game sees only released material.
+10. Concurrent games: the ticker and standings never run ahead of any one game.
+
+Each is a scripted check that prints PASS or FAIL with the evidence path; failures are kept, never retried silently.
+
+## 6. Rollback
+
+Lightest first: (a) pause the daemon with the guard (`broadcast_run.py pause`), keep everything; (b) release the held item after the cause is fixed; (c) restore the last good public release (publication is by whole-release rename, so rolling back is pointing at the previous release); (d) restore the league and archive from the verified backup pair and resume from its cursor; (e) discard the disposable league and start the rehearsal again from the frozen revision. A public file that has been served cannot be recalled: a spoiler-class trip aborts the run (it is not resumable), as in the earlier rehearsal rules. The permanent league has no rollback beyond its backups, which is why nothing here is run on it.
+
+## 7. Dependencies and order
+
+1. Benchmark finishes (about 50 more seasons, roughly 12 hours of runtime plus restarts). Not a dependency for T1; T1 uses its own small league.
+2. Freeze the integration revision and record its identity.
+3. T1 league: one disposable league, shortened season, real time; run the matrix; collect evidence in a private folder.
+4. Century evaluation on the finished benchmark league (memory, performance, consistency, narrative, publication, replay completeness).
+5. Report, ask the owner for T2 only if T1 passes and the remaining questions need real hours.
+
+## 8. Risks
+
+- **Real-time over many hours is untested here**; this workspace restarts. Mitigation: the run must prove resumption; T2 remains the only full test.
+- **Lookahead inside a release bucket is accepted by design**; a viewer cannot be promised "zero peeking", only no result before its release second.
+- **Names for the permanent league** depend on the identity ledger being taken at each year close of that league's generation; the generation procedure must call it (as the benchmark now does). A league generated without it cannot be repaired afterwards.
+- **Post-hoc honors for past years** are only as good as the ledger; without it past staff stay blank.
+- **Drift in the scoring environment** (see `LEAGUE_DRIFT_ANALYSIS_2026-12-18.md`) is a league-concept question, not a rehearsal question, but it affects what viewers see over decades.
+- **Shared misreadings**: the monitor's oracle and the daemon were written by the same side; an independent reading (ChatGPT's review of the rules) is part of the gate.
+- **Compute**: two cores, no GPU, 8 GB; the benchmark and any T1 work compete for them.
+
+## 9. What needs the owner
+
+Nothing for T0 and T1. A T2 host and its cost, the attended window for candidate 5 validation, and any answer to the scoring-environment question are owner decisions; none is requested yet.
