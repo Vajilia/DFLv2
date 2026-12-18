@@ -64,6 +64,47 @@ class JournalAcrossEvents(unittest.TestCase):
                 added_before += 1                                                                        # rows of this journal sit after a step that a later event still adds
         self.assertGreater(added_before, 0, 'expected the Tour round to add rows before the Sunday games already in the journal')
 
+    def test_every_event_records_a_closed_slice_that_the_final_journal_still_holds_exactly(self):
+        from dflsite import closure as CL
+        import json
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        final = [{'n': n, 'step': st, 'kind': k, 'season': se, 'data': json.loads(body)} for n, st, k, se, body in self.rows(self.copies[-1])]
+        prev = None
+        for seq in sorted(int(k) for k in b['events']):
+            j = b['events'][str(seq)]['journal']
+            n, d = CL.closed_slice_digest(final, j['closed_below'])
+            self.assertEqual((n, d), (j['closed_rows'], j['closed_digest']), 'event %d: the closed slice it recorded is not what the final journal holds' % seq)
+            self.assertEqual([r['n'] for r in final[:n]], list(range(1, n + 1)))                          # inside the closed slice the row numbers are stable
+            self.assertLessEqual(j['closed_rows'], j['rows'])
+            if prev:
+                self.assertGreaterEqual(j['closed_below'], prev['closed_below'])
+                self.assertGreaterEqual(j['closed_rows'], prev['closed_rows'])
+            prev = j
+        # the Tour game is dated before week 1's Sunday games, yet week 1 stays open until the Tour round is committed
+        e12, e13 = b['events']['12']['journal'], b['events']['13']['journal']
+        self.assertEqual(e12['closed_below'], 'S001-W01-0pre')
+        self.assertEqual(e13['closed_below'], 'S001-W02-0pre')
+        self.assertGreater(e13['closed_rows'], e12['closed_rows'])
+
+    def test_a_changed_closed_row_stops_the_build_before_anything_is_replaced(self):
+        import json
+        import shutil
+        import sqlite3
+        from dflsite import closure as CL
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        j = b['events']['13']['journal']
+        work = os.path.join(self.tmp.name, 'neg.sqlite')
+        shutil.copyfile(self.copies[-1], work)
+        db = sqlite3.connect(work)
+        n, st, body = db.execute("SELECT n, step, body FROM journal WHERE kind = 'identity' ORDER BY n LIMIT 1").fetchone()
+        doc = json.loads(body)
+        doc['name'] = 'Somebody Else'                                                                      # a corrected early identity
+        db.execute('UPDATE journal SET body = ? WHERE n = ?', (json.dumps(doc, sort_keys=True, separators=(',', ':')), n))
+        db.commit()
+        rows = [{'n': a, 'step': s_, 'kind': k, 'season': se, 'data': json.loads(x)} for a, s_, k, se, x in db.execute('SELECT n, step, kind, season, body FROM journal ORDER BY n')]
+        db.close()
+        self.assertNotEqual(CL.closed_slice_digest(rows, j['closed_below']), (j['closed_rows'], j['closed_digest']))
+
     def test_the_journal_after_the_last_event_digest_is_the_recorded_one(self):
         import hashlib
         import json

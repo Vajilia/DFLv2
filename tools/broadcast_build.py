@@ -40,6 +40,8 @@ sys.path.insert(0, os.path.join(ROOT, "src"))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 import rootlock as RL  # noqa: E402
 from dflsite import broadcast as B  # noqa: E402
+from dflsite import closure as CL  # noqa: E402
+from dflsite import journal_games as JG  # noqa: E402
 from dflsite import season as S  # noqa: E402
 
 PY = sys.executable
@@ -142,24 +144,50 @@ def build_stats(P, seq):
     return out["release"]
 
 
-def build_journal(P, seq):
+def build_journal(P, seq, plan, prev=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
-    simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename): every older one is a prefix of it,
-    which the record proves: rows and digest of the journal as it stood after this event. -> {"rows", "digest", "last_step"}."""
+    simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
+
+    The journal is NOT append-only across events: row order is chronological (by step), event order is not, so a later event can add rows in front of rows already there
+    (src/dflsite/closure.py). `rows` and `digest` therefore describe this one snapshot only. What later events can never touch is the CLOSED slice, the rows with a step strictly below
+    `closed_below`; its row count and digest are recorded separately, and each rebuild first checks that the slice recorded by the previous event is still byte-identical (refusing, before
+    anything is replaced, when it is not) and that the closure did not move back. Only the closed slice may be published, numbered or turned into stories.
+    -> {"rows", "digest", "last_step", "closed_below", "closed_rows", "closed_digest"}."""
     import build_narrative_journal as NJ
+    import sqlite3
     os.makedirs(P["journal"], exist_ok=True)
     tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
     summary = NJ.build_to_file(P["league"], tmp)
-    import sqlite3
+    maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
+    base = int(plan.get("event_base", 0))
+    below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps)
     db = sqlite3.connect(tmp)
     try:
+        def rows():
+            for n, st, k, se, body in db.execute("SELECT n, step, kind, season, body FROM journal ORDER BY n"):
+                yield {"n": n, "step": st, "kind": k, "season": se, "data": json.loads(body)}
         last = db.execute("SELECT MAX(step) FROM journal").fetchone()[0]
+        try:
+            CL.advance(prev["closed_below"] if prev else None, below)
+            if prev:
+                n0, d0 = CL.closed_slice_digest(rows(), prev["closed_below"])
+                if (n0, d0) != (prev["closed_rows"], prev["closed_digest"]):
+                    raise SystemExit("the closed part of the journal (steps below %s) changed after event %d: %d rows then, %d now; nothing was replaced"
+                                     % (prev["closed_below"], seq - 1, prev["closed_rows"], n0))
+        except Exception:
+            db.close()
+            os.unlink(tmp)
+            raise
+        closed_rows, closed_digest = CL.closed_slice_digest(rows(), below)
     finally:
-        db.close()
+        try:
+            db.close()
+        except Exception:
+            pass
     os.replace(tmp, os.path.join(P["journal"], "journal.sqlite"))
-    return {"rows": summary["rows"], "digest": summary["digest"], "last_step": last}
+    return {"rows": summary["rows"], "digest": summary["digest"], "last_step": last, "closed_below": below, "closed_rows": closed_rows, "closed_digest": closed_digest}
 
 
 def build_honors(P, builds, key, plan, teams):
@@ -253,7 +281,8 @@ def step_one(P, plan, slot_s):
     t2 = time.time()
     new = build_games(P, builds, seq, key, slot_s, plan["season"])
     stats = build_stats(P, seq)
-    journal = build_journal(P, seq)
+    prev = (builds["events"].get(str(seq - 1)) or {}).get("journal")
+    journal = build_journal(P, seq, plan, prev)
     t3 = time.time()
     parts = build_honors(P, builds, key, plan, teams_of(P, release))
     t4 = time.time()
