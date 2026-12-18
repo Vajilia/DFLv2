@@ -49,7 +49,7 @@ def paths(root):
     root = os.path.abspath(root)
     P = {"root": root, "league": os.path.join(root, "league", "league.db"), "ctl": os.path.join(root, "league", "ctl"), "store": os.path.join(root, "store"),
          "feed": os.path.join(root, "store", "feed"), "playback": os.path.join(root, "store", "playback"), "honors": os.path.join(root, "store", "honors"),
-         "stats": os.path.join(root, "store", "stats"), "log": os.path.join(root, "build.log.jsonl")}
+         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "log": os.path.join(root, "build.log.jsonl")}
     P["bdir"], P["season_n"] = target(P["store"])
     return P
 
@@ -140,6 +140,26 @@ def build_stats(P, seq):
     if out.get("feed_events") != seq:
         raise SystemExit("the statistics release covers %s events, expected %d" % (out.get("feed_events"), seq))
     return out["release"]
+
+
+def build_journal(P, seq):
+    """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
+    simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename): every older one is a prefix of it,
+    which the record proves: rows and digest of the journal as it stood after this event. -> {"rows", "digest", "last_step"}."""
+    import build_narrative_journal as NJ
+    os.makedirs(P["journal"], exist_ok=True)
+    tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+    summary = NJ.build_to_file(P["league"], tmp)
+    import sqlite3
+    db = sqlite3.connect(tmp)
+    try:
+        last = db.execute("SELECT MAX(step) FROM journal").fetchone()[0]
+    finally:
+        db.close()
+    os.replace(tmp, os.path.join(P["journal"], "journal.sqlite"))
+    return {"rows": summary["rows"], "digest": summary["digest"], "last_step": last}
 
 
 def build_honors(P, builds, key, plan, teams):
@@ -233,10 +253,11 @@ def step_one(P, plan, slot_s):
     t2 = time.time()
     new = build_games(P, builds, seq, key, slot_s, plan["season"])
     stats = build_stats(P, seq)
+    journal = build_journal(P, seq)
     t3 = time.time()
     parts = build_honors(P, builds, key, plan, teams_of(P, release))
     t4 = time.time()
-    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats}
+    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal}
     B.put(os.path.join(P["bdir"], S.BUILDS), builds)
     rec = {"seq": seq, "key": key, "release": release, "games": len(new), "honors": parts,
            "seconds": {"league": round(t1 - t0, 1), "feed": round(t2 - t1, 1), "games": round(t3 - t2, 1), "honors": round(t4 - t3, 1)}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

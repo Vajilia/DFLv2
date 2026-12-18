@@ -21,6 +21,60 @@ def sh(*a, check=True):
     return p
 
 
+class JournalAcrossEvents(unittest.TestCase):
+    """The journal is built after every event. Its row order is by STEP (chronology), but the broadcast's event order is not the step order: the first Tour round is broadcast after
+    the first week yet sits on that week's Saturday night, before the week's Sunday games. So a later event can add rows in front of rows that are already public: the journal after
+    event N is a prefix of the later one only up to the first step a later event adds. Publication must use that stable step, never the last step seen."""
+    @classmethod
+    def setUpClass(cls):
+        import shutil
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = os.path.join(cls.tmp.name, 'season')
+        sh('init', '--root', cls.root, '--seed', '4242')
+        cls.copies = []
+        for i in range(13):
+            sh('step', '--root', cls.root, '--events', '1')
+            dst = os.path.join(cls.tmp.name, 'j%02d.sqlite' % (i + 1))
+            shutil.copyfile(os.path.join(cls.root, 'store/journal/journal.sqlite'), dst)
+            cls.copies.append(dst)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    @staticmethod
+    def rows(path):
+        import sqlite3
+        db = sqlite3.connect(path)
+        try:
+            return db.execute('SELECT n, step, kind, season, body FROM journal ORDER BY n').fetchall()
+        finally:
+            db.close()
+
+    def test_rows_below_the_first_step_a_later_event_adds_never_change_and_one_event_adds_earlier_steps(self):
+        allrows = [self.rows(p) for p in self.copies]
+        final = allrows[-1]
+        added_before = 0
+        for i, cur in enumerate(allrows[:-1]):
+            later = set((r[1], r[2], r[4]) for r in final) - set((r[1], r[2], r[4]) for r in cur)      # content the later journals have and this one lacks
+            stable = min((st for st, _, _ in later), default='~')                                       # the first step any later event adds
+            keep = [r for r in cur if r[1] < stable]
+            self.assertEqual(keep, final[:len(keep)], 'event %d: a row below the stable step %s changed or moved' % (i + 1, stable))
+            if any(r[1] > stable for r in cur):
+                added_before += 1                                                                        # rows of this journal sit after a step that a later event still adds
+        self.assertGreater(added_before, 0, 'expected the Tour round to add rows before the Sunday games already in the journal')
+
+    def test_the_journal_after_the_last_event_digest_is_the_recorded_one(self):
+        import hashlib
+        import json
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        last = b['events'][str(max(int(k) for k in b['events']))]['journal']
+        text = '[' + ','.join(json.dumps({'n': n, 'step': st, 'kind': k, 'season': se, 'data': json.loads(body)}, sort_keys=True, separators=(',', ':'))
+                              for n, st, k, se, body in self.rows(self.copies[-1])) + ']'
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), last['digest'])
+        self.assertEqual(len(self.rows(self.copies[-1])), last['rows'])
+
+
 class Builder(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -62,6 +116,13 @@ class Builder(unittest.TestCase):
             counts.append(len(built))
         self.assertEqual(counts, sorted(counts))
         self.assertGreater(counts[-1], 0)
+
+    def test_each_event_records_the_rows_and_digest_of_the_journal_it_left(self):
+        evs = sorted(self.builds['events'].items(), key=lambda kv: int(kv[0]))
+        rows = [ev['journal']['rows'] for _, ev in evs]
+        self.assertEqual(rows, sorted(rows))
+        self.assertTrue(all(len(ev['journal']['digest']) == 64 for _, ev in evs))
+        self.assertTrue(os.path.isfile(os.path.join(self.store, 'journal/journal.sqlite')))
 
     def test_week_one_games_are_recorded_with_the_published_replay_bytes(self):
         games = self.builds['games']
