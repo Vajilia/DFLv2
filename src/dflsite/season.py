@@ -36,6 +36,8 @@ import time
 from . import broadcast as B
 from . import playback as PB
 from . import status as ST
+from . import stories as STO
+from dflnews import release as R
 
 PLAN = "plan.json"
 BUILDS = "builds.json"
@@ -104,6 +106,7 @@ class View:
         self.end_s = None                # the actual end on the broadcast clock, overruns included (only when complete)
         self.last = None                 # the last release of a complete season
         self.playback, self.honors_parts, self.carry_replays = [], [], []
+        self.story_seasons = []          # the top-index entries of the seasons whose stories are shown, the earlier ones carried
         self.surfaces = {}               # the last revealed release of each cumulative surface (statistics, transactions): {name: {"release", "events"}}
 
 
@@ -197,7 +200,7 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
             for g, k in assign_round(plan, rk, gids).items():
                 by_window.setdefault(k, []).append(g)
     v = View()
-    done_s, surface_pending = {}, []
+    done_s, surface_pending, event_at = {}, [], {}
     offset = int(carry["offset_s"]) if carry else 0
     v.total_s = plan["total_s"] + offset
     shift, announce_at, order = offset, offset, 0
@@ -225,6 +228,9 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         for name, rec in sorted((carry.get("surfaces") or {}).items()):
             _surface_reveal(add, name, rec["release"], rec["events"], offset)
             v.surfaces[name] = dict(rec)
+    if carry and carry.get("story_seasons"):
+        v.story_seasons = [dict(e) for e in carry["story_seasons"]]
+        add(at_s=offset, dst="stories/index.json", data=STO.top_index(v.story_seasons), group="stories-list", last=True)
     gen = builds.get("genesis")
     if gen:                                                # the state of the league before the broadcast began
         add(at_s=0, src="feed/releases/" + gen["release"], dst="releases/" + gen["release"])
@@ -263,6 +269,8 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         announce_at = at
         surface_pending.append((int(last["events"]), at, last))
         for k in it["events"]:
+            event_at[ev_seq[k]] = at
+        for k in it["events"]:
             for g in sorted(games):
                 if games[g]["key"] == k:
                     entry = games[g]["entry"]
@@ -283,7 +291,11 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         v.playback, v.honors_parts = playback, honors_parts
         if hold_at_end:
             v.horizon, v.horizon_why = v.end_s, "season complete; the next season has not started"
-    _reveal_surfaces(v, add, builds, ev_seq, games, done_s, surface_pending)
+    tx_sched = {}
+    if carry and (carry.get("surfaces") or {}).get("transactions", {}).get("horizon"):
+        tx_sched[carry["surfaces"]["transactions"]["horizon"]] = int(carry["offset_s"])
+    _reveal_surfaces(v, add, builds, ev_seq, games, done_s, surface_pending, tx_sched)
+    _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched)
     return v
 
 
@@ -294,7 +306,7 @@ def _surface_reveal(add, name, release, events, at):
         data=_canonical({"format": "dfl-public-%s" % name, "format_version": 1, "kind": "pointer", "release": release, "feed_events": int(events)}))
 
 
-def _reveal_surfaces(v, add, builds, ev_seq, games, done_s, pending):
+def _reveal_surfaces(v, add, builds, ev_seq, games, done_s, pending, tx_sched):
     """A surface release made through event N is shown no earlier than the event's own reveal AND no earlier than the second every game of events 1..N is over; a game that has
     no window yet (a later window, a window not built) holds it. Snapshots are therefore shown in order, each with its true through-event number."""
     key_seq = {k: s for k, s in ev_seq.items()}
@@ -307,6 +319,10 @@ def _reveal_surfaces(v, add, builds, ev_seq, games, done_s, pending):
             if rel:
                 _surface_reveal(add, name, rel, seq, when)
                 v.surfaces[name] = {"release": rel, "events": seq}
+                if name == "transactions":
+                    h = rec["transactions"]["horizon"]
+                    v.surfaces[name]["horizon"] = h
+                    tx_sched[h] = min(tx_sched.get(h, when), when)
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- the daemon
@@ -390,7 +406,7 @@ class SeasonBroadcaster(B.Broadcaster):
                 replays.append({"gid": g["gid"], "replay": end["replay"], "final": end["final"], "season": head.get("season"), "game_kind": head.get("game_kind")})
         return {"format": CARRY_FORMAT, "format_version": 1, "season": int(self.plan["season"]) + 1, "seasons": list(prior["seasons"]) + [int(self.plan["season"])],
                 "offset_s": offset, "playback": sorted(v.playback, key=lambda e: e["gid"]), "honors": v.honors_parts, "replays": sorted(replays, key=lambda r: r["gid"]),
-                "last": v.last, "surfaces": dict(v.surfaces)}
+                "last": v.last, "surfaces": dict(v.surfaces), "story_seasons": list(v.story_seasons)}
 
     def _maybe_hand_over(self, now):
         """At the end of the season on air, start the next one if it is prepared, built far enough to be named and fits what has been made public. Nothing else
@@ -513,3 +529,37 @@ class SeasonBroadcaster(B.Broadcaster):
                "runner": {"state": "running" if moving else "paused", "updated_at": t, "pace_seconds": None, "next_event_due": None,
                           "last_event_at": last_pub, "events": cur["events"] if cur else 0, "until_events": None, "limit_reached": False}}
         ST.write_atomic(path, doc)
+
+
+def _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched):
+    """A story is shown no earlier than (a) every game at or before its journal step is over, (b) the transactions surface covers its step (a story that may mention a trade or a signing
+    must not be seen before it), and (c) the event that made it exists on the broadcast. A story whose condition does not hold yet is held: nothing about it is public, not a file, a count or
+    a link. The lists name only stories that are already shown."""
+    steps, new = {}, []
+    for seq_s, rec in sorted(builds["events"].items(), key=lambda kv: int(kv[0])):
+        st = rec.get("stories")
+        if st:
+            steps.update(st.get("game_steps") or {})
+            new += [(int(seq_s), e) for e in st["new"]]
+    if not new:
+        return
+    known = {g: st for g, st in steps.items() if g in done_s}
+    unknown = sorted(st for g, st in steps.items() if g not in done_s)
+    times = R.step_release_times(known, {g: done_s[g] for g in known}, extra_steps=[e["step"] for _s, e in new])
+    due = {}
+    for seq, e in new:
+        if seq not in event_at or (unknown and e["step"] >= unknown[0]):
+            continue
+        rel, _held = R.item_release_with_surfaces(e["step"], times, {"transactions": tx_sched}, required=("transactions",))
+        if rel is None:
+            continue
+        due.setdefault(max(rel, event_at[seq]), []).append(e)
+    lists = STO.Lists([e for e in v.story_seasons if e["season"] != int(plan["season"])])
+    for t in sorted(due):
+        batch = sorted(due[t], key=lambda e: (e["step"], e["id"]))
+        for e in batch:
+            add(at_s=t, src="stories/items/%s.json" % e["id"], dst="stories/items/%s.json" % e["id"])
+        for path, data in sorted(lists.add(batch).items()):
+            add(at_s=t, dst=path, data=data, group="stories-list", last=True)
+    if lists.by:
+        v.story_seasons = lists.top()

@@ -210,6 +210,64 @@ class JournalAcrossEvents(unittest.TestCase):
             got = BB.build_transactions(P, pending, seq)
             self.assertEqual(got['release'], ev['transactions']['release'], 'event %d: a row above the closure changed the published bytes' % seq)
 
+    def test_stories_are_made_from_the_closed_slice_only_are_never_rewritten_and_match_a_reference_run(self):
+        import shutil
+        import sqlite3
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import broadcast_build as BB
+        from dflnews import archive as A, pipeline as PL, profiles as PR, source as SRC
+        from dflsite import stories as ST
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        seen, last_below = {}, None
+        for seq in sorted(int(k) for k in b['events']):
+            ev = b['events'][str(seq)]
+            st = ev['stories']
+            if st is None:
+                continue
+            for e in st['new']:
+                self.assertNotIn(e['id'], seen, 'a story is announced by exactly one event')
+                self.assertLess(e['step'], ev['journal']['closed_below'], 'a story at or above the closure was published')
+                path = os.path.join(self.root, 'store/stories/items', e['id'] + '.json')
+                with open(path, 'rb') as f:
+                    doc = json.loads(f.read())
+                self.assertEqual(sorted(doc), sorted(ST.FIELDS))
+                self.assertEqual((doc['outlet'], doc['kind'], doc['headline'], doc['season'], doc['week']), (e['outlet'], e['kind'], e['headline'], e['season'], e['week']))
+                seen[e['id']] = e['step']
+            last_below = ev['journal']['closed_below']
+        self.assertGreater(len(seen), 50, 'week 1 and the first Tour round have stories')
+        # the reference: one narrative run over the final journal cut at the final closure
+        d = os.path.join(self.tmp.name, 'ref')
+        os.makedirs(d)
+        shutil.copyfile(self.copies[-1], os.path.join(d, 'j.sqlite'))
+        db = sqlite3.connect(os.path.join(d, 'j.sqlite'))
+        db.execute('DELETE FROM journal WHERE step >= ?', (last_below,))
+        db.commit()
+        db.close()
+        clubs = PR.load_clubs(os.path.join(ROOT, 'data', 'season1'))
+        PL.run(SRC.FileSource(os.path.join(d, 'j.sqlite')), os.path.join(d, 'n.db'), os.path.join(d, 'w'), clubs, PR.outlets(clubs), close_seasons=())
+        arc = A.Archive(os.path.join(d, 'n.db'))
+        ref = {i['id']: i['step'] for i in arc.items() if i['step'] < last_below}
+        arc.close()
+        self.assertEqual(seen, ref, 'the stories published event by event are exactly the reference run over the closed slice')
+        # a future-result mutation above the closure of event 12 cannot change event 12's stories
+        ev = b['events']['12']
+        root = os.path.join(self.tmp.name, 'smut')
+        os.makedirs(os.path.join(root, 'store/journal'))
+        shutil.copyfile(self.copies[11], os.path.join(root, 'store/journal/journal.sqlite'))
+        shutil.copytree(os.path.join(self.root, 'store/stories'), os.path.join(root, 'store/stories'))
+        db = sqlite3.connect(os.path.join(root, 'store/journal/journal.sqlite'))
+        changed = db.execute("UPDATE journal SET body = replace(replace(body, '\"home\"', '\"TMPX\"'), '\"away\"', '\"home\"') WHERE kind = 'game' AND step >= ?", (ev['journal']['closed_below'],)).rowcount
+        self.assertGreater(changed, 0)
+        db.execute("UPDATE journal SET body = replace(body, '\"TMPX\"', '\"away\"') WHERE kind = 'game' AND step >= ?", (ev['journal']['closed_below'],))
+        db.commit()
+        db.close()
+        P = BB.paths(root)
+        P['season_n'] = 1
+        pending = {'events': {k: v for k, v in b['events'].items() if int(k) <= 12}, 'games': b['games']}
+        got = BB.build_stories(P, pending, 12)
+        self.assertEqual(got['new'], [], 'nothing new: the mutated future changed no story that event 12 had made')
+        self.assertEqual(got['count'], sum(len(b['events'][k]['stories']['new']) for k in b['events'] if int(k) <= 12 and b['events'][k]['stories']))
+
     def test_a_crash_after_the_journal_was_replaced_grants_nothing_and_catches_up_exactly_once(self):
         import shutil
         import sqlite3

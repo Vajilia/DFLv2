@@ -17,6 +17,25 @@ from dflsite import broadcast as B, season as S
 import test_season as TS
 
 
+HORIZON = {1: 'S901-W00-7post', 2: 'S901-W01-7post', 3: 'S901-W02-7post'}
+
+
+def story(i, step, season=901, week=1, outlet='o1', kind='recap'):
+    return {'id': 'st%04d' % i, 'step': step, 'season': season, 'week': week, 'outlet': outlet, 'kind': kind, 'headline': 'Headline %d' % i}
+
+
+def add_stories(rig, per_event):
+    """per_event: {event number: [story metadata]}; the story files are private store files whose text names the story."""
+    for n, items in per_event.items():
+        steps = {g: ('S901-W01-3sunM' if g.startswith('S901/reg:w01') else 'S901-W02-3sunM') for g, r in rig.builds['games'].items() if r['seq'] == n}
+        rig.builds['events'][str(n)]['stories'] = {'new': items, 'game_steps': steps, 'count': len(items)}
+        for it in items:
+            d = os.path.join(rig.store, 'stories/items')
+            os.makedirs(d, exist_ok=True)
+            B.put(os.path.join(d, it['id'] + '.json'), {'id': it['id'], 'text': 'STORY-TEXT-%s' % it['id']})
+    B.put(os.path.join(rig.store, S.BUILDS), rig.builds)
+
+
 def add_surfaces(rig):
     """Give every built event a statistics release and a transactions release (private, with a marker naming the event)."""
     for n in sorted(int(k) for k in rig.builds['events']):
@@ -26,7 +45,7 @@ def add_surfaces(rig):
             os.makedirs(d, exist_ok=True)
             B.put(os.path.join(d, 'index.json'), {'through_event': n, 'marker': 'RESULT-OF-EVENT-%d' % n})
         rig.builds['events'][str(n)]['stats'] = st
-        rig.builds['events'][str(n)]['transactions'] = {'release': tx, 'horizon': 'S901-W00-7post', 'transactions': n}
+        rig.builds['events'][str(n)]['transactions'] = {'release': tx, 'horizon': HORIZON[n], 'transactions': n}
     B.put(os.path.join(rig.store, S.BUILDS), rig.builds)
 
 
@@ -87,7 +106,7 @@ class Surfaces(unittest.TestCase):
                 self.assertEqual(p['feed_events'], int(p['release'][1:6]))
                 self.assertTrue(r['last'], 'the pointer is applied after the release it names')
                 self.assertEqual(r['at_s'], rel[p['release']])
-        self.assertEqual(v.surfaces, {'stats': {'release': 'e00003-st', 'events': 3}, 'transactions': {'release': 'e00003-tx', 'events': 3}})
+        self.assertEqual(v.surfaces, {'stats': {'release': 'e00003-st', 'events': 3}, 'transactions': {'release': 'e00003-tx', 'events': 3, 'horizon': 'S901-W02-7post'}})
 
     def test_a_game_of_an_earlier_event_that_is_not_over_holds_every_later_release(self):
         plan = copy.deepcopy(self.rig.plan)
@@ -134,6 +153,72 @@ class Surfaces(unittest.TestCase):
         names = {(r['dst'], r['at_s']) for r in v2.reveals}
         self.assertIn(('stats/releases/e00003-st', carry['offset_s']), names)
         self.assertIn(('transactions/latest.json', carry['offset_s']), names)
+
+
+class Stories(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rig = TS.Rig(self.tmp.name)
+        add_surfaces(self.rig)
+        self.items = {2: [story(1, 'S901-W01-6mon'), story(2, 'S901-W01-6mon', outlet='o2', kind='weekly')], 3: [story(3, 'S901-W02-6mon', week=2), story(4, 'S901-W09-6mon', week=9)]}
+        add_stories(self.rig, self.items)
+
+    def shown_times(self, v):
+        return {r['dst'].split('/')[-1][:-5]: r['at_s'] for r in v.reveals if r['dst'].startswith('stories/items/')}
+
+    def test_a_story_waits_for_its_games_the_transactions_surface_and_its_own_event_and_is_never_early(self):
+        v = S.materialize(self.rig.plan, self.rig.builds)
+        t = self.shown_times(v)
+        tx = {r['dst'].split('/')[-1]: r['at_s'] for r in v.reveals if r['dst'].startswith('transactions/releases/')}
+        ev_at = {p['events']: p['at_s'] for p in v.pointers}
+        done = {g['gid']: w['start_s'] + int(-(-(g['length_s'] + 0) // 1)) for w in v.windows for g in w['games']}
+        self.assertEqual(sorted(t), ['st0001', 'st0002', 'st0003'], 'the story beyond every published horizon is held')
+        for iid, ev, tx_rel in (('st0001', 2, 'e00002-tx'), ('st0002', 2, 'e00002-tx'), ('st0003', 3, 'e00003-tx')):
+            self.assertGreaterEqual(t[iid], tx[tx_rel], iid + ' must not be shown before the transactions that cover it')
+            self.assertGreaterEqual(t[iid], ev_at[ev])
+            upto = [g for g, r in self.rig.builds['games'].items() if r['seq'] <= ev]
+            self.assertGreaterEqual(t[iid], max(done[g] for g in upto))
+
+    def test_lists_name_only_shown_stories_and_there_is_no_file_count_or_link_early(self):
+        v = S.materialize(self.rig.plan, self.rig.builds)
+        t = self.shown_times(v)
+        lists = [(r['at_s'], r['dst'], json.loads(r['data'])) for r in v.reveals if r['dst'].startswith('stories/') and 'data' in r]
+        for at, dst, doc in lists:
+            if doc['kind'] == 'week':
+                self.assertTrue(all(t[e['id']] <= at for e in doc['stories']), '%s names a story that is not shown yet at %s' % (dst, at))
+            if doc['kind'] == 'season':
+                self.assertTrue(all(w['count'] > 0 for w in doc['weeks']))
+        self.assertFalse([d for _a, d, _x in lists if 'W09' in d], 'a held story has no week file')
+        first = min(t.values())
+        self.assertTrue(all(a >= first for a, _d, _x in lists), 'no list before the first story')
+        top = [json.loads(r['data']) for r in v.reveals if r['dst'] == 'stories/index.json'][-1]
+        self.assertEqual(top['seasons'], [{'season': 901, 'file': 'S901/index.json', 'count': 3}])
+
+    def test_the_real_daemon_publishes_each_story_once_and_a_held_story_has_no_trace(self):
+        B.FSYNC = False
+        self.addCleanup(setattr, B, 'FSYNC', True)
+        bc = self.rig.daemon()
+        bc.clock.start(TS.T0, 0.0, B.LEASE_S, ready_until=0.0)
+        v = S.materialize(self.rig.plan, self.rig.builds)
+        t, seen = TS.T0, {}
+        while t < TS.T0 + self.rig.plan['total_s'] + 600:
+            bc.tick(t)
+            for iid, at in self.shown_times(v).items():
+                if os.path.exists(self.rig.pub('stories/items', iid + '.json')):
+                    seen.setdefault(iid, t - TS.T0)
+            t += 1
+        self.assertEqual(sorted(seen), ['st0001', 'st0002', 'st0003'])
+        for iid, at in self.shown_times(v).items():
+            self.assertGreaterEqual(seen[iid], at - 0.1, iid + ' was reachable before its scheduled time')
+        self.assertFalse(os.path.exists(self.rig.pub('stories/items/st0004.json')))
+        self.assertFalse([f for f in self.rig.files() if 'W09' in f or 'st0004' in f])
+        top = B.get(self.rig.pub('stories/index.json'))
+        self.assertEqual(top['seasons'][0]['count'], 3)
+        for f in self.rig.files():
+            if f.endswith('.json'):
+                with open(self.rig.pub(f)) as fh:
+                    self.assertNotIn('STORY-TEXT-st0004', fh.read())
 
 
 class Failures(unittest.TestCase):

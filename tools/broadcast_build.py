@@ -52,7 +52,7 @@ def paths(root):
     root = os.path.abspath(root)
     P = {"root": root, "league": os.path.join(root, "league", "league.db"), "ctl": os.path.join(root, "league", "ctl"), "store": os.path.join(root, "store"),
          "feed": os.path.join(root, "store", "feed"), "playback": os.path.join(root, "store", "playback"), "honors": os.path.join(root, "store", "honors"),
-         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "transactions": os.path.join(root, "store", "transactions"), "identity": os.path.join(root, "store", "identity"), "log": os.path.join(root, "build.log.jsonl")}
+         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "transactions": os.path.join(root, "store", "transactions"), "identity": os.path.join(root, "store", "identity"), "stories": os.path.join(root, "store", "stories"), "log": os.path.join(root, "build.log.jsonl")}
     P["bdir"], P["season_n"] = target(P["store"])
     return P
 
@@ -218,6 +218,84 @@ def build_transactions(P, builds, seq):
     return {"release": name, "horizon": horizon, "transactions": summary["transactions"]}
 
 
+def build_stories(P, builds, seq):
+    """Stories of the journal's CLOSED slice, as of the last committed record in `builds` (never a row at or above the closure). The narrative generator is run over the closed rows alone,
+    with a season closed only once its year close is inside the closure, and only stories below the closure are kept. Everything committed earlier must come out identical (same ids,
+    same public bytes) or the builder stops; only new stories are written. -> {"new": [[id, step], ...], "game_steps": {gid: step}, "count"} or None while nothing is closed."""
+    import sqlite3
+    from dflnews import archive as A
+    from dflnews import pipeline as PL
+    from dflnews import profiles as PR
+    from dflnews import source as SRC
+    from dflsite import journal as J
+    from dflsite import stories as ST
+    got = committed_closed_rows(P, builds)
+    if got is None:
+        return None
+    rows, rec = got
+    below = rec["closed_below"]
+    work = tempfile.mkdtemp(prefix="dfl-stories-")
+    try:
+        slice_path = os.path.join(work, "closed.sqlite")
+        shutil.copyfile(os.path.join(P["journal"], "journal.sqlite"), slice_path)
+        db = sqlite3.connect(slice_path)
+        try:
+            db.execute("DELETE FROM journal WHERE step >= ?", (below,))
+            db.commit()
+            n = db.execute("SELECT COUNT(*) FROM journal").fetchone()[0]
+            gsteps = {json.loads(b)["gid"]: st for st, b in db.execute("SELECT step, body FROM journal WHERE kind = 'game'")}
+            seasons = sorted({s for (s,) in db.execute("SELECT DISTINCT season FROM journal WHERE kind = 'game'")})
+        finally:
+            db.close()
+        if n != rec["closed_rows"]:
+            raise SystemExit("the closed slice for stories has %d rows, the record says %d" % (n, rec["closed_rows"]))
+        closed = tuple(s for s in seasons if below > J.step_id(s, 98, "7post"))              # a season is closed only when its year close is inside the closure
+        clubs = PR.load_clubs(os.path.join(ROOT, "data", "season1"))
+        arc_path = os.path.join(work, "narrative.db")
+        PL.run(SRC.FileSource(slice_path), arc_path, os.path.join(work, "w"), clubs, PR.outlets(clubs), close_seasons=closed)
+        arc = A.Archive(arc_path)
+        try:
+            items = [i for i in arc.items() if i["step"] < below]
+        finally:
+            arc.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    docs = {i["id"]: (ST.public_item(i), i["step"]) for i in items}
+    committed, known = {}, {}
+    for r in committed_records(P, builds):
+        for ev in r["events"].values():
+            for e in ((ev.get("stories") or {}).get("new") or []):
+                committed[e["id"]] = e["step"]
+            known.update(((ev.get("stories") or {}).get("game_steps")) or {})
+    sdir = os.path.join(P["stories"], "items")
+    os.makedirs(sdir, exist_ok=True)
+    for iid in sorted(committed):                                                         # what was committed must come out exactly as it went out
+        path = os.path.join(sdir, iid + ".json")
+        if iid not in docs or not os.path.isfile(path):
+            raise SystemExit("story %s was committed but the closed journal no longer produces it" % iid)
+        with open(path, "rb") as f:
+            if f.read() != ST.canonical(docs[iid][0]):
+                raise SystemExit("story %s differs from the bytes committed for it" % iid)
+    new = sorted(((iid, st) for iid, (_d, st) in docs.items() if iid not in committed), key=lambda x: (x[1], docs[x[0]][0]["outlet"], docs[x[0]][0]["kind"], x[0]))
+    for iid, _st in new:
+        path = os.path.join(sdir, iid + ".json")
+        body = ST.canonical(docs[iid][0])
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                if f.read() != body:
+                    raise SystemExit("an orphan file for story %s holds other bytes" % iid)
+        else:
+            with open(path + ".tmp-%d" % os.getpid(), "wb") as f:
+                f.write(body)
+            os.replace(path + ".tmp-%d" % os.getpid(), path)
+    own = {g: st for g, st in gsteps.items() if g in builds["games"] and g not in known}
+    meta = []
+    for iid, st in new:
+        d = docs[iid][0]
+        meta.append({"id": iid, "step": st, "season": d["season"], "week": d["week"], "outlet": d["outlet"], "kind": d["kind"], "headline": d["headline"]})
+    return {"new": meta, "game_steps": own, "count": len(docs)}
+
+
 def capture_identity(P, key):
     """Mandatory identity capture. The engine drops a retired player's card at the league-year turn, so a journal rebuilt after it could no longer name her in rows the closed slice
     already holds (found by the T1b season-transition run: 117 identity rows and 48 box scores lost names). The year-close event is the last moment the whole league is still
@@ -247,17 +325,22 @@ def load_ledger(P):
     return IL.load(path)
 
 
+def committed_records(P, builds):
+    """The builds records that are committed: this season's `builds`, then the builds file of every earlier season (a missing one stops the builder)."""
+    records = [builds]
+    for k in range(1, int(P["season_n"])):
+        path = os.path.join(P["store"], S.BUILDS) if k == 1 else os.path.join(P["store"], S.SEASONS, "s%03d" % k, S.BUILDS)
+        if not os.path.exists(path):
+            raise SystemExit("the builds record of season %d is missing: what it published cannot be verified" % k)
+        records.append(B.get(path))
+    return records
+
+
 def committed_honors(P, builds):
     """The honors documents that are historical authority: only those named by a COMMITTED builds record (this season's `builds`, and the builds file of every earlier season), each
     verified against the digest recorded with it, read back as {(season, part): document}. A file in the folder that no committed record names (an orphan left by a crash) is never read;
     a committed file that is missing, altered or without a digest stops the builder (SystemExit) instead of being guessed at."""
-    records = [builds]
-    n = int(P["season_n"])
-    for k in range(1, n):
-        path = os.path.join(P["store"], S.BUILDS) if k == 1 else os.path.join(P["store"], S.SEASONS, "s%03d" % k, S.BUILDS)
-        if not os.path.exists(path):
-            raise SystemExit("the builds record of season %d is missing: the honors it published cannot be verified" % k)
-        records.append(B.get(path))
+    records = committed_records(P, builds)
     out = {}
     for rec in records:
         for part, rel in sorted((rec.get("honors") or {}).items()):
@@ -443,7 +526,8 @@ def step_one(P, plan, slot_s):
     t4 = time.time()
     pending = dict(builds, events=dict(builds["events"], **{str(seq): {"journal": journal}}))      # this event's record, not committed yet, is what the surface is built from
     transactions = build_transactions(P, pending, seq)
-    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal, "transactions": transactions}
+    stories = build_stories(P, pending, seq)
+    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal, "transactions": transactions, "stories": stories}
     if identity:
         builds["events"][str(seq)]["identity"] = identity
     B.put(os.path.join(P["bdir"], S.BUILDS), builds)
