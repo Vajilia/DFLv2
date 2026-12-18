@@ -77,5 +77,22 @@ class Check(unittest.TestCase):
         self.assertIn("season_gap", run(g)["problems"])
 
 
+
+
+class Trend(unittest.TestCase):
+    def test_a_league_that_settled_shows_a_whole_slope_and_a_flat_second_half(self):
+        import century_check as C
+        v = [100 + min(i, 20) * 0.1 for i in range(48)]
+        t = C.trend(v)
+        self.assertGreater(t["whole"]["slope_per_season"], 0.02)
+        self.assertEqual(t["second_half"]["slope_per_season"], 0.0)
+        self.assertEqual(len(t["blocks_of_5"]), 10)
+
+    def test_a_series_that_keeps_moving_shows_it_in_the_second_half(self):
+        import century_check as C
+        t = C.trend([100 + i * 0.05 for i in range(48)])
+        self.assertAlmostEqual(t["second_half"]["slope_per_season"], 0.05, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

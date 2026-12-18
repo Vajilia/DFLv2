@@ -27,12 +27,13 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS person (id INTEGER PRIMARY KEY, name TEXT NOT NULL, pos TEXT, first_year INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS staff (year INTEGER NOT NULL, club TEXT NOT NULL, role TEXT NOT NULL, id INTEGER NOT NULL, name TEXT NOT NULL, PRIMARY KEY (year, club, role));
 CREATE INDEX IF NOT EXISTS staff_id ON staff (year, id);
+CREATE TABLE IF NOT EXISTS league_means (year INTEGER NOT NULL, pos TEXT NOT NULL, n INTEGER NOT NULL, mean_ovr REAL NOT NULL, mean_age REAL NOT NULL, PRIMARY KEY (year, pos));
 CREATE TABLE IF NOT EXISTS snapshots (year INTEGER PRIMARY KEY, players INTEGER NOT NULL, staff INTEGER NOT NULL);
 """
 
 
 def read_league(league, scratch=None):
-    """-> (year, players [(id, name, pos)], staff [(club, role, id, name)], at_year_close) from a consistent copy of the league file."""
+    """-> (year, players [(id, name, pos)], staff [(club, role, id, name)], at_year_close, league means by position [(pos, n, mean overall, mean age)] of rostered players: league-wide aggregates only) from a consistent copy of the league file."""
     own = scratch is None
     scratch = scratch or tempfile.mkdtemp(prefix="identity_ledger_")
     try:
@@ -45,17 +46,25 @@ def read_league(league, scratch=None):
             last = r.status().get("last")
             closed = bool(last) and last[2] == "year_close"
             players = [(int(pid), c.identity.name, c.identity.pos) for pid, c in sorted(w.cards.items())]
+            means = {}
+            for pid, p in w.L.players.items():
+                if p.where in ("roster", "ps", "ir") and pid in w.rating:
+                    m = means.setdefault(p.pos, [0, 0.0, 0.0])
+                    m[0] += 1
+                    m[1] += float(w.rating[pid])
+                    m[2] += float(p.age)
+            means = [(pos, n, o / n, a / n) for pos, (n, o, a) in sorted(means.items())]
             staff = [(club, role, int(card.identity.id), card.identity.name) for club, roles in sorted(w.leaders.items()) for role, card in sorted(roles.items()) if card is not None]
         finally:
             r.close()
-        return year, players, staff, closed
+        return year, players, staff, closed, means
     finally:
         if own:
             shutil.rmtree(scratch, ignore_errors=True)
 
 
 def snapshot(league, ledger, scratch=None, any_time=False):
-    year, players, staff, closed = read_league(league, scratch)
+    year, players, staff, closed, means = read_league(league, scratch)
     if not closed and not any_time:
         raise SystemExit("refused: the league is not at a year close (a snapshot is only exact between years); --any-time overrides for experiments")
     db = sqlite3.connect(ledger)
@@ -63,6 +72,7 @@ def snapshot(league, ledger, scratch=None, any_time=False):
         db.executescript(SCHEMA)
         db.executemany("INSERT OR IGNORE INTO person VALUES (?,?,?,?)", [(i, n, p, year) for i, n, p in players])
         db.executemany("INSERT OR IGNORE INTO staff VALUES (?,?,?,?,?)", [(year, c, r_, i, n) for c, r_, i, n in staff])
+        db.executemany("INSERT OR IGNORE INTO league_means VALUES (?,?,?,?,?)", [(year, pos, n, o, a) for pos, n, o, a in means])
         db.execute("INSERT OR IGNORE INTO snapshots VALUES (?,?,?)", (year, len(players), len(staff)))
         db.commit()
     finally:
