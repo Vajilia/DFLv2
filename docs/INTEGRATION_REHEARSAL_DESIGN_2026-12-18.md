@@ -46,6 +46,17 @@ T1 is where this work can proceed now. T2 is where the remaining uncertainty abo
 | Rollback | section 6 drills | each ends in the stated state | **open** |
 | Draft history | owner decision 8: only after baseline validation, scope confirmed, validated separately | n/a now | not started, deliberately |
 
+## 4b. A gap the rehearsal cannot test yet: narrative and statistics are not part of the live pipeline
+
+Checked by search on 2026-12-18: the per-event builder (`tools/broadcast_build.py`) and the daemon publish the feed, replays, live recordings and honors. **Neither the public statistics nor the narrative is produced or released by them.** `export_stats.py` and `run_narrative.py` are standalone tools run on a finished league, which is how they were validated. For the viewer experience the owner wants, both have to appear at the time they belong to and not before, so before the rehearsal there is development work, not only testing:
+
+1. **Statistics per event.** `export_stats.py` limits games to the feed's published events, so a release per event is possible, but a full export per event is a whole new directory of tens of thousands of files (35,454 files, 216 MB at 41 seasons) and takes about 90 s at 41 seasons. It needs incremental publication (reuse unchanged files, write only the changed player, team, leader and index files) and the release name must stay a content hash. Measured at 41 seasons: `index.json` is 5.4 MB and `identity.json` 1.0 MB, both rewritten each event and growing with history (about 13 MB and 2.5 MB at 100 seasons). A viewer should not download these per page; the index needs pagination or a per-season split. This is a format question for the owner-facing design, not a bug.
+2. **Narrative release by step.** Each story carries the journal step it was written at; the daemon needs a mapping from step to broadcast time so a story is public only after the step's games and honors are. Generation is niced offline work (380 s for 41 seasons of history), so it can run ahead of the clock, but the isolation proof must then cover the *release* of the stories, not only their generation. Today nothing releases them.
+3. **Names at event time.** The journal and the exports take names from the league when they run. In the live builder the identity ledger (`tools/identity_ledger.py`) must be taken at each year close for any export made after the fact to name retired players and past staff.
+4. **Spoiler surface grows.** Statistics pages, leaderboards, career totals and stories are new result-bearing surfaces. The future-result mutation test of section 4 has to include them once they exist.
+
+Order: (1) and (2) as small prototypes on the T1 league behind the daemon, each with its own mutation test, before the freeze; the freeze comes after they exist, because a rehearsal of a pipeline without them would pass without proving the viewer experience.
+
 ## 5. Fault injections for T1 (each with the state it must end in)
 
 1. Publisher process killed mid-release, then restarted: the public tree equals the plan's tree for the current second; no temp file left; nothing from the future.
