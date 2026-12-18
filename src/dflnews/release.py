@@ -1,0 +1,72 @@
+"""When a story may become public (a pure function of the journal's game steps and the broadcast's game release times; no I/O).
+
+A story is written at a journal step: it may use what happened at that step and earlier, nothing later (docs/LONG_TERM_ARCHITECTURE.md, "Horizon rule"). It must therefore not be
+PUBLIC before everything it may use is public. `step_release_times` turns "when each game is released" into "when each step is": the release time of a step is the latest release
+time of any game at that step or an earlier one. Steps without games (league activities before Saturday, the Bowl's and the year's close) inherit the time of the last game before them;
+the caller may then raise them to the release time of the thing they report (an event or an honors part) with `raise_to`. Nothing here ever lowers a time, and times never decrease with the step.
+
+`check` is the property the rehearsal must hold: every item's release time is at least the release time of every game at or before its step.
+"""
+from dflsite import journal as J
+
+
+def step_release_times(game_steps, game_release_s, extra_steps=()):
+    """game_steps: {gid: step}; game_release_s: {gid: seconds at which the game (its final) is public}; extra_steps: steps that carry no game but have items.
+    -> {step: seconds}, non-decreasing in step order."""
+    missing = [g for g in game_steps if g not in game_release_s]
+    if missing:
+        raise KeyError(f"no release time for game {missing[0]}")
+    by_step = {}
+    for g, st in game_steps.items():
+        J.check_step(st)
+        by_step[st] = max(by_step.get(st, 0), game_release_s[g])
+    steps = sorted(set(by_step) | {J.check_step(s) for s in extra_steps})
+    out, cur = {}, 0
+    for st in steps:
+        cur = max(cur, by_step.get(st, 0))
+        out[st] = cur
+    return out
+
+
+def raise_to(times, step, seconds):
+    """A step whose own subject becomes public later than the games before it (an honors part, an event): the step, and every later step, is at least `seconds`."""
+    J.check_step(step)
+    out, floor = {}, None
+    for st in sorted(set(times) | {step}):
+        base = times.get(st, 0)
+        if st >= step:
+            base = max(base, seconds)
+        out[st] = base
+    cur = 0
+    for st in sorted(out):
+        cur = max(cur, out[st])
+        out[st] = cur
+    return out
+
+
+def item_release_s(item_step, times):
+    """The release time of an item written at `item_step`: that of the latest known step at or before it (0 before any game)."""
+    J.check_step(item_step)
+    cur = 0
+    for st in sorted(times):
+        if st > item_step:
+            break
+        cur = times[st]
+    return cur
+
+
+def check(items, game_steps, game_release_s, release_of):
+    """items: [(id, step)]; release_of(id) -> seconds the item is scheduled to be public. -> list of violations (id, step, scheduled, earliest_allowed, game)."""
+    bad = []
+    games = sorted(((st, g) for g, st in game_steps.items()))
+    for iid, step in items:
+        scheduled = release_of(iid)
+        worst = None
+        for st, g in games:
+            if st > step:
+                break
+            if game_release_s[g] > scheduled and (worst is None or game_release_s[g] > game_release_s[worst]):
+                worst = g
+        if worst is not None:
+            bad.append((iid, step, scheduled, game_release_s[worst], worst))
+    return bad
