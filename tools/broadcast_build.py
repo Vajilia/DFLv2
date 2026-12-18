@@ -49,7 +49,7 @@ def paths(root):
     root = os.path.abspath(root)
     P = {"root": root, "league": os.path.join(root, "league", "league.db"), "ctl": os.path.join(root, "league", "ctl"), "store": os.path.join(root, "store"),
          "feed": os.path.join(root, "store", "feed"), "playback": os.path.join(root, "store", "playback"), "honors": os.path.join(root, "store", "honors"),
-         "log": os.path.join(root, "build.log.jsonl")}
+         "stats": os.path.join(root, "store", "stats"), "log": os.path.join(root, "build.log.jsonl")}
     P["bdir"], P["season_n"] = target(P["store"])
     return P
 
@@ -129,6 +129,17 @@ def build_games(P, builds, seq, key, slot_s, season=None):
         new.append(e["gid"])
     builds["league_id"] = idx.get("league_id") or builds.get("league_id")
     return new
+
+
+def build_stats(P, seq):
+    """Export the public statistics release for the games of events 1..seq (tools/export_stats.py reads the private feed, whose newest event is `seq`, and
+    takes no game beyond it) into the private store. Returns its release name. Revealing it is a separate, later matter: it may be shown only once every
+    game of event `seq` has been released."""
+    out = json.loads(run([os.path.join(ROOT, "tools", "export_stats.py"), "--archive", P["league"] + ".archive", "--feed", P["feed"], "--out", P["stats"],
+                          "--keep", "200"], "statistics export").strip().splitlines()[-1])
+    if out.get("feed_events") != seq:
+        raise SystemExit("the statistics release covers %s events, expected %d" % (out.get("feed_events"), seq))
+    return out["release"]
 
 
 def build_honors(P, builds, key, plan, teams):
@@ -221,10 +232,11 @@ def step_one(P, plan, slot_s):
     release, ptr = export_feed(P, seq)
     t2 = time.time()
     new = build_games(P, builds, seq, key, slot_s, plan["season"])
+    stats = build_stats(P, seq)
     t3 = time.time()
     parts = build_honors(P, builds, key, plan, teams_of(P, release))
     t4 = time.time()
-    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr}
+    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats}
     B.put(os.path.join(P["bdir"], S.BUILDS), builds)
     rec = {"seq": seq, "key": key, "release": release, "games": len(new), "honors": parts,
            "seconds": {"league": round(t1 - t0, 1), "feed": round(t2 - t1, 1), "games": round(t3 - t2, 1), "honors": round(t4 - t3, 1)}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

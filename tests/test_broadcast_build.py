@@ -49,6 +49,20 @@ class Builder(unittest.TestCase):
             self.assertTrue(ev['release'].startswith('e%05d-' % int(seq)))
         self.assertEqual(self.builds['genesis']['events'], 0)
 
+    def test_each_event_has_a_statistics_release_that_holds_exactly_the_games_built_so_far(self):
+        counts = []
+        for seq, ev in sorted(self.builds['events'].items(), key=lambda kv: int(kv[0])):
+            rel = os.path.join(self.store, 'stats/releases', ev['stats'])
+            self.assertTrue(os.path.isdir(rel))
+            self.assertTrue(ev['stats'].startswith('e%05d-' % int(seq)))
+            idx = B.get(os.path.join(rel, 'index.json'))
+            self.assertEqual(idx['feed_events'], int(seq))
+            built = sorted(g for g, v in self.builds['games'].items() if v['seq'] <= int(seq))
+            self.assertEqual(sorted(r['gid'] for r in idx['games']), built)      # nothing from a later event, nothing missing
+            counts.append(len(built))
+        self.assertEqual(counts, sorted(counts))
+        self.assertGreater(counts[-1], 0)
+
     def test_week_one_games_are_recorded_with_the_published_replay_bytes(self):
         games = self.builds['games']
         self.assertEqual(len(games), 24)
