@@ -39,7 +39,7 @@ T1 is where this work can proceed now. T2 is where the remaining uncertainty abo
 | Atomic publication | kill the publisher at every write boundary (reuse `tests/test_site_publish*.py` points) | readers never see a partial release; replay of publication idempotent | partly (unit level) |
 | Storage and recovery | `century_evaluate.py` plus backup/restore budget (runbook section 3) | restored league digest identical; publication cursor correct after restore | 25 seasons measured; 100 open |
 | Replay completeness | `tools/replay_coverage.py`, `replay_public_scan.py` on the T1 league | every released game has its replay; scan finds no private field | tools exist; to run |
-| Statistics reconciliation | `export_stats` totals against box scores by group and step | zero unreconciled | passes on the benchmark export (no problems reported); to repeat at the freeze |
+| Statistics reconciliation | `export_stats` totals against box scores by group and step | zero unreconciled | the export reports withheld unreconciled drives and scoring by period; the reconciliation counts have not been reviewed yet |
 | Viewer | desktop and phone-size browser runs on T1 with frame rate and bytes per minute | within the budgets in `BROADCAST_FRONTEND_CONTRACT.md`; no console errors; the earlier failing status request fixed or explained | **open** |
 | Private hosting access control | requests without credentials; directory listing; private paths | all refused; no archive or journal served | design only (T2 host) |
 | Accessibility and browsers | existing browser suites plus keyboard and contrast checks | none failing | partly |
