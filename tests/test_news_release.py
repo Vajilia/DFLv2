@@ -71,6 +71,13 @@ class Surfaces(unittest.TestCase):
         tx = dict(self.TX, **{"S001-W20-0pre": 7000})
         self.assertEqual(R.item_release_with_surfaces("S001-W20-0pre", t, {"transactions": tx})[0], 7000)
 
+    def test_a_required_surface_that_the_caller_leaves_out_holds_the_item_and_fails_the_check(self):
+        self.assertEqual(R.item_release_with_surfaces("S001-W01-0pre", self.t, {}, required=("transactions",)), (None, ["transactions"]))
+        self.assertEqual(R.item_release_with_surfaces("S001-W01-0pre", self.t, {"transactions": self.TX}, required=("transactions",))[0], 50)
+        bad = R.check_surfaces([("s1", "S001-W01-0pre")], {}, {"s1": 60}.get, required=("transactions",))
+        self.assertEqual([(b[0], b[3]) for b in bad], [("s1", "transactions")])
+        self.assertEqual(R.check_surfaces([("s1", "S001-W01-0pre")], {}, {"s1": 60}.get), [])        # (without `required` an absent key is not checked: the caller must name it)
+
     def test_check_surfaces_flags_an_item_scheduled_before_the_surface_covers_it(self):
         items = [("s1", "S001-W01-0pre"), ("s2", "S001-W02-0pre"), ("s3", "S001-W03-0pre")]
         bad = R.check_surfaces(items, {"transactions": self.TX}, {"s1": 60, "s2": 3000, "s3": None}.get)

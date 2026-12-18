@@ -23,6 +23,9 @@ from dflsite import journal as J  # noqa: E402
 from dflsite import season as S  # noqa: E402
 
 
+REQUIRED = ("transactions",)                                                # the surfaces a story after the first transaction depends on, named here and not taken from whatever the caller supplied
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", required=True)
@@ -74,12 +77,12 @@ def main(argv=None):
     sched, held = {}, {}
     for iid, step, _ in items:
         need = surfaces if (first_tx is not None and step >= first_tx) else {}      # a story before any transaction cannot use one
-        sec, why = R.item_release_with_surfaces(step, times, need)
+        sec, why = R.item_release_with_surfaces(step, times, need, required=REQUIRED if need else ())
         sched[iid] = sec
         if why:
             held[iid] = why
     bad = R.check([(iid, step) for iid, step, _ in items if sched[iid] is not None], game_steps, release_s, sched.get)
-    bad += R.check_surfaces([(iid, step) for iid, step, _ in items if step >= (first_tx or "~")], surfaces, sched.get)
+    bad += R.check_surfaces([(iid, step) for iid, step, _ in items if step >= (first_tx or "~")], surfaces, sched.get, required=REQUIRED)
     rep = {"season": plan["season"], "games": len(game_steps), "items": len(items), "violations": len(bad), "first_violations": bad[:3],
            "held": len(held), "held_for": sorted({n for v in held.values() for n in v}),
            "first_release_s": min((v for v in sched.values() if v is not None), default=None), "last_release_s": max((v for v in sched.values() if v is not None), default=None), "season_end_s": view.end_s,

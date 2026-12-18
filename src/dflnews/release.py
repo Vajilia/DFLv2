@@ -86,21 +86,22 @@ def cover_time(schedule, step):
     return best
 
 
-def item_release_with_surfaces(item_step, times, surfaces):
+def item_release_with_surfaces(item_step, times, surfaces, required=()):
     """The release time of an item at `item_step`: no earlier than the games, and no earlier than the cover time of each required surface.
-    surfaces: {name: schedule}. -> (seconds or None, [names of the surfaces that do not cover the step yet]). An uncovered surface holds the item (None)."""
+    surfaces: {name: schedule}; `required`: names that must be present in `surfaces`: a required name that is missing counts as "not covered" (the item is held), never as "nothing to check".
+    -> (seconds or None, [names of the surfaces that do not cover the step yet]). An uncovered surface holds the item (None)."""
     base = item_release_s(item_step, times)
-    held = []
+    held = [n for n in sorted(required) if n not in surfaces]
     for name, sched in sorted(surfaces.items()):
         c = cover_time(sched, item_step)
         if c is None:
             held.append(name)
         else:
             base = max(base, c)
-    return (None if held else base), held
+    return (None if held else base), sorted(set(held))
 
 
-def check_surfaces(items, surfaces, release_of):
+def check_surfaces(items, surfaces, release_of, required=()):
     """items: [(id, step)]. -> violations (id, step, scheduled, surface, cover_time): an item scheduled before a required surface covers its step. A held item (scheduled None)
     is not a violation (it is not published); an item scheduled while a surface does not cover its step at all is."""
     bad = []
@@ -108,6 +109,9 @@ def check_surfaces(items, surfaces, release_of):
         scheduled = release_of(iid)
         if scheduled is None:
             continue
+        for name in sorted(required):
+            if name not in surfaces:
+                bad.append((iid, step, scheduled, name, None))
         for name, sched in sorted(surfaces.items()):
             c = cover_time(sched, step)
             if c is None or c > scheduled:
