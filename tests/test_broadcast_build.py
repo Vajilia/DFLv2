@@ -14,8 +14,8 @@ from dflsite import broadcast as B, season as S
 BUILD = os.path.join(ROOT, 'tools', 'broadcast_build.py')
 
 
-def sh(*a, check=True):
-    p = subprocess.run([sys.executable, BUILD] + list(a), capture_output=True, text=True)
+def sh(*a, check=True, env=None):
+    p = subprocess.run([sys.executable, BUILD] + list(a), capture_output=True, text=True, env=dict(os.environ, **env) if env else None)
     if check and p.returncode:
         raise AssertionError(p.stderr[-800:] or p.stdout[-800:])
     return p
@@ -104,6 +104,61 @@ class JournalAcrossEvents(unittest.TestCase):
         rows = [{'n': a, 'step': s_, 'kind': k, 'season': se, 'data': json.loads(x)} for a, s_, k, se, x in db.execute('SELECT n, step, kind, season, body FROM journal ORDER BY n')]
         db.close()
         self.assertNotEqual(CL.closed_slice_digest(rows, j['closed_below']), (j['closed_rows'], j['closed_digest']))
+
+    def test_a_crash_after_the_journal_was_replaced_grants_nothing_and_catches_up_exactly_once(self):
+        import shutil
+        import sqlite3
+        root = os.path.join(self.tmp.name, 'crash')
+        shutil.copytree(self.root, root)                                                  # a private copy at event 13, so the other tests stay untouched
+        store = os.path.join(root, 'store')
+        b13 = B.get(os.path.join(store, S.BUILDS))
+        j13 = b13['events']['13']['journal']
+        crash = sh('step', '--root', root, '--events', '1', check=False, env={'DFL_BUILDER_FAULT': 'after_journal'})
+        self.assertNotEqual(crash.returncode, 0)
+        self.assertIn('injected fault', crash.stderr + crash.stdout)
+        b = B.get(os.path.join(store, S.BUILDS))
+        self.assertNotIn('14', b['events'])                                               # nothing was committed
+        jp = os.path.join(store, 'journal/journal.sqlite')
+        dbn = sqlite3.connect(jp)
+        n_new = dbn.execute('SELECT COUNT(*) FROM journal').fetchone()[0]
+        dbn.close()
+        self.assertGreater(n_new, j13['rows'])                                            # the file on disk is newer than the committed record
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import broadcast_build as BB
+        P = BB.paths(root)
+        got = BB.committed_closed_rows(P, b)
+        self.assertIsNotNone(got)                                                          # the committed closed slice is still there, byte for byte
+        self.assertEqual((len(got[0]), got[1]['closed_digest']), (j13['closed_rows'], j13['closed_digest']))
+        self.assertTrue(all(r['step'] < j13['closed_below'] for r in got[0]))              # and nothing at or above the closure leaks through
+        db = sqlite3.connect(jp)                                                           # a damaged closed row: the reader must HOLD
+        n = db.execute('SELECT MIN(n) FROM journal').fetchone()[0]
+        old = db.execute('SELECT body FROM journal WHERE n = ?', (n,)).fetchone()[0]
+        db.execute('UPDATE journal SET body = ? WHERE n = ?', (old.replace('1', '2', 1) if '1' in old else old + ' ', n))
+        db.commit()
+        db.close()
+        self.assertIsNone(BB.committed_closed_rows(P, b))
+        shutil.copyfile(self.copies[-1], jp)                                               # put an intact snapshot back (as the rebuild will)
+        sh('step', '--root', root, '--events', '1')                                        # restart: the league already fired event 14; the builder catches up
+        b = B.get(os.path.join(store, S.BUILDS))
+        self.assertEqual(sorted(int(k) for k in b['events']), list(range(1, 15)))
+        built = sorted(g for g, v in b['games'].items() if v['seq'] <= 14)
+        self.assertTrue(any(v['seq'] == 14 for v in b['games'].values()))                  # week 2 was recorded, once (a game id can only be a key once)
+        idx = B.get(os.path.join(store, 'stats/releases', b['events']['14']['stats'], 'index.json'))
+        self.assertEqual(sorted(r['gid'] for r in idx['games']), built)                    # the statistics release of the caught-up event holds exactly the games built, no duplicates
+        self.assertGreaterEqual(b['events']['14']['journal']['closed_below'], j13['closed_below'])       # the closure only grew across the crash
+        self.assertEqual(B.get(os.path.join(store, S.BUILDS))['events']['13']['journal'], j13)       # the committed record of event 13 is untouched
+
+    def test_a_season_whose_previous_record_is_missing_is_refused(self):
+        import shutil
+        root = os.path.join(self.tmp.name, 'nomig')
+        shutil.copytree(self.root, root)
+        path = os.path.join(root, 'store', S.BUILDS)
+        b = B.get(path)
+        del b['events']['13']['journal']                                                   # an older builds file without the journal record
+        B.put(path, b)
+        p = sh('step', '--root', root, '--events', '1', check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn('cannot be verified', p.stderr + p.stdout)
 
     def test_the_journal_after_the_last_event_digest_is_the_recorded_one(self):
         import hashlib

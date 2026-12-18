@@ -144,6 +144,52 @@ def build_stats(P, seq):
     return out["release"]
 
 
+def previous_journal_record(P, plan, builds, seq):
+    """The journal record of the event before `seq`, which this event's closed slice must still contain exactly. It is read from this season's builds, or from the previous season's
+    when `seq` opens a season (so the seal is carried across the year close and the roster turnover). Missing means STOP, except at the league's genesis (event 1)."""
+    base = int(plan.get("event_base", 0))
+    if seq == 1:
+        return None
+    if seq - 1 > base:
+        rec = (builds["events"].get(str(seq - 1)) or {}).get("journal")
+        where = "this season's builds"
+    else:
+        n = int(plan["season"]) - 1
+        d = P["store"] if n == 1 else os.path.join(P["store"], S.SEASONS, "s%03d" % n)
+        path = os.path.join(d, S.BUILDS)
+        if n < 1 or not os.path.exists(path):
+            raise SystemExit("event %d opens season %s but the builds of the season before it are missing (%s): the closed journal cannot be verified" % (seq, plan["season"], path))
+        rec = (B.get(path)["events"].get(str(seq - 1)) or {}).get("journal")
+        where = "the builds of season %d" % n
+    if not rec or "closed_digest" not in rec:
+        raise SystemExit("the journal record of event %d is missing from %s: the closed journal cannot be verified (no migration of older builds is defined)" % (seq - 1, where))
+    return rec
+
+
+def committed_closed_rows(P, builds):
+    """The rows a reader may use: the journal's closed slice as recorded by the LAST COMMITTED event, re-checked against the snapshot on disk. A newer journal file whose event never
+    committed grants nothing; if the recorded count or digest does not match what is on disk the answer is None (HOLD), never a guess. -> (rows, record) or None."""
+    import sqlite3
+    done = max([int(k) for k in builds["events"]] or [0])
+    rec = (builds["events"].get(str(done)) or {}).get("journal") if done else None
+    path = os.path.join(P["journal"], "journal.sqlite")
+    if not rec or not os.path.exists(path):
+        return None
+    db = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+    try:
+        out = []
+        for n, st, k, se, body in db.execute("SELECT n, step, kind, season, body FROM journal WHERE step < ? ORDER BY n", (rec["closed_below"],)):
+            out.append({"n": n, "step": st, "kind": k, "season": se, "data": json.loads(body)})
+    except (ValueError, sqlite3.Error):
+        return None                                                      # unreadable is HOLD, not an exception a caller might swallow
+    finally:
+        db.close()
+    n, d = CL.closed_slice_digest(out, rec["closed_below"])
+    if (n, d) != (rec["closed_rows"], rec["closed_digest"]):
+        return None
+    return out, rec
+
+
 def build_journal(P, seq, plan, prev=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
     simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
@@ -162,7 +208,7 @@ def build_journal(P, seq, plan, prev=None):
     summary = NJ.build_to_file(P["league"], tmp)
     maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
     base = int(plan.get("event_base", 0))
-    below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps)
+    below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps, CL.calendar_breaks(os.path.join(ROOT, "data", "season1")))
     db = sqlite3.connect(tmp)
     try:
         def rows():
@@ -281,8 +327,10 @@ def step_one(P, plan, slot_s):
     t2 = time.time()
     new = build_games(P, builds, seq, key, slot_s, plan["season"])
     stats = build_stats(P, seq)
-    prev = (builds["events"].get(str(seq - 1)) or {}).get("journal")
+    prev = previous_journal_record(P, plan, builds, seq)
     journal = build_journal(P, seq, plan, prev)
+    if os.environ.get("DFL_BUILDER_FAULT") == "after_journal":            # fault injection (docs/INTEGRATION_REHEARSAL_DESIGN_2026-12-18.md): killed after the journal file was replaced, before anything was committed
+        raise SystemExit("injected fault: stopped after the journal was replaced and before the event was committed")
     t3 = time.time()
     parts = build_honors(P, builds, key, plan, teams_of(P, release))
     t4 = time.time()

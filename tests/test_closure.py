@@ -34,9 +34,31 @@ class Closure(unittest.TestCase):
         self.assertEqual(C.closed_below(1, PLAN, k, MAPS), "S001-W09-0pre")        # week_8 (calendar week 9) is the clock; trade_close may still add there
         self.assertEqual(C.closed_below(1, PLAN, k + 1, MAPS), "S001-W10-0pre")
 
-    def test_an_unknown_event_name_holds_at_the_clock_never_runs_ahead(self):
+    def test_an_unknown_event_name_is_an_error_not_a_guess(self):
         plan = PLAN[:3] + ["mystery_event"] + PLAN[3:]
-        self.assertEqual(C.closed_below(1, plan, 3, MAPS), "S001-W01-0pre")
+        with self.assertRaises(C.ClosureError):
+            C.closed_below(1, plan, 3, MAPS)
+        with self.assertRaises(C.ClosureError):
+            C.closed_below(1, PLAN[:3] + ["week_x"] + PLAN[3:], 3, MAPS)
+
+    def test_a_missing_calendar_entry_is_an_error_even_for_an_event_far_ahead(self):
+        num, tour, post = MAPS
+        no_tour1 = (num, {k: v for k, v in tour.items() if k != 1}, post)
+        with self.assertRaises(C.ClosureError):
+            C.closed_below(1, PLAN, 3, no_tour1)                       # the Tour's week 1 entry is gone: the clock must not stand in for it
+        no_bowl = (num, tour, {k: v for k, v in post.items() if k != "bowl"})
+        with self.assertRaises(C.ClosureError):
+            C.closed_below(1, PLAN, 3, no_bowl)
+        with self.assertRaises(C.ClosureError):
+            C.closed_below(1, PLAN, 3, MAPS, breaks={11, 17})            # break_5 is not a break week in this calendar
+
+    def test_committed_must_be_within_the_plan(self):
+        for bad in (-1, len(PLAN) + 1, 1.5, None):
+            with self.assertRaises(C.ClosureError):
+                C.closed_below(1, PLAN, bad, MAPS)
+
+    def test_only_the_trade_deadline_borrows_the_clock(self):
+        self.assertEqual(C.CLOCK_EVENTS, ("trade_close",))
 
     def test_advance_refuses_a_regression(self):
         self.assertEqual(C.advance(None, "S001-W02-0pre"), "S001-W02-0pre")
