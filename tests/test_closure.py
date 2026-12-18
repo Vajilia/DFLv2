@@ -66,6 +66,16 @@ class Closure(unittest.TestCase):
         with self.assertRaises(J.JournalError):
             C.advance("S001-W03-0pre", "S001-W02-0pre")
 
+    def test_the_inclusive_horizon_is_the_last_step_before_b_and_never_b(self):
+        self.assertEqual(C.inclusive_horizon("S001-W06-0pre"), "S001-W05-7post")
+        self.assertEqual(C.inclusive_horizon("S001-W98-0pre"), "S001-W97-7post")          # the Bowl's rings are in, the year close is out
+        self.assertEqual(C.inclusive_horizon("S002-W00-0pre"), "S001-W98-7post")          # a finished season is closed through its last step
+        self.assertIsNone(C.inclusive_horizon("S001-W00-0pre"))                           # nothing closed yet
+        with self.assertRaises(C.ClosureError):
+            C.inclusive_horizon("S001-W06-2satN")
+        for b in ("S001-W01-0pre", "S001-W02-0pre", "S001-W10-0pre"):
+            self.assertLess(C.inclusive_horizon(b), b)
+
     def test_the_closed_slice_digest_sees_every_kind_of_change(self):
         base = rows("S001-W00-0pre", "S001-W00-0pre", "S001-W01-0pre", "S001-W01-2satN")
         n, d = C.closed_slice_digest(base, "S001-W01-0pre")

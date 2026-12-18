@@ -105,6 +105,57 @@ class JournalAcrossEvents(unittest.TestCase):
         db.close()
         self.assertNotEqual(CL.closed_slice_digest(rows, j['closed_below']), (j['closed_rows'], j['closed_digest']))
 
+    def test_transactions_are_published_from_the_closed_slice_only_and_only_ever_grow(self):
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        final = [{'n': n, 'step': st, 'kind': k, 'season': se, 'data': json.loads(body)} for n, st, k, se, body in self.rows(self.copies[-1])]
+        prev_items = None
+        published = 0
+        for seq in sorted(int(k) for k in b['events']):
+            ev = b['events'][str(seq)]
+            tx = ev['transactions']
+            if tx is None:                                                                  # nothing closed yet (the offseason is still open): HOLD, publish nothing
+                self.assertLessEqual(ev['journal']['closed_below'], 'S001-W00-0pre')
+                continue
+            published += 1
+            rdir = os.path.join(self.root, 'store/transactions/releases', tx['release'])
+            idx = B.get(os.path.join(rdir, 'transactions/index.json'))
+            self.assertEqual(idx['horizon'], tx['horizon'])
+            self.assertLess(tx['horizon'], ev['journal']['closed_below'])                   # never B itself
+            s1 = B.get(os.path.join(rdir, 'transactions/S001.json'))
+            self.assertTrue(all(i['step'] <= tx['horizon'] for i in s1['items']))
+            want = [r for r in final if r['kind'] == 'transaction' and r['step'] <= tx['horizon']]
+            self.assertEqual([i['n'] for i in s1['items']], [r['n'] for r in want])         # exactly the closed transactions, with their final row numbers
+            if prev_items is not None:
+                self.assertEqual(s1['items'][:len(prev_items)], prev_items)                 # what was published is only added to, never changed or renumbered
+            prev_items = s1['items']
+        self.assertGreater(published, 0)
+
+    def test_a_changed_game_or_transaction_above_the_closure_does_not_change_the_published_bytes(self):
+        import shutil
+        import sqlite3
+        sys.path.insert(0, os.path.join(ROOT, 'tools'))
+        import broadcast_build as BB
+        b = B.get(os.path.join(self.root, 'store', S.BUILDS))
+        for seq in (12, 13):                                                                # 12: week 1 committed, the Tour round (which sits inside week 1) not yet
+            root = os.path.join(self.tmp.name, 'mut%d' % seq)
+            os.makedirs(os.path.join(root, 'store/journal'))
+            shutil.copyfile(self.copies[seq - 1], os.path.join(root, 'store/journal/journal.sqlite'))
+            ev = b['events'][str(seq)]
+            below = ev['journal']['closed_below']
+            db = sqlite3.connect(os.path.join(root, 'store/journal/journal.sqlite'))
+            changed = db.execute("UPDATE journal SET body = replace(body, '\"home\"', '\"away\"') WHERE kind = 'game' AND step >= ?", (below,)).rowcount   # every game at or above the closure altered
+            if seq == 12:
+                self.assertGreater(changed, 0, 'event 12 has games above the closure; the mutation must change them')   # (event 13's journal ends at its closure: only the added row is above it)
+            for n, st, body in db.execute("SELECT n, step, body FROM journal WHERE kind = 'transaction' AND step >= ?", (below,)).fetchall():
+                db.execute('UPDATE journal SET body = ? WHERE n = ?', (body.replace('"sign"', '"release"'), n))                # later transactions altered
+            db.execute("INSERT INTO journal VALUES (?,?,?,?,?)", (10 ** 7, 'S001-W50-0pre', 'transaction', 1, json.dumps({'year': 2000, 'week': 50, 'type': 'sign', 'club': 'ZZZ', 'players': [1], 'slot': 'roster', 'event': 1}))) # a later transaction added
+            db.commit()
+            db.close()
+            P = BB.paths(root)
+            pending = {'events': {str(seq): {'journal': ev['journal']}}}
+            got = BB.build_transactions(P, pending, seq)
+            self.assertEqual(got['release'], ev['transactions']['release'], 'event %d: a row above the closure changed the published bytes' % seq)
+
     def test_a_crash_after_the_journal_was_replaced_grants_nothing_and_catches_up_exactly_once(self):
         import shutil
         import sqlite3

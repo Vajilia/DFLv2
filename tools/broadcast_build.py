@@ -51,7 +51,7 @@ def paths(root):
     root = os.path.abspath(root)
     P = {"root": root, "league": os.path.join(root, "league", "league.db"), "ctl": os.path.join(root, "league", "ctl"), "store": os.path.join(root, "store"),
          "feed": os.path.join(root, "store", "feed"), "playback": os.path.join(root, "store", "playback"), "honors": os.path.join(root, "store", "honors"),
-         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "log": os.path.join(root, "build.log.jsonl")}
+         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "transactions": os.path.join(root, "store", "transactions"), "log": os.path.join(root, "build.log.jsonl")}
     P["bdir"], P["season_n"] = target(P["store"])
     return P
 
@@ -188,6 +188,33 @@ def committed_closed_rows(P, builds):
     if (n, d) != (rec["closed_rows"], rec["closed_digest"]):
         return None
     return out, rec
+
+
+def build_transactions(P, builds, seq):
+    """The public transactions of the journal's CLOSED slice as of the last committed record (never a row at or above the closure; the journal file may be newer than the record, which grants
+    nothing), written as an immutable release in the private store. -> {"release", "horizon"} or None while nothing is closed or the closed slice does not verify (HOLD)."""
+    from dflsite import journal as J
+    from dflsite import transactions as TX
+    got = committed_closed_rows(P, builds)
+    if got is None:
+        return None
+    rows, rec = got
+    horizon = CL.inclusive_horizon(rec["closed_below"])
+    if horizon is None:
+        return None
+    files, summary = TX.build(J.Journal(rows), horizon)
+    name = "e%05d-%s" % (int(max(int(k) for k in builds["events"])), summary["digest"])
+    rdir = os.path.join(P["transactions"], "releases", name)
+    if not os.path.isdir(rdir):
+        tmp = rdir + ".tmp-%d" % os.getpid()
+        for path, body in files.items():
+            full = os.path.join(tmp, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "wb") as f:
+                f.write(body)
+        os.makedirs(os.path.dirname(rdir), exist_ok=True)
+        os.replace(tmp, rdir)
+    return {"release": name, "horizon": horizon, "transactions": summary["transactions"]}
 
 
 def build_journal(P, seq, plan, prev=None):
@@ -334,7 +361,9 @@ def step_one(P, plan, slot_s):
     t3 = time.time()
     parts = build_honors(P, builds, key, plan, teams_of(P, release))
     t4 = time.time()
-    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal}
+    pending = dict(builds, events=dict(builds["events"], **{str(seq): {"journal": journal}}))      # this event's record, not committed yet, is what the surface is built from
+    transactions = build_transactions(P, pending, seq)
+    builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal, "transactions": transactions}
     B.put(os.path.join(P["bdir"], S.BUILDS), builds)
     rec = {"seq": seq, "key": key, "release": release, "games": len(new), "honors": parts,
            "seconds": {"league": round(t1 - t0, 1), "feed": round(t2 - t1, 1), "games": round(t3 - t2, 1), "honors": round(t4 - t3, 1)}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}

@@ -75,6 +75,17 @@ def closed_below(season, events, committed, maps, breaks=None):
     return J.step_id(season, min(weeks[committed:]), "0pre")
 
 
+def inclusive_horizon(below):
+    """The last step strictly before B (a `W-0pre` step), as an inclusive horizon for a surface built with `journal.upto`: nothing is closed before the first step (None). Never pass B itself."""
+    J.check_step(below)
+    season, week, slot = int(below[1:4]), int(below[6:8]), below[9:]
+    if slot != "0pre":
+        raise ClosureError(f"{below!r} is not a week's first step")
+    if week > 0:
+        return J.step_id(season, week - 1, "7post")
+    return J.step_id(season - 1, J.YEAR_CLOSE_WEEK, "7post") if season > 1 else None
+
+
 def calendar_breaks(data_dir):
     """The calendar weeks that are break weeks (CALENDAR.csv, phase `break`)."""
     import csv
