@@ -104,6 +104,7 @@ class View:
         self.end_s = None                # the actual end on the broadcast clock, overruns included (only when complete)
         self.last = None                 # the last release of a complete season
         self.playback, self.honors_parts, self.carry_replays = [], [], []
+        self.surfaces = {}               # the last revealed release of each cumulative surface (statistics, transactions): {name: {"release", "events"}}
 
 
 def _canonical(obj):
@@ -162,6 +163,7 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
             for g, k in assign_round(plan, rk, gids).items():
                 by_window.setdefault(k, []).append(g)
     v = View()
+    done_s, surface_pending = {}, []
     offset = int(carry["offset_s"]) if carry else 0
     v.total_s = plan["total_s"] + offset
     shift, announce_at, order = offset, offset, 0
@@ -185,6 +187,10 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
             add(at_s=offset, dst="playback/index.json", data=PB.canonical(_playback_index(builds, playback)), group="playback-index", last=True)
         if honors_parts:
             add(at_s=offset, dst="broadcast/honors/index.json", data=_canonical(_honors_index(honors_parts)), group="honors-index", last=True)
+    if carry:
+        for name, rec in sorted((carry.get("surfaces") or {}).items()):
+            _surface_reveal(add, name, rec["release"], rec["events"], offset)
+            v.surfaces[name] = dict(rec)
     gen = builds.get("genesis")
     if gen:                                                # the state of the league before the broadcast began
         add(at_s=0, src="feed/releases/" + gen["release"], dst="releases/" + gen["release"])
@@ -204,6 +210,8 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
                               "replay": games[g]["replay"]} for g in gids]}
             if it["gated"]:
                 win["announce_s"] = announce_at
+            for g in gids:
+                done_s[g] = win["start_s"] + max(math.ceil(games[g]["length_s"] + games[g]["delay_s"]), 0)         # the second the game is over and its result may be public
             v.windows.append(win)
             shift += over
             continue
@@ -219,6 +227,7 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         v.pointers.append({"at_s": at, "release": last["release"], "events": last["events"]})
         v.events_revealed = last["events"]
         announce_at = at
+        surface_pending.append((int(last["events"]), at, last))
         for k in it["events"]:
             for g in sorted(games):
                 if games[g]["key"] == k:
@@ -240,7 +249,30 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         v.playback, v.honors_parts = playback, honors_parts
         if hold_at_end:
             v.horizon, v.horizon_why = v.end_s, "season complete; the next season has not started"
+    _reveal_surfaces(v, add, builds, ev_seq, games, done_s, surface_pending)
     return v
+
+
+def _surface_reveal(add, name, release, events, at):
+    """One cumulative surface (statistics, transactions): an immutable release folder, then the pointer to it, in that order."""
+    add(at_s=at, src="%s/releases/%s" % (name, release), dst="%s/releases/%s" % (name, release))
+    add(at_s=at, dst="%s/latest.json" % name, group="%s-latest" % name, last=True,
+        data=_canonical({"format": "dfl-public-%s" % name, "format_version": 1, "kind": "pointer", "release": release, "feed_events": int(events)}))
+
+
+def _reveal_surfaces(v, add, builds, ev_seq, games, done_s, pending):
+    """A surface release made through event N is shown no earlier than the event's own reveal AND no earlier than the second every game of events 1..N is over; a game that has
+    no window yet (a later window, a window not built) holds it. Snapshots are therefore shown in order, each with its true through-event number."""
+    key_seq = {k: s for k, s in ev_seq.items()}
+    for seq, at, rec in sorted(pending, key=lambda x: x[0]):
+        gids = [g for g, r in games.items() if key_seq.get(r["key"], 10 ** 9) <= seq]
+        if any(g not in done_s for g in gids):
+            continue                                                       # a straggler game of an earlier event is not over (or not even scheduled): nothing newer is shown
+        when = max([at] + [done_s[g] for g in gids])
+        for name, rel in (("stats", rec.get("stats")), ("transactions", (rec.get("transactions") or {}).get("release"))):
+            if rel:
+                _surface_reveal(add, name, rel, seq, when)
+                v.surfaces[name] = {"release": rel, "events": seq}
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- the daemon
@@ -324,7 +356,7 @@ class SeasonBroadcaster(B.Broadcaster):
                 replays.append({"gid": g["gid"], "replay": end["replay"], "final": end["final"], "season": head.get("season"), "game_kind": head.get("game_kind")})
         return {"format": CARRY_FORMAT, "format_version": 1, "season": int(self.plan["season"]) + 1, "seasons": list(prior["seasons"]) + [int(self.plan["season"])],
                 "offset_s": offset, "playback": sorted(v.playback, key=lambda e: e["gid"]), "honors": v.honors_parts, "replays": sorted(replays, key=lambda r: r["gid"]),
-                "last": v.last}
+                "last": v.last, "surfaces": dict(v.surfaces)}
 
     def _maybe_hand_over(self, now):
         """At the end of the season on air, start the next one if it is prepared, built far enough to be named and fits what has been made public. Nothing else
