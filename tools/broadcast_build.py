@@ -51,7 +51,7 @@ def paths(root):
     root = os.path.abspath(root)
     P = {"root": root, "league": os.path.join(root, "league", "league.db"), "ctl": os.path.join(root, "league", "ctl"), "store": os.path.join(root, "store"),
          "feed": os.path.join(root, "store", "feed"), "playback": os.path.join(root, "store", "playback"), "honors": os.path.join(root, "store", "honors"),
-         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "transactions": os.path.join(root, "store", "transactions"), "log": os.path.join(root, "build.log.jsonl")}
+         "stats": os.path.join(root, "store", "stats"), "journal": os.path.join(root, "store", "journal"), "transactions": os.path.join(root, "store", "transactions"), "identity": os.path.join(root, "store", "identity"), "log": os.path.join(root, "build.log.jsonl")}
     P["bdir"], P["season_n"] = target(P["store"])
     return P
 
@@ -217,6 +217,35 @@ def build_transactions(P, builds, seq):
     return {"release": name, "horizon": horizon, "transactions": summary["transactions"]}
 
 
+def capture_identity(P, key):
+    """Mandatory identity capture. The engine drops a retired player's card at the league-year turn, so a journal rebuilt after it could no longer name her in rows the closed slice
+    already holds (found by the T1b season-transition run: 117 identity rows and 48 box scores lost names). The year-close event is the last moment the whole league is still
+    named, so its step refuses to commit unless `tools/identity_ledger.py` has recorded and verified that year (the right year, every card and every club's staff).
+    -> {"year", "players", "staff"} at a year close, None at every other event."""
+    if key != "year_close":
+        return None
+    import identity_ledger as IL
+    os.makedirs(P["identity"], exist_ok=True)
+    ledger = os.path.join(P["identity"], "ledger.sqlite")
+    got = IL.snapshot(P["league"], ledger)                                                 # refuses (SystemExit) when the league is not at a year close
+    year, players, staff, closed, _means = IL.read_league(P["league"])
+    if not closed or got["year"] != year or (got["players"], got["staff"]) != (len(players), len(staff)):
+        raise SystemExit("identity capture could not be verified for year %s" % year)
+    d = IL.load(ledger)
+    if year not in d["years"] or any(d["people"].get(i, (None,))[0] != n for i, n, _p in players) or any(d["staff"].get((year, i), (None,))[0] != n for _c, _r, i, n in staff):
+        raise SystemExit("identity ledger does not hold the year-%s league it was taken from" % year)
+    return got
+
+
+def load_ledger(P):
+    """The identity ledger captured at earlier year closes, or None before the first year close. (Append-only: a person's first record is kept.)"""
+    path = os.path.join(P["identity"], "ledger.sqlite")
+    if not os.path.exists(path):
+        return None
+    import identity_ledger as IL
+    return IL.load(path)
+
+
 def build_journal(P, seq, plan, prev=None):
     """The public journal of everything the league has committed through event `seq` (tools/build_narrative_journal.py reads the committed league and its archive; nothing in the
     simulation, the runner or the saved league changes). Only the newest journal is kept (`store/journal/journal.sqlite`, replaced in one rename).
@@ -232,7 +261,7 @@ def build_journal(P, seq, plan, prev=None):
     tmp = os.path.join(P["journal"], "journal.sqlite.tmp-%d" % os.getpid())
     if os.path.exists(tmp):
         os.unlink(tmp)
-    summary = NJ.build_to_file(P["league"], tmp)
+    summary = NJ.build_to_file(P["league"], tmp, ledger=load_ledger(P))
     maps = JG.week_maps(os.path.join(ROOT, "data", "season1"))
     base = int(plan.get("event_base", 0))
     below = CL.closed_below(int(plan["season"]), plan["events"], seq - base, maps, CL.calendar_breaks(os.path.join(ROOT, "data", "season1")))
@@ -353,6 +382,7 @@ def step_one(P, plan, slot_s):
     release, ptr = export_feed(P, seq)
     t2 = time.time()
     new = build_games(P, builds, seq, key, slot_s, plan["season"])
+    identity = capture_identity(P, key)
     stats = build_stats(P, seq)
     prev = previous_journal_record(P, plan, builds, seq)
     journal = build_journal(P, seq, plan, prev)
@@ -364,6 +394,8 @@ def step_one(P, plan, slot_s):
     pending = dict(builds, events=dict(builds["events"], **{str(seq): {"journal": journal}}))      # this event's record, not committed yet, is what the surface is built from
     transactions = build_transactions(P, pending, seq)
     builds["events"][str(seq)] = {"key": key, "release": release, "events": seq, "pointer": ptr, "stats": stats, "journal": journal, "transactions": transactions}
+    if identity:
+        builds["events"][str(seq)]["identity"] = identity
     B.put(os.path.join(P["bdir"], S.BUILDS), builds)
     rec = {"seq": seq, "key": key, "release": release, "games": len(new), "honors": parts,
            "seconds": {"league": round(t1 - t0, 1), "feed": round(t2 - t1, 1), "games": round(t3 - t2, 1), "honors": round(t4 - t3, 1)}, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
