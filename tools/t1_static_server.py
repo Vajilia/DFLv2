@@ -35,6 +35,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         root, rel = self._route()
         if root is None:
             return self._err(404)
+        if rel.endswith("/") and root == self.site and os.path.isfile(os.path.join(root, rel.lstrip("/"), "index.html")):
+            rel += "index.html"                                     # Caddy's file_server answers a folder with its index.html
         if rel.endswith("/"):
             return self._err(404)                                   # no directory listings
         fp = os.path.normpath(os.path.join(root, rel.lstrip("/")))

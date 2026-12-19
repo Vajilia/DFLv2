@@ -28,11 +28,20 @@
       if (v === null || v === undefined || v === false) continue;
       if (k === 'class') el.className = v;
       else if (k === 'text') el.textContent = v;
-      else if (k === 'style') el.setAttribute('style', v);
+      else if (k === 'style') applyStyle(el, v);
       else el.setAttribute(k, v === true ? '' : v);
     }
     for (var i = 2; i < arguments.length; i++) add(el, arguments[i]);
     return el;
+  }
+  // The page's Content-Security-Policy is `style-src 'self'`: a style ATTRIBUTE is refused, so declarations go through the CSSOM, which the policy allows.
+  function applyStyle(el, css) {
+    String(css).split(';').forEach(function (d) {
+      var i = d.indexOf(':');
+      if (i < 1) return;
+      var name = d.slice(0, i).trim(), val = d.slice(i + 1).trim();
+      if (name && val) el.style.setProperty(name, val);
+    });
   }
   function add(el, c) {
     if (c === null || c === undefined || c === false) return;
