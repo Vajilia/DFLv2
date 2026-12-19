@@ -34,6 +34,7 @@ import re
 import time
 
 from . import broadcast as B
+from . import journal as J
 from . import playback as PB
 from . import status as ST
 from . import stories as STO
@@ -281,9 +282,11 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         for p in it["parts"]:
             pat = t0 + p["at"]
             rel = builds["honors"][p["part"]]
-            add(at_s=pat, src="honors/" + rel, dst="broadcast/honors/" + rel)
+            digest = (builds.get("honors_digest") or {}).get(p["part"])
+            add(at_s=pat, src="honors/" + rel, dst="broadcast/honors/" + rel, **({"expect_sha256": digest} if digest else {}))
             honors_parts.append({"part": p["part"], "season": plan["season"], "file": rel, "at_s": pat})
-            add(at_s=pat, dst="broadcast/honors/index.json", data=_canonical(_honors_index(honors_parts)), group="honors-index", last=True)
+            add(at_s=pat, dst="broadcast/honors/index.json", data=_canonical(_honors_index(honors_parts)), group="honors-index", last=True,
+                requires=["broadcast/honors/" + x["file"] for x in honors_parts if x["season"] == plan["season"]])     # the index never names a document that is not public
     else:                                                  # every item was reached: the season is fully built
         v.complete = True
         v.end_s = plan["items"][-1]["end_s"] + shift
@@ -295,7 +298,7 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
     if carry and (carry.get("surfaces") or {}).get("transactions", {}).get("horizon"):
         tx_sched[carry["surfaces"]["transactions"]["horizon"]] = int(carry["offset_s"])
     _reveal_surfaces(v, add, builds, ev_seq, games, done_s, surface_pending, tx_sched)
-    _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched)
+    _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched, honors_parts)
     return v
 
 
@@ -531,7 +534,17 @@ class SeasonBroadcaster(B.Broadcaster):
         ST.write_atomic(path, doc)
 
 
-def _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched):
+def _honors_needs(season, step):
+    """The honors parts of `season` a story at journal `step` may depend on: the Rings once the Ambassador Bowl has closed, the rest once the year has closed."""
+    need = []
+    if step >= J.step_id(season, J.RING_STEP_WEEK, "7post"):
+        need.append("rings")
+    if step >= J.step_id(season, J.YEAR_CLOSE_WEEK, "7post"):
+        need += ["tiara", "halls", "fan_entrant"]
+    return need
+
+
+def _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched, honors_parts=()):
     """A story is shown no earlier than (a) every game at or before its journal step is over, (b) the transactions surface covers its step (a story that may mention a trade or a signing
     must not be seen before it), and (c) the event that made it exists on the broadcast. A story whose condition does not hold yet is held: nothing about it is public, not a file, a count or
     a link. The lists name only stories that are already shown."""
@@ -553,13 +566,28 @@ def _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched):
         rel, _held = R.item_release_with_surfaces(e["step"], times, {"transactions": tx_sched}, required=("transactions",))
         if rel is None:
             continue
-        due.setdefault(max(rel, event_at[seq]), []).append(e)
+        need = _honors_needs(int(e["season"]), e["step"])
+        floor = max(rel, event_at[seq])
+        if need:                                     # explicit dependency on the PUBLIC honors documents and their index: held until each part is scheduled public, never earlier than it
+            at = {(int(x["season"]), x["part"]): float(x["at_s"]) for x in honors_parts}
+            if any((int(e["season"]), part) not in at for part in need):
+                continue
+            floor = max([floor] + [at[(int(e["season"]), part)] for part in need])
+            e = dict(e, needs_honors=["s%03d/%s.json" % (int(e["season"]), part) for part in need])
+        due.setdefault(floor, []).append(e)
     lists = STO.Lists([e for e in v.story_seasons if e["season"] != int(plan["season"])])
+    dependent = {}                                  # story id -> its season, for the stories that wait for the public honors index
     for t in sorted(due):
         batch = sorted(due[t], key=lambda e: (e["step"], e["id"]))
         for e in batch:
-            add(at_s=t, src="stories/items/%s.json" % e["id"], dst="stories/items/%s.json" % e["id"])
+            extra = {}
+            if e.get("needs_honors"):
+                dependent[e["id"]] = int(e["season"])
+                extra = {"requires": ["broadcast/honors/" + f for f in e["needs_honors"]],
+                         "requires_listed": [{"index": "broadcast/honors/index.json", "key": "parts", "file": f} for f in e["needs_honors"]]}
+            add(at_s=t, src="stories/items/%s.json" % e["id"], dst="stories/items/%s.json" % e["id"], **extra)
         for path, data in sorted(lists.add(batch).items()):
-            add(at_s=t, dst=path, data=data, group="stories-list", last=True)
+            names = [i for i, se in sorted(dependent.items()) if (path == "stories/index.json" or path.startswith("stories/S%03d/" % se))]
+            add(at_s=t, dst=path, data=data, group="stories-list", last=True, **({"requires": ["stories/items/%s.json" % i for i in names]} if names else {}))
     if lists.by:
         v.story_seasons = lists.top()

@@ -122,3 +122,11 @@ Lightest first: (a) pause the daemon with the guard (`broadcast_run.py pause`), 
 ## 9. What needs the owner
 
 Nothing for T0 and T1. A T2 host and its cost, the attended window for candidate 5 validation, and any answer to the scoring-environment question are owner decisions; none is requested yet.
+
+## 4e. Honors dependency of stories (development revision, after 92d4108)
+
+Defect found by review: `season._reveal_stories` had no dependency on the served honors documents, so a story could become public (file, list entry, count, direct URL) while the honors part or index it relies on was withheld or damaged.
+
+Change (development branch, not frozen; the T1 run uses 92d4108): reveals may carry `expect_sha256` (the source must still match the digest the builder committed), `requires` (public files that must exist) and `requires_listed` (the public index must list the file). `broadcast._reveals` places a reveal only when its conditions hold, retries on the next call, loops to a fixpoint so dependents follow their parents in one pass, and records refusals in `REFUSED`. Honors parts carry the digest; the honors index requires its own-season parts; a story at or after the Ambassador Bowl's close needs the Rings part, after the year close all four; a story whose part is unscheduled is held. List reveals require the stories they name. Tests: `tests/test_story_honors_dependency.py` (7: view, normal order, digest refusal then repair, damaged store file, index withheld/corrupt/not listing then reverse, missing part, group fall-back).
+
+Limit that remains: `tools/honors_evidence_check.py` shows that published recipients equal the roster of the awarding event in the feed. Roster agreement does not prove kickoff eligibility (that a player was eligible at kickoff of the game); that is covered only by the engine's own eligibility rules and the journal's award-isolation check (0 awards in a wrong year or season), not by an independent check. Any claim beyond roster agreement needs a separate evidence step.

@@ -412,13 +412,64 @@ def _raw(path):
         return f.read()
 
 
+REFUSED = []            # (dst, why) of the due reveals the last `_reveals` call did NOT place because a stated condition did not hold (for the daemon's log and the tests)
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _condition(store, public, r):
+    """None when the reveal may be placed, else why not. Conditions a reveal can carry (all optional):
+      `expect_sha256`   the private source's bytes must hash to this (a document whose digest the builder committed: a changed or damaged file is never published)
+      `requires`        public paths that must already exist as complete files (a dependent file is never public before what it depends on)
+      `requires_listed` [{"index": public path of a JSON index, "key": list name, "file": entry file}]: the index must be public AND list that entry (the index is what readers use
+                        to find a document, so a story about it is not shown while the index does not name it)"""
+    if r.get("expect_sha256") and "src" in r:
+        src = os.path.join(store, r["src"])
+        try:
+            if os.path.isdir(src) or _sha256_file(src) != r["expect_sha256"]:
+                return "source digest differs from the committed digest"
+        except OSError:
+            return "source unreadable"
+    for need in r.get("requires") or []:
+        if not os.path.isfile(os.path.join(public, need)):
+            return "required file %s is not public" % need
+    for need in r.get("requires_listed") or []:
+        try:
+            with open(os.path.join(public, need["index"]), "rb") as f:
+                doc = json.loads(f.read())
+            if not any(isinstance(e, dict) and e.get("file") == need["file"] for e in doc.get(need.get("key", "parts"), [])):
+                return "index %s does not list %s" % (need["index"], need["file"])
+        except (OSError, ValueError):
+            return "index %s is not readable" % need["index"]
+    return None
+
+
 def _reveals(store, public, reveals, pos):
-    """reveals: [{"at_s", "src" | "data", "dst", "last", "replace", "group"}]: a private file or directory (or, with `data`, bytes made by the planner) that becomes
+    """reveals: [{"at_s", "src" | "data", "dst", "last", "replace", "group", "expect_sha256", "requires", "requires_listed"}]: a private file or directory (or, with `data`, bytes made by the planner) that becomes
     public at `at_s` (the week's feed release, then its pointer). A reveal is copied whole and renamed into place, never visible half-made; one that is not
     due is removed (a restart or a rewound clock is repaired the same way).
 
     `group`: reveals that share a group and a `dst` are successive versions of ONE public file (the latest-release pointer, a cumulative index): only the
-    newest due version is placed, never each in turn (a restart that finds several due must not flip the file through every old version)."""
+    newest due version is placed, never each in turn (a restart that finds several due must not flip the file through every old version). A version whose
+    conditions (see `_condition`) do not hold is skipped for the newest version that holds; a reveal whose conditions do not hold is not placed, and is
+    tried again at the next call. The pass repeats while it places something, so a reveal that waits for a file placed in the same call is placed in that call."""
+    placed = removed = 0
+    REFUSED.clear()
+    for _round in range(4):
+        n, rm = _reveals_pass(store, public, reveals, pos)
+        placed, removed = placed + n, removed + rm
+        if n == 0 or not any(r.get("requires") or r.get("requires_listed") for r in reveals):
+            break
+    return placed, removed
+
+
+def _reveals_pass(store, public, reveals, pos):
     placed = removed = 0
     plain, groups = [], {}
     for r in reveals:
@@ -427,10 +478,17 @@ def _reveals(store, public, reveals, pos):
         else:
             plain.append(r)
     for rs in groups.values():
-        due = [r for r in rs if pos >= r["at_s"]]
-        if due:
-            plain.append(dict(max(due, key=lambda r: (r["at_s"], r.get("order", 0))), replace=True))
-        else:
+        due = sorted((r for r in rs if pos >= r["at_s"]), key=lambda r: (r["at_s"], r.get("order", 0)), reverse=True)
+        pick = None
+        for r in due:
+            why = _condition(store, public, r)
+            if why is None:
+                pick = r
+                break
+            REFUSED.append((r["dst"], why))
+        if pick is not None:
+            plain.append(dict(pick, replace=True))
+        elif not due:
             plain.append(dict(rs[0], at_s=float("inf"), replace=False))
     for r in sorted(plain, key=lambda r: (r["at_s"], r.get("last", False))):
         dst = os.path.join(public, r["dst"])
@@ -443,6 +501,13 @@ def _reveals(store, public, reveals, pos):
             same = lambda: os.path.exists(dst) and _raw(src) == _raw(dst)
         if due:
             if not os.path.exists(dst) or (r.get("replace") and not same()):
+                if not r.get("group"):
+                    why = _condition(store, public, r)
+                    if why is not None:
+                        REFUSED.append((r["dst"], why))
+                        continue
+                elif r.get("expect_sha256") or r.get("requires") or r.get("requires_listed"):
+                    pass                                                       # a group version was already checked when it was picked
                 os.makedirs(os.path.dirname(dst), exist_ok=True)
                 tmp = os.path.join(os.path.dirname(dst), ".tmp-" + os.path.basename(dst))
                 if "data" in r:
