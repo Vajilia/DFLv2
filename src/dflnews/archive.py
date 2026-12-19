@@ -36,6 +36,9 @@ class Archive:
         self.db.execute("CREATE INDEX IF NOT EXISTS items_outlet_kind_step ON items (outlet, kind, step)")          # an index only: no item is touched; makes `memory` independent of history length
         self.db.commit()
 
+    def commit(self):
+        self.db.commit()
+
     def close(self):
         self.db.close()
 
@@ -43,7 +46,9 @@ class Archive:
         r = self.db.execute("SELECT step FROM items ORDER BY n DESC LIMIT 1").fetchone()
         return r[0] if r else None
 
-    def add(self, body):
+    def add(self, body, commit=True):
+        """Append one item. `commit=False` leaves the insert in the open transaction (the caller commits a batch: one disk sync per batch instead of one per item; a crash loses only the uncommitted
+        tail, never a hole, because the rows of one connection commit together and in order)."""
         body = dict(body)
         body.pop("id", None)
         iid = item_id(body)
@@ -53,7 +58,8 @@ class Archive:
         if self.db.execute("SELECT 1 FROM items WHERE id=?", (iid,)).fetchone():
             raise ArchiveError(f"item {iid} already exists")
         self.db.execute("INSERT INTO items (id, outlet, step, kind, season, body) VALUES (?,?,?,?,?,?)", (iid, body["outlet"], body["step"], body["kind"], body["season"], canonical(body)))
-        self.db.commit()
+        if commit:
+            self.db.commit()
         return dict(body, id=iid)
 
     def items(self, outlet=None, kind=None, upto=None):

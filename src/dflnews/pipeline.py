@@ -67,8 +67,9 @@ def run(journal, archive_path, workdir, clubs, outlets, close_seasons=()):
     def archive(items):
         nonlocal added
         for it in items:
-            arc.add(it)
+            arc.add(it, commit=False)
             added += 1
+        arc.commit()                                                                # one disk sync per worker answer, not per item (measured: half of a 2-season rebuild)
 
     try:
         games = src.game_stubs()
