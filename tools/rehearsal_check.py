@@ -59,6 +59,12 @@ SPOILER_KINDS = {"early_or_unknown_file", "future_url_served", "pointer_wrong", 
 RESOURCE_KINDS = {"disk_low", "public_too_large", "memory_high"}
 
 
+def under_tmp(rel):
+    """True when any part of a listed path is a daemon temporary name: a FILE inside a temporary DIRECTORY (stats releases are built in `.tmp-<release>/` and renamed into
+    place as a whole) is as temporary as a temporary file. Rehearsal trip 2026-12-19 20:21Z: `monitor_error` on `stats/releases/.tmp-e00019-.../players/2343.json`."""
+    return any(is_tmp(part) for part in rel.split(os.sep))
+
+
 def is_tmp(name):
     """The daemon's temporary names (src/dflsite/broadcast.py writes `.tmp-<pid>-<name>` then renames it onto the final name)."""
     return name.startswith(".tmp-") or name.endswith(".tmp")
@@ -617,7 +623,7 @@ class Watch:
             try:
                 size += os.path.getsize(os.path.join(self.public, f))
             except FileNotFoundError:
-                if not is_tmp(os.path.basename(f)):
+                if not under_tmp(f):
                     raise                                                      # a PUBLISHED file vanished: not normal, still an error
                 # a temporary file renamed into place after the listing (atomic publication): its final name is not in this listing, the next pass sees it
         cap = self.cap_bytes()                                                 # read AFTER the listing: a hand-over during it only raises the limit

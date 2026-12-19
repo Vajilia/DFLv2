@@ -278,6 +278,26 @@ class TemporaryFileRace(unittest.TestCase):
             self.w.full(T0 + 600, pos)                                       # used to raise FileNotFoundError out of os.path.getsize
         self.assertNotIn('monitor_error', self.kinds())
 
+    def test_a_file_inside_a_temporary_directory_renamed_after_listing_is_not_an_error_in_the_full_pass(self):
+        """Rehearsal trip 2026-12-19 20:21Z: `monitor_error: FileNotFoundError` on `stats/releases/.tmp-e00019-.../players/2343.json`. A stats release is built in a
+        `.tmp-` DIRECTORY and renamed into place whole, so the files the monitor listed inside it are gone under that name a moment later. Same normal operation as a
+        temporary file: not an error. A published file that vanishes is still raised (test below)."""
+        rel = os.path.join('stats', 'releases')
+        tdir = os.path.join(self.pubdir, rel, '.tmp-e00099-abc')
+        os.makedirs(os.path.join(tdir, 'players'))
+        open(os.path.join(tdir, 'players', '2343.json'), 'w').write('{}')
+        real = RC.SC.list_public
+
+        def rename_after_listing(public):
+            out = real(public)
+            if os.path.exists(tdir):
+                os.replace(tdir, os.path.join(self.pubdir, rel, 'e00099-abc'))
+            return out
+        with mock.patch.object(RC.time, 'time', lambda: T0 + 600), mock.patch.object(RC.SC, 'list_public', rename_after_listing):
+            pos = self.w.cheap(T0 + 600)
+            self.w.full(T0 + 600, pos)                                       # used to raise FileNotFoundError out of os.path.getsize
+        self.assertNotIn('monitor_error', self.kinds())
+
     def test_a_temporary_file_that_is_merely_in_flight_is_not_a_finding(self):
         open(self.tmpf, 'w').write('{}')                                     # fresh and still there: not stale, not an error
         with mock.patch.object(RC.time, 'time', lambda: T0 + 600):
