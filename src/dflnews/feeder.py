@@ -47,11 +47,18 @@ class Feeder:
         db = sqlite3.connect(self.path)
         try:
             db.execute("ATTACH DATABASE ? AS src", (src_path,))
-            first = db.execute("SELECT MIN(n) FROM src.journal WHERE n > ? AND step <= ?", (self.count, horizon)).fetchone()[0]
-            if first is not None and first != self.count + 1:
-                raise J.JournalError("the journal is not a prefix-extension of the slice")
-            cur = db.execute("INSERT INTO main.journal SELECT n, step, kind, season, body FROM src.journal WHERE n > ? AND step <= ? ORDER BY n", (self.count, horizon))
-            added = cur.rowcount
+            # The rows of a journal are ordered by step, so what the slice does not hold yet and is <= horizon is a contiguous run that starts at n = count + 1. Read forward from there and
+            # stop at the first row past the horizon: the cost is the rows appended, not the rest of the journal (a `step <= ?` filter with no index scans every later row on every call:
+            # measured, three quarters of the time of a 98-season narrative run).
+            rows = []
+            for r in db.execute("SELECT n, step, kind, season, body FROM src.journal WHERE n > ? ORDER BY n", (self.count,)):
+                if r[1] > horizon:
+                    break
+                if not rows and r[0] != self.count + 1:
+                    raise J.JournalError("the journal is not a prefix-extension of the slice")
+                rows.append(r)
+            db.executemany("INSERT INTO main.journal VALUES (?,?,?,?,?)", rows)
+            added = len(rows)
             db.commit()
             db.execute("DETACH DATABASE src")
         finally:
