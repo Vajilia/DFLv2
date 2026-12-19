@@ -437,6 +437,7 @@
       el.lower.hidden = !lt;
     }
     function setTickers(t) {
+      if (!el.ticks) return;                       // the page may offer tickers before the viewer has built its stage (it builds after its file loads): the next render offers them again
       var key = JSON.stringify([t.scores, t.facts]);
       if (key === st.tickKey) return;
       st.tickKey = key; el.ticks.textContent = '';
