@@ -167,7 +167,10 @@ def main():
         def put_story(): os.makedirs(pub("stories/items"), exist_ok=True); shutil.copy(os.path.join(store, "stories", "items", late + ".json"), sp)
         case("R1 later story public", ["R1"], put_story, lambda: os.remove(sp))
         for kind, rid in (("stats", "R2"), ("transactions", "R3")):
-            last = sorted(os.listdir(os.path.join(store, kind, "releases")))[-1]
+            # the last release of the season on air (one the plan's own builds name): the store's directory can also hold a successor season's releases, which the on-air plan does not know and no rule can judge
+            on_air = sorted(r for r in os.listdir(os.path.join(store, kind, "releases")) if "%s/releases/%s" % (kind, r) in rel_seq)
+            if not on_air: sys.exit("negative control: no %s release of the on-air season is named by the plan" % kind)
+            last = on_air[-1]
             dst = pub("%s/releases/%s" % (kind, last))
             case("%s later %s release public" % (rid, kind), [rid], lambda k=kind, l=last, d=dst: (os.makedirs(os.path.dirname(d), exist_ok=True), shutil.copytree(os.path.join(store, k, "releases", l), d)), lambda d=dst: shutil.rmtree(d))
         lp = pub("stories/neg_list.json")
