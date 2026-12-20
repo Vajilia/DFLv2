@@ -1,6 +1,6 @@
 """tools/rehearsal_check.py: the monitor finds an early file, a missing file and a wrong pointer and keeps first-failure evidence; the HTTP rule check passes a server
 that follows the rules and fails one that does not. The monitor is exercised over the synthetic year of test_season in virtual time."""
-import argparse
+import shutil, argparse
 import http.server
 import json
 import os
@@ -297,6 +297,43 @@ class TemporaryFileRace(unittest.TestCase):
             pos = self.w.cheap(T0 + 600)
             self.w.full(T0 + 600, pos)                                       # used to raise FileNotFoundError out of os.path.getsize
         self.assertNotIn('monitor_error', self.kinds())
+
+    def _tmp_copy_of_a_published_release(self):
+        """A `.tmp-<release>` copy of a published release folder whose final name the position allows (the daemon's own copy-then-rename)."""
+        base = os.path.join(self.pubdir, 'releases')
+        rel = sorted(x for x in os.listdir(base) if not x.startswith('.'))[0]
+        tmpd = os.path.join(base, '.tmp-' + rel)
+        shutil.copytree(os.path.join(base, rel), tmpd)
+        return rel, tmpd
+
+    def test_a_temporary_directory_that_is_being_published_is_not_an_early_file(self):
+        """The present-file half of trip 2026-12-19 20:21Z: the monitor listed `.tmp-<release>/...` and judged it before the rename; its files are not `.tmp-` names, so they
+        were reported as files the position does not allow."""
+        rel, tmpd = self._tmp_copy_of_a_published_release()
+        with mock.patch.object(RC.time, 'time', lambda: T0 + 600):
+            pos = self.w.cheap(T0 + 600)
+            self.w.full(T0 + 600, pos)
+        self.assertNotIn('early_or_unknown_file', self.kinds())
+        self.assertNotIn('monitor_error', self.kinds())
+
+    def test_a_temporary_directory_for_a_release_the_position_does_not_allow_is_still_an_early_file(self):
+        base = os.path.join(self.pubdir, 'releases')
+        rel = sorted(x for x in os.listdir(base) if not x.startswith('.'))[0]
+        tmpd = os.path.join(base, '.tmp-e99999-notallowed')
+        shutil.copytree(os.path.join(base, rel), tmpd)
+        with mock.patch.object(RC.time, 'time', lambda: T0 + 600):
+            pos = self.w.cheap(T0 + 600)
+            self.w.full(T0 + 600, pos)
+        self.assertIn('early_or_unknown_file', self.kinds())
+
+    def test_a_stale_temporary_directory_is_still_reported(self):
+        rel, tmpd = self._tmp_copy_of_a_published_release()
+        for dp, _, names in os.walk(tmpd):
+            for n in names: os.utime(os.path.join(dp, n), (T0 + 100, T0 + 100))
+        with mock.patch.object(RC.time, 'time', lambda: T0 + 600):
+            pos = self.w.cheap(T0 + 600)
+            self.w.full(T0 + 600, pos)
+        self.assertIn('early_or_unknown_file', self.kinds())
 
     def test_a_temporary_file_that_is_merely_in_flight_is_not_a_finding(self):
         open(self.tmpf, 'w').write('{}')                                     # fresh and still there: not stale, not an error

@@ -589,6 +589,18 @@ class Watch:
         """True only for a daemon temporary file that is being published right now: a `.tmp-` name that is fresh (or already gone: renamed into place) AND whose final name the
         position allows. A temporary file for a name the position does not allow, or one that stays past the stale limit, is still an unexpected file."""
         d, n = os.path.split(rel)
+        parts = rel.split(os.sep)
+        if any(p.startswith(".tmp-") for p in parts[:-1]):
+            # a FILE inside a temporary DIRECTORY (`stats/releases/.tmp-<release>/players/N.json`, copied whole and renamed into place): in flight when the same path with the
+            # `.tmp-` prefix taken off every directory is a name the position allows, and the file is fresh (or already gone: renamed into place). Rehearsal trip 2026-12-19
+            # 20:21Z was the vanished-file half of this race; the present-file half (listed and judged before the rename) was a false `early_or_unknown_file`.
+            final = os.sep.join(p[len(".tmp-"):] if p.startswith(".tmp-") else p for p in parts)
+            if final not in allowed:
+                return False
+            try:
+                return time.time() - os.path.getmtime(os.path.join(self.public, rel)) <= 120
+            except FileNotFoundError:
+                return True
         if not is_tmp(n) or not n.startswith(".tmp-"):
             return False
         rest = n[len(".tmp-"):]
