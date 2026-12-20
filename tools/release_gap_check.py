@@ -20,7 +20,7 @@ HOLD_S = 700
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--store", required=True); ap.add_argument("--public", required=True)
-    ap.add_argument("--scenario", required=True, choices=["control", "missing_replay", "missing_final", "replay_write_denied", "story_write_denied"])
+    ap.add_argument("--scenario", required=True, choices=["control", "missing_replay", "missing_final", "replay_write_denied", "story_write_denied", "published_final_removed", "published_replay_removed", "negative_control"])
     ap.add_argument("--gid", default="S001-reg-w02-g01")
     ap.add_argument("--src", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
     ap.add_argument("--report")
@@ -31,10 +31,11 @@ def main():
     store, public, G = a.store, a.public, a.gid
     plan, builds = B.get(os.path.join(store, S.PLAN)), B.get(os.path.join(store, S.BUILDS))
     view = S.materialize(plan, builds, None)
+    norm = lambda g: g.replace("/", "-").replace(":", "-")          # ONE spelling of a game id everywhere (window ids are 'S001/reg:w01:g01', file and folder names 'S001-reg-w01-g01')
     games = {}
     for w in view.windows:
         for g in w["games"]:
-            games[g["gid"]] = g["replay"]
+            games[norm(g["gid"])] = g["replay"]
     # replay file name in playback/games: the reveal's own name
     play = {}
     for r in view.reveals:
@@ -43,14 +44,14 @@ def main():
             play[os.path.basename(d).split(".")[0]] = (d, r["at_s"])
     if G not in play:
         sys.exit("game %s has no playback reveal" % G)
-    gkey = {k.replace("/", "-"): v["key"] for k, v in builds["games"].items()}
+    gkey = {norm(k): v["key"] for k, v in builds["games"].items()}
     ev_seq = {rec["key"]: int(seq) for seq, rec in builds["events"].items()}
     gseq = {g: ev_seq[k] for g, k in gkey.items() if k in ev_seq}
     steps = {}
     for seq, rec in builds["events"].items():
         st = rec.get("stories")
         if st:
-            steps.update({k.replace("/", "-"): v for k, v in (st.get("game_steps") or {}).items()})
+            steps.update({norm(k): v for k, v in (st.get("game_steps") or {}).items()})
     story_step = {}
     for seq, rec in builds["events"].items():
         for e in (rec.get("stories") or {}).get("new", []):
@@ -62,12 +63,19 @@ def main():
         if tx and tx.get("release"): rel_seq["transactions/releases/" + tx["release"]] = int(seq)
     due_at = play[G][1]
     t_on, t_off = due_at - 600, due_at + HOLD_S
+    if a.scenario == "published_final_removed": t_on = due_at - 3                # removed so late that the dependent batch is due in the very next tick, together with the repair
+    if a.scenario == "published_replay_removed": t_on = due_at + 60            # the replay is public from its release; removed just after, before the later stats release of the same batch is due again
     os.makedirs(public)
+    if not games or not set(games) & set(play): sys.exit("the checker's own game ids do not match (games %s, playback %s): refusing to run a vacuous check" % (list(games)[:2], list(play)[:2]))
     rec = {"scenario": a.scenario, "gid": G, "src": a.src, "due_s": due_at, "fault_on_s": t_on, "fault_off_s": t_off, "samples": [], "exceptions": [], "violations": []}
 
     def daemon():
         return S.SeasonBroadcaster(store, public, guard_publication=False)
     bc = daemon(); bc.clock.start(T0, 0.0, B.LEASE_S)
+
+    def restart():
+        nonlocal bc
+        bc = daemon()                                                  # a supervisor restart: a new broadcaster, the same store and public tree
 
     def tick(t):
         nonlocal bc
@@ -93,6 +101,19 @@ def main():
             os.makedirs(pub("playback/games"), exist_ok=True); lock(pub("playback/games"))
         elif a.scenario == "story_write_denied":
             os.makedirs(pub("stories/items"), exist_ok=True); lock(pub("stories/items"))
+        elif a.scenario == "negative_control":                      # the rules must be able to SEE a leak: put a later story and a later stats release into the public tree by hand
+            late = sorted(story_step, key=lambda i: story_step[i])[-1]
+            os.makedirs(pub("stories/items"), exist_ok=True)
+            shutil.copy(os.path.join(store, "stories", "items", late + ".json"), pub("stories/items/%s.json" % late))
+            lastrel = sorted(n for n in os.listdir(os.path.join(store, "stats", "releases")))[-1]
+            shutil.copytree(os.path.join(store, "stats", "releases", lastrel), pub("stats/releases/%s" % lastrel))
+            rec["negative_control_injected"] = [late, lastrel]
+        elif a.scenario == "published_final_removed":                 # a prerequisite that WAS public is removed from the public tree, then the daemon restarts
+            os.remove(pub("broadcast/live/%s/end.json" % G)); restart()
+        elif a.scenario == "published_replay_removed":
+            r = pub(play[G][0])
+            if os.path.exists(r): os.remove(r)
+            restart()
 
     def fault_off():
         for dst, src in aside:
@@ -141,9 +162,20 @@ def main():
 
     t = 0.0
     while t < t_on:                                  # the clock stands still after a 90 s gap between heartbeats: tick continuously from the start
-        tick(t); t += 30
+        tick(t); t += min(30.0, max(t_on - t, 1.0))      # land exactly on the fault time (steps stay <= 30 s)
     check(t_on, "before fault")
     fault_on(); on = True
+    if a.scenario == "negative_control": check(t_on, "injected")
+    if a.scenario.startswith("published_"):                          # prove the fault took effect, then how many ticks the repair needs (dependents of a prerequisite removed AFTER they were public are not judged: they were legitimate when published)
+        gone = not os.path.isfile(pub("broadcast/live/%s/end.json" % G if a.scenario == "published_final_removed" else play[G][0]))
+        rec["fault_observed_missing"] = gone
+        if a.scenario == "published_final_removed": check(t_on, "fault applied")
+        n = 0; tt = t
+        while n < 6:
+            tick(tt); n += 1; tt += 5
+            if os.path.isfile(pub("broadcast/live/%s/end.json" % G if a.scenario == "published_final_removed" else play[G][0])): break
+        rec["repair_ticks"] = n if os.path.isfile(pub("broadcast/live/%s/end.json" % G if a.scenario == "published_final_removed" else play[G][0])) else None
+        t = tt; rec["repair_checked_at"] = t
     while t <= t_off + 120:
         tick(t)
         if on and t >= t_off:
@@ -167,7 +199,7 @@ def main():
             digest.update(os.path.relpath(p, public).encode() + b"\0")
             with open(p, "rb") as f: digest.update(hashlib.sha256(f.read()).digest())
     rec["final_tree"] = {"files": n, "digest": digest.hexdigest()[:16], "t": t}
-    rec["ok"] = not rec["violations"] and not stray and not rec["missing_after_recovery"]
+    rec["ok"] = (not rec["violations"] and not stray and not rec["missing_after_recovery"]) if a.scenario != "negative_control" else bool(rec["violations"])   # the negative control passes only when the leak IS detected
     print(json.dumps({k: rec[k] for k in ("scenario", "ok", "violations", "final_tree", "tmp_names", "missing_after_recovery")} | {"exceptions": len(rec["exceptions"]), "first_exception": (rec["exceptions"] or [None])[0]}, indent=1)[:3000])
     if a.report:
         with open(a.report, "w") as f: json.dump(rec, f, indent=1)
