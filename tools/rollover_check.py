@@ -220,7 +220,7 @@ def main():
     # C2 nothing public just before the turn is lost across it
     if before_turn.get("snap") is not None:
         now_tree = set(tree())
-        lost = sorted(x for x in before_turn["snap"] if x not in now_tree and not (x.startswith(".tmp-") or x.endswith(".tmp")))
+        lost = sorted(x for x in before_turn["snap"] if x not in now_tree and not (os.path.basename(x).startswith(".tmp-") or x.endswith(".tmp")))
         rec["lost_across_turn"] = lost[:10]
         if lost: rec["violations"].append("C2 %d files public just before the turn are gone after it (e.g. %s)" % (len(lost), lost[:2]))
     stray = [r for r in tree() if os.path.basename(r).startswith(".tmp-") or r.endswith(".tmp") or ".tmp-" in r]
