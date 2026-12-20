@@ -280,10 +280,14 @@ def parse_deadline(text):
         return float(calendar.timegm(time.strptime(text.rstrip("Z"), "%Y-%m-%dT%H:%M:%S")))
 
 
+def default_token_file(root):
+    """Beside the root, never inside its store, league or public folder: a recovery set or checkpoint copies those, and a credential must never travel with a backup."""
+    return os.path.join(os.path.abspath(root), "owner_control.token")
+
+
 def cmd_init(a):
-    d = os.path.join(os.path.abspath(a.root), "store", OC.OWNER_DIR)
-    os.makedirs(d, exist_ok=True)
-    path = a.token_file or os.path.join(d, "token")
+    path = a.token_file or default_token_file(a.root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
         print("the token file already exists: %s" % path)
         return 0
@@ -305,7 +309,7 @@ def build_server(store, public, guard, token_file, port=0, deadline=None, viewer
 
 def cmd_serve(a):
     root = os.path.abspath(a.root)
-    token_file = a.token_file or os.path.join(root, "store", OC.OWNER_DIR, "token")
+    token_file = a.token_file or default_token_file(root)
     if not os.path.exists(token_file):
         print("no token file: run  owner_control.py init --root %s  first" % root, file=sys.stderr)
         return 2

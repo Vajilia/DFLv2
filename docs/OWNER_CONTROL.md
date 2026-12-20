@@ -22,3 +22,5 @@ A private page (`tools/owner_control.py`, logic in `src/dflsite/owner_control.py
 
 ## Review notes
 The same page also holds the owner's private review notes ("mark this moment"); see `docs/OWNER_REVIEW_ROUTE_DESIGN.md`.
+
+The access token file lives beside the root (`ROOT/owner_control.token`, mode 0600), outside `store/`, `league/` and `public/`, so no recovery set or checkpoint ever copies it; `--token-file` overrides.
