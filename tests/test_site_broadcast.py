@@ -502,6 +502,41 @@ class BroadcastPage(unittest.TestCase):
         self.assertFalse(q.get_by_role('button',name='3D view (beta)',exact=True).is_visible())
         self.assertEqual(self.errors,[])
 
+    def test_both_renderers_show_the_same_play_and_score_at_the_same_positions(self):
+        plays,_,length=B.timeline(self.game,960)
+        traced=plays[1]
+        spots=[('during',traced['t0']+min(.6,traced['dur']/2)+B.DELAY_S),('after',traced['t0']+traced['dur']+.3+B.DELAY_S)]
+        for name,pos in spots:
+            with self.subTest(spot=name):
+                self.errors.clear()
+                self.move(pos,'paused')
+                p=self.page(spy=True)
+                p.wait_for_function("document.querySelector('.broadcast').dataset.play !== undefined && document.querySelector('.broadcast').dataset.play !== ''",timeout=15000)
+                p.wait_for_timeout(600)
+                std_play=p.locator('.broadcast').get_attribute('data-play')
+                std_text=p.inner_text('.broadcast')
+                self.three_d(p)
+                p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+                p.wait_for_timeout(300)
+                d3=p.evaluate('DFL_VIEWER.broadcast().inspect()')
+                st3=p.evaluate('DFL_VIEWER.broadcast().state()')
+                self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),std_play,'the same play is on air in both renderers')
+                self.assertEqual(str(st3['play']),std_play)
+                i=int(std_play)
+                shown=plays[i]['score'] if name=='after' else plays[i-1]['score']
+                nums=[int(x) for x in __import__('re').findall(r'\d+',d3['score'])]
+                self.assertIn(shown['away'],nums); self.assertIn(shown['home'],nums)
+                hidden=plays[i]['score']
+                if name=='during' and hidden!=shown:
+                    self.assertFalse(nums[-2:]==[hidden['away'],hidden['home']] and hidden!=shown,('the new score is not shown before the play ends',d3['score']))
+                # neither renderer carries text from a play the clock has not reached
+                for k in range(i+1,10):
+                    self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,std_text)
+                    self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+                    self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,d3['banner']+d3['facts'])
+                self.assertEqual(self.errors,[])
+                p.close()
+
     def test_switching_renderers_and_games_does_not_leak_graphics_memory(self):
         self.move(12,'paused')
         warnings=[]
