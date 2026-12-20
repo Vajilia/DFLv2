@@ -333,6 +333,77 @@ class Rollover(Base):
         self.assertFalse(os.path.exists(os.path.join(h.store, S.HOLD)))
         self.assertTrue(os.path.exists(os.path.join(h.store, 'handover_hold.s001.released.json')))
 
+    def test_a_season_without_a_successor_is_complete_only_when_its_own_reveals_are_verified_public(self):
+        """The single review season: nothing is prepared after it, so the hand-over never runs, yet a stopped clock must not read as 'complete'."""
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        nd = os.path.join(h.store, 'seasons', 's002')
+        if os.path.exists(nd):
+            os.replace(nd, nd + '.aside')                                           # no successor plan or builds
+        carry = os.path.join(h.store, S.CARRY)
+        comp = os.path.join(h.store, S.COMPLETION)
+        os.replace(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')
+        os.unlink(pub)
+        t0 = t
+        while t < t0 + 700:                                                       # past the end of the season (the clock may stand still there: ticks keep checking)
+            bc.tick(T0 + t)
+            t += 1
+        self.assertGreaterEqual(bc.clock.position(T0 + t), v.end_s - 1e-6)
+        self.assertFalse(os.path.exists(carry))
+        rec = B.get(comp)
+        self.assertEqual((rec['season'], rec['state']), (1, 'incomplete'), 'a stopped clock alone is not completion')
+        self.assertEqual(rec['pending'][0]['path'], r['dst'])
+        since = rec['incomplete_since_wall']
+        bc2 = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)                    # a restart keeps the start of the incompleteness
+        bc2.tick(T0 + t)
+        self.assertEqual(B.get(comp)['incomplete_since_wall'], since)
+        os.replace(src + '.aside', src)
+        for k in range(30):
+            bc2.tick(T0 + t + 10 + k)
+        rec = B.get(comp)
+        self.assertEqual(rec['state'], 'complete')
+        self.assertGreater(rec['incomplete_s'], 100)
+        self.assertEqual(rec['pending'], [])
+        self.assertIsNone(rec['carry_committed_wall'], 'no successor: nothing was ever committed')
+        self.assertFalse(os.path.exists(carry))
+        self.assertEqual(B.pending_reveals(h.store, h.public, v.reveals, bc2.clock.position(T0 + t + 40)), [])
+
+    def test_reveals_complete_and_carry_committed_are_separate_facts_and_a_crash_between_them_is_recoverable(self):
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        carry, comp = os.path.join(h.store, S.CARRY), os.path.join(h.store, S.COMPLETION)
+        real_put = B.put
+
+        def put(path, obj, *a, **k):
+            if os.path.basename(path) == S.CARRY:
+                raise OSError(5, 'crash before the carry is written')
+            return real_put(path, obj, *a, **k)
+        B.put = put
+        try:
+            with self.assertRaises(OSError):
+                for _ in range(1500):
+                    bc.tick(T0 + t)
+                    t += 1
+        finally:
+            B.put = real_put
+        self.assertFalse(os.path.exists(carry))
+        rec = B.get(comp)
+        self.assertEqual(rec['state'], 'complete', 'the reveals are complete')
+        self.assertIsNone(rec['carry_committed_wall'], 'but the next season has not been committed')
+        bc2 = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)
+        for k in range(5):
+            bc2.tick(T0 + t + k)
+        self.assertTrue(os.path.exists(carry))
+        self.assertIsNotNone(B.get(comp)['carry_committed_wall'])
+        # a crash between the carry write and its record: the restart fills it in from the carry file and says so
+        rec = B.get(comp)
+        rec['carry_committed_wall'] = None
+        real_put(comp, rec)
+        S.SeasonBroadcaster(h.store, h.public, guard_publication=True)
+        rec = B.get(comp)
+        self.assertTrue(rec['carry_committed_wall'] and rec.get('carry_recovered'))
+
     def test_a_crash_between_the_two_files_next_season_writes_leaves_no_half_season(self):
         h = self.h
         h.set('crash_next_season')

@@ -45,6 +45,7 @@ BUILDS = "builds.json"
 SEASONS = "seasons"                    # store/seasons/sNNN/{plan,builds}.json: the second and later seasons (the first stays at the root, as before)
 CARRY = "carry.json"
 HOLD = "handover_hold.json"
+COMPLETION = "season_completion.json"     # private, operator-facing: is the season on air complete (every due reveal public with its committed bytes), and, apart from that, has the next season been committed
 HANDOVER_GRACE_S = 10                             # a hand-over this close to the end is on time (the daemon ticks every second and a prepared successor stops the clock at the end)
 CONTINUOUS = "continuous"                         # marker file in the store: the broadcast is a recurring league, so the clock holds at the end of a season until the next one is on air                   # written by the daemon at the end of a season: what the earlier seasons already made public, and where this season starts
 CARRY_FORMAT = "dfl-broadcast-carry"
@@ -361,6 +362,7 @@ class SeasonBroadcaster(B.Broadcaster):
         self._cur = None
         self.plan = None
         self._load_current()
+        self._sync_carry_commit()
 
     # ------------------------------------------------------------------------------------------------------------------------ which season is on air
     def _stat(self, path):
@@ -426,16 +428,18 @@ class SeasonBroadcaster(B.Broadcaster):
         if self._fixed_plan is not None or self._builds_fn is not None:
             return
         nd = self._next_dir()
-        if not (os.path.exists(os.path.join(nd, PLAN)) and os.path.exists(os.path.join(nd, BUILDS))):
-            return
         st = self.clock.state()
         if st is None:
             return
         v = self.view()
         if not v.complete or self.clock.position(now) < v.end_s - 1e-6:
             return
+        # the season's own completion is judged here whether or not a successor exists (a single review season has none): every due reveal public with its committed bytes, final versions included
         left = B.pending_reveals(self.store, self.public, v.reveals, self.clock.position(now))
         self._hold_record(now, left, int(self.plan["season"]))
+        self._completion_record(now, int(self.plan["season"]), left)
+        if not (os.path.exists(os.path.join(nd, PLAN)) and os.path.exists(os.path.join(nd, BUILDS))):
+            return
         if left:                                                                   # the season on air has not finished publishing itself: the next one must not start (it would never place what is missing)
             why = "%d due reveals of season %s are not public (%s: %s)" % (len(left), self.plan["season"], left[0][0], left[0][1])
             if why != self._blocked:
@@ -459,10 +463,57 @@ class SeasonBroadcaster(B.Broadcaster):
                 print(_json.dumps({"season_not_started": True, "season": carry["season"], "why": why, "at": now}), file=sys.stderr, flush=True)
             return
         B.put(os.path.join(self.store, CARRY), carry)                              # the one atomic step: the next season is on air from here on
+        self._completion_record(now, int(self.plan["season"]), [], carry_committed=True)       # a separate fact from "the reveals are complete": recorded only after the carry exists
         self._blocked = None
         self._load_current()
         self._view = None
         self._memo = {}
+
+    def _completion_record(self, now, season, left, carry_committed=False):
+        """store/season_completion.json (private): `state` "incomplete" while any due reveal of the season on air is not public as it should be (with the first pending paths and reasons, and `incomplete_since_wall`
+        kept across restarts), "complete" once every one is public with its committed bytes (`complete_wall`). `carry_committed_wall` is a different fact and is written only when the carry record exists: a
+        crash between the reveals being complete and the carry being written leaves it empty, and a restart that finds the carry without it fills it in from the carry file's own time (`carry_recovered`)."""
+        path = os.path.join(self.store, COMPLETION)
+        try:
+            prev = B.get(path) if os.path.exists(path) else None
+            prev = prev if prev and int(prev.get("season", -1)) == season else None
+            doc = dict(prev or {"format": "dfl-season-completion", "format_version": 1, "season": season, "state": None, "incomplete_since_wall": None, "complete_wall": None, "carry_committed_wall": None})
+            if left:
+                pend = [{"path": d, "why": w} for d, w in left[:8]]
+                if doc["state"] == "incomplete":
+                    if doc.get("pending") == pend and now - float(doc.get("checked_wall", 0)) < 10:
+                        return
+                else:                                                     # first seen incomplete, or incomplete again after having been complete
+                    doc.update(incomplete_since_wall=now, complete_wall=None, incomplete_s=None)
+                doc.update(state="incomplete", pending=pend, count=len(left), checked_wall=now)
+            else:
+                if doc["state"] == "complete" and not carry_committed:
+                    return
+                if doc["state"] != "complete":
+                    doc["complete_wall"] = now
+                    if doc.get("incomplete_since_wall"):
+                        doc["incomplete_s"] = round(now - float(doc["incomplete_since_wall"]), 1)
+                doc.update(state="complete", pending=[], count=0, checked_wall=now)
+            if carry_committed:
+                doc["carry_committed_wall"] = now
+            B.put(path, doc)
+        except (OSError, ValueError, KeyError):
+            pass                                                              # for the operator: never a reason to fail a tick
+
+    def _sync_carry_commit(self):
+        """A restart that finds the carry record but no `carry_committed_wall` in the completion record of the season before it (the process died between the two writes) records the commit from the carry file's time."""
+        try:
+            cpath, path = os.path.join(self.store, CARRY), os.path.join(self.store, COMPLETION)
+            if not (os.path.exists(cpath) and os.path.exists(path)):
+                return
+            doc, carry = B.get(path), B.get(cpath)
+            if int(doc.get("season", -1)) == int(carry["season"]) - 1 and not doc.get("carry_committed_wall"):
+                doc.update(carry_committed_wall=os.stat(cpath).st_mtime, carry_recovered=True)
+                if doc.get("state") != "complete":
+                    doc["state"] = "complete"
+                B.put(path, doc)
+        except (OSError, ValueError, KeyError):
+            pass
 
     def _hold_record(self, now, left, season):
         """The operator's durable account of a held hand-over (private, in the store; never public): which season, since when (kept across restarts), how long, and the first paths with the reason.

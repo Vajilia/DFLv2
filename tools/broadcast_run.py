@@ -488,7 +488,13 @@ def cmd_status(a):
     store = os.path.join(os.path.abspath(a.root), "store")
     c = B.Clock(store, os.path.join(store, "_unused"))
     st = c.state()
-    print(json.dumps({"clock": st, "paused_file": os.path.exists(os.path.join(store, S.PAUSE)), "position_now": c.position(time.time()) if st else None}, sort_keys=True))
+    extra = {}
+    for key, name in (("season_completion", S.COMPLETION), ("handover_hold", S.HOLD)):                  # the operator's private records (never public)
+        try:
+            extra[key] = B.get(os.path.join(store, name))
+        except (OSError, ValueError):
+            pass
+    print(json.dumps({"clock": st, "paused_file": os.path.exists(os.path.join(store, S.PAUSE)), "position_now": c.position(time.time()) if st else None, **extra}, sort_keys=True))
     return 0
 
 
