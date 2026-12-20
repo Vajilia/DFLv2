@@ -224,6 +224,8 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
         r["order"] = order
         v.reveals.append(r)
 
+    if not carry:                                          # the first season: a valid, EMPTY playback index from the first second, so the viewer never asks for a file that does not exist yet (the first replay's cumulative index replaces it)
+        add(at_s=0.0, dst="playback/index.json", data=PB.canonical(_playback_index(builds, [])), group="playback-index", last=True)
     if carry:                                              # the state the earlier seasons left public: restated at the first second so no cumulative file is ever dropped
         last = carry["last"]
         add(at_s=offset, src="feed/releases/" + last["release"], dst="releases/" + last["release"])
