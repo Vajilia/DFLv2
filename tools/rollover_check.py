@@ -137,7 +137,7 @@ def main():
     # fault window (virtual time -> clock position of the item it targets)
     sc = a.scenario
     hit = {"negative_control": a.start + 30, "part_missing": due[target], "part_corrupt": due[target], "part_unindexed": due[target], "index_blocked": due[target],
-           "carry_interrupted": END_S, "publish_fail_turn": END_S, "restart_storm": END_S, "control": None, "public_altered_early": due["tiara"] + 1100.0, "public_altered_blocked": due["tiara"] + 1100.0, "public_altered_turn": END_S - 5.0, "public_dir_turn": END_S - 5.0}[sc]
+           "carry_interrupted": END_S, "publish_fail_turn": END_S, "restart_storm": END_S, "control": None, "public_altered_early": due["tiara"] + 1100.0, "public_altered_blocked": due["tiara"] + 1100.0, "public_altered_turn": END_S - a.step - 1.0, "public_dir_turn": END_S - a.step - 1.0}[sc]   # injected after the tick BEFORE the turn tick, so the hand-over tick itself meets the damage
     ON = None if hit is None else hit - 300.0
     if sc == "negative_control": ON = a.start + 30
     OFF = None if hit is None else hit + HOLD_S
@@ -162,6 +162,7 @@ def main():
             for n in names: out[os.path.relpath(os.path.join(dp, n), public)] = os.path.join(dp, n)
         return out
     before_turn = {"files": None}
+    on_ref = {"on": False}
 
     def check(t, label):
         bad = []
@@ -202,6 +203,9 @@ def main():
             rec["carry_first_pos"] = p_now; before_turn["files"] = before_turn.get("snap")
         rec["samples"].append({"t": t, "pos": p_now, "label": label, "stories": len(items), "carry": carried, "violations": len(bad)})
         for b in bad:
+            if sc == "public_altered_blocked" and on_ref["on"] and b.startswith("H1 public honors file tiara has the wrong sha256"):
+                rec["blocked_window_h1_samples"] = rec.get("blocked_window_h1_samples", 0) + 1       # the part's private source is damaged too: nothing can restore it until the source is back, so only its persistence AFTER the window counts (final tree equals the control's)
+                continue
             if b not in rec["violations"]: rec["violations"].append(b)
         return bad
 
@@ -246,7 +250,7 @@ def main():
         case("H3 latest.json names a non-public release", ["H3"], lambda: open(pub("latest.json"), "w").write(json.dumps({"release": "e99999-none"})), undo_latest)
         rec["violations"], rec["first_public_pos"] = keep, keep_first
 
-    t = 0.0; on = False; snap_done = False; end_t = None
+    t = 0.0; on = False; snap_done = False; end_t = None; on_ref["on"] = False
     while True:
         tick(t)
         p = pos(t)
@@ -258,11 +262,11 @@ def main():
                 with open(a.report, "w") as f: json.dump(rec, f, indent=1)
             sys.exit(0 if rec["ok"] else 1)
         if ON is not None and not on and p is not None and p >= ON and (OFF is None or p < OFF) and not state.get("done"):
-            check(t, "before fault"); fault_on(t); on = True
+            check(t, "before fault"); fault_on(t); on = True; on_ref["on"] = True
             if sc.startswith("public_"):                                   # the injected state itself is expected to break H1 (that is the fault); what must hold is everything after it
                 keep_v = list(rec["violations"]); rec["injected_state"] = check(t, "injected"); rec["violations"] = keep_v; rec["injected_at_pos"] = pos(t); state["skip_check"] = t
         if on and p is not None and OFF is not None and p >= OFF:
-            fault_off(t); on = False; state["done"] = True
+            fault_off(t); on = False; on_ref["on"] = False; state["done"] = True
         if sc == "restart_storm" and p is not None and END_S - 120 <= p <= END_S + 120 and int(t) % 15 == 0:
             state["kills"] += 1; bc = daemon()                          # a restart every 20 s around the turn
         if not os.path.exists(carry_path) and p is not None and p > END_S - 30 and not snap_done:
