@@ -425,6 +425,15 @@ class SeasonBroadcaster(B.Broadcaster):
         v = self.view()
         if not v.complete or self.clock.position(now) < v.end_s - 1e-6:
             return
+        left = B.pending_reveals(self.store, self.public, v.reveals, self.clock.position(now))
+        if left:                                                                   # the season on air has not finished publishing itself: the next one must not start (it would never place what is missing)
+            why = "%d due reveals of season %s are not public (%s: %s)" % (len(left), self.plan["season"], left[0][0], left[0][1])
+            if why != self._blocked:
+                self._blocked = why
+                import sys
+                import json as _json
+                print(_json.dumps({"season_not_started": True, "season": int(self.plan["season"]) + 1, "why": why, "at": now}), file=sys.stderr, flush=True)
+            return
         carry = self._carry_record(v, self.clock.position(now))
         try:
             nplan, nbuilds = B.get(os.path.join(nd, PLAN)), B.get(os.path.join(nd, BUILDS))

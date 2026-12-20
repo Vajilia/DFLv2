@@ -189,6 +189,47 @@ class Rollover(Base):
         for k in ('store/plan.json', 'store/builds.json'):
             self.assertEqual(now_store[k], store_before[k], 'the supervisor never rewrites a finished season')
 
+    def test_a_season_does_not_hand_over_while_one_of_its_own_reveals_is_missing(self):
+        """T1h rollover finding: an honors part whose source is unavailable across the turn was lost for good (the next season's view does not hold it), with the carried index and the
+        year-close stories pointing at nothing. The hand-over now waits until every due reveal of the season on air is public, and the part is placed once it can be."""
+        h = self.h
+        bc = h.daemon(pos=h.y1.plan['total_s'] - 600)
+        sup = h.sup()
+        self.run_until(sup, 'ahead')
+        v = bc.view()
+        parts = [r for r in v.reveals if r['dst'].startswith('broadcast/honors/') and 'src' in r]
+        self.assertTrue(parts, 'the test season has honors parts')
+        r = max(parts, key=lambda r: r['at_s'])
+        src = os.path.join(h.store, r['src'])
+        part = [k for k, f in B.get(os.path.join(h.store, S.BUILDS))['honors'].items() if r['src'].endswith(f)][0]
+        import hashlib
+        bpath = os.path.join(h.store, S.BUILDS)
+        b = B.get(bpath)
+        b['honors_digest'] = {part: hashlib.sha256(Path(src).read_bytes()).hexdigest()}            # as the real builder commits it: a changed or damaged file is refused, not an error
+        B.put(bpath, b)
+        bc = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)
+        v = bc.view()
+        r = max([x for x in v.reveals if x['dst'].startswith('broadcast/honors/') and 'src' in x], key=lambda x: x['at_s'])
+        self.assertTrue(r.get('expect_sha256'))
+        os.rename(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')
+        carry = os.path.join(h.store, S.CARRY)
+        t = 0
+        while t < 900:
+            bc.tick(T0 + t)
+            t += 1
+        self.assertGreaterEqual(bc.clock.position(T0 + t), v.end_s - 100, 'the clock reached the end of the season')
+        self.assertFalse(os.path.exists(carry), 'season 2 must not start while a due reveal of season 1 is not public')
+        self.assertFalse(os.path.exists(os.path.join(h.public, r['dst'])))
+        os.replace(src + '.aside', src)
+        for k in range(60):
+            bc.tick(T0 + t + k)
+        self.assertTrue(os.path.exists(os.path.join(h.public, r['dst'])), 'the part is placed as soon as its source is back')
+        self.assertTrue(os.path.exists(carry), 'and then the season hands over')
+        for k in range(30):
+            bc.tick(T0 + t + 100 + k)
+        self.assertTrue(os.path.exists(os.path.join(h.public, r['dst'])), 'a part placed before the turn is still public after it')
+
     def test_a_crash_between_the_two_files_next_season_writes_leaves_no_half_season(self):
         h = self.h
         h.set('crash_next_season')

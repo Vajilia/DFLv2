@@ -450,6 +450,32 @@ def _condition(store, public, r):
     return None
 
 
+def pending_reveals(store, public, reveals, pos):
+    """[(dst, why)] for every reveal that is due at `pos` and is NOT public as it should be. Read-only: the same rules `_reveals_pass` places by (a plain reveal's file must exist; of a group of
+    versions the newest due version whose conditions hold must be the bytes that are public). The season hand-over waits for an empty list: a season that moves on while one of its own
+    reveals is still missing would never place it (the next season's view does not hold it), leaving the carried honors index and stories pointing at nothing."""
+    left, groups = [], {}
+    for r in reveals:
+        if pos < r["at_s"]:
+            continue
+        if r.get("group"):
+            groups.setdefault((r["group"], r["dst"]), []).append(r)
+        elif not os.path.exists(os.path.join(public, r["dst"])):
+            left.append((r["dst"], "not public"))
+    for (_g, dst), rs in groups.items():
+        pick = next((r for r in sorted(rs, key=lambda r: (r["at_s"], r.get("order", 0)), reverse=True) if _condition(store, public, r) is None), None)
+        if pick is None:
+            left.append((dst, "no due version's conditions hold"))
+            continue
+        try:
+            want = pick["data"] if isinstance(pick.get("data"), bytes) else pick["data"].encode() if "data" in pick else _raw(os.path.join(store, pick["src"]))
+            if _raw(os.path.join(public, dst)) != want:
+                left.append((dst, "the public version is not the newest due version"))
+        except OSError:
+            left.append((dst, "not public or unreadable"))
+    return left
+
+
 def _reveals(store, public, reveals, pos):
     """reveals: [{"at_s", "src" | "data", "dst", "last", "replace", "group", "expect_sha256", "requires", "requires_listed"}]: a private file or directory (or, with `data`, bytes made by the planner) that becomes
     public at `at_s` (the week's feed release, then its pointer). A reveal is copied whole and renamed into place, never visible half-made; one that is not

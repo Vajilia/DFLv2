@@ -30,7 +30,7 @@ def main():
     ap.add_argument("--start", type=float, default=168300.0); ap.add_argument("--end", type=float, default=174000.0)
     ap.add_argument("--part", default="rings"); ap.add_argument("--step", type=float, default=15.0)
     ap.add_argument("--src", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
-    ap.add_argument("--report"); ap.add_argument("--control-report")
+    ap.add_argument("--report"); ap.add_argument("--control-report"); ap.add_argument("--pre-turn-out", help="write the paths that were public just before the turn"); ap.add_argument("--control-tree"); ap.add_argument("--control-pre"); ap.add_argument("--tree-out", help="write the final public tree as path<TAB>sha256 lines (to diff against the control's)")
     a = ap.parse_args()
     sys.path.insert(0, a.src)
     from dflsite import broadcast as B, season as S
@@ -230,6 +230,18 @@ def main():
         if os.path.basename(r) in ("clock.json", "status.json"): continue
         n += 1; d = sha(open(ap_, "rb").read()); digests[r] = d
         h.update(r.encode() + b"\0" + d.encode())
+    if a.tree_out:
+        with open(a.tree_out, "w") as f:
+            for r_, d_ in sorted(digests.items()): f.write("%s\t%s\n" % (r_, d_))
+    if a.pre_turn_out and before_turn.get("snap") is not None:
+        with open(a.pre_turn_out, "w") as f: f.write("\n".join(sorted(before_turn["snap"])) + "\n")
+    if a.control_tree and a.control_pre:                                # R5s: season 1's own files, all of them, identical to the control's even when the turn itself was late
+        ctree = dict(l.rstrip("\n").split("\t") for l in open(a.control_tree))
+        cpre = [l.rstrip("\n") for l in open(a.control_pre) if l.strip()]
+        miss = [x for x in cpre if x not in digests and os.path.basename(x) not in ("clock.json", "status.json")]
+        diff = [x for x in cpre if x in digests and x in ctree and digests[x] != ctree[x]]
+        rec["season1_files_checked"] = len(cpre); rec["season1_missing"] = miss[:10]; rec["season1_missing_n"] = len(miss); rec["season1_different"] = diff[:10]; rec["season1_different_n"] = len(diff)
+        if miss or diff: rec["violations"].append("R5s %d of season 1's files are missing and %d differ from the control after the turn (e.g. %s)" % (len(miss), len(diff), (miss + diff)[:2]))
     rec["final_tree"] = {"files": n, "digest": h.hexdigest()[:16], "pos": pos(t), "virtual_seconds": t, "downtime_s": round(t - (pos(t) - a.start), 1), "restarts": state["kills"]}
     rec["carry_written"] = os.path.exists(carry_path)
     rec["carry_tmp_left_in_store"] = [x for x in os.listdir(store) if x.startswith(S.CARRY) and x != S.CARRY]
@@ -238,8 +250,10 @@ def main():
         rec["equals_control"] = c["final_tree"]["digest"] == rec["final_tree"]["digest"] and c["final_tree"]["files"] == rec["final_tree"]["files"]
         rec["late_vs_control_s"] = {k: (None if rec["first_public_pos"].get(k) is None or c["first_public_pos"].get(k) is None else round(rec["first_public_pos"][k] - c["first_public_pos"][k], 1)) for k in list(rel) + ["index_%d" % n for n in (1, 2, 3, 4)]}
         rec["carry_late_vs_control_s"] = None if rec["carry_first_pos"] is None or c.get("carry_first_pos") is None else round(rec["carry_first_pos"] - c["carry_first_pos"], 1)
-        if not rec["equals_control"]: rec["violations"].append("R5 the final public tree differs from the control tree")
-    rec["ok"] = (not rec["violations"] and not stray and rec["carry_written"] and (rec.get("equals_control", True))) if sc != "negative_control" else bool(rec["violations"])
+        on_time = rec["carry_late_vs_control_s"] is not None and rec["carry_late_vs_control_s"] <= S.HANDOVER_GRACE_S + 60
+        rec["whole_tree_comparison_applies"] = on_time                 # a turn made late by a fault starts season 2 later: season 2's own files are timed from it and legitimately differ
+        if not rec["equals_control"] and on_time: rec["violations"].append("R5 the final public tree differs from the control tree")
+    rec["ok"] = (not rec["violations"] and not stray and rec["carry_written"] and (rec.get("equals_control", True) or not rec.get("whole_tree_comparison_applies", True))) if sc != "negative_control" else bool(rec["violations"])
     if a.report:
         with open(a.report, "w") as f: json.dump(rec, f, indent=1)
     print(json.dumps({k: rec.get(k) for k in ("scenario", "ok", "violations", "final_tree", "equals_control", "late_vs_control_s", "carry_late_vs_control_s", "carry_first_pos", "tmp_names", "carry_tmp_left_in_store", "lost_across_turn")} | {"exceptions": len(rec["exceptions"]), "first_exception": (rec["exceptions"] or [None])[0]}, indent=1)[:3500])
