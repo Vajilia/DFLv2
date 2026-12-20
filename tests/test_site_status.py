@@ -95,6 +95,8 @@ class Health(unittest.TestCase):
         self.assertEqual(bc('bogus')['text'], 'Broadcast paused.', 'an unknown word is ignored')
         self.assertEqual(bc('complete', runner='error', err='IOError')['level'], 'bad')
         self.assertEqual(bc('complete', checked=-6 * 60)['level'], 'bad', 'a stalled heartbeat still shows the warning')
+        self.assertEqual(bc('complete', checked=-120)['text'], 'Broadcast paused.', 'a word older than 90 s is not shown (the daemon may have stopped)')
+        self.assertEqual(bc('finishing', checked=-120)['level'], 'paused')
         simulation = self.h(dict(doc(runner='paused'), season_state='complete'))
         self.assertIn('Simulation paused', simulation['text'], 'the word belongs to the broadcast only')
 

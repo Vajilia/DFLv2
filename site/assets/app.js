@@ -106,7 +106,7 @@
   }
   // feed/status.json is a heartbeat the exporter rewrites every minute; it is not part of a release. Its absence or a bad file is not an error of the
   // league (an older deployment has none): the page then simply shows no health line beyond the publication time.
-  var STALE_MS = 5 * 60000, RUNNER_STALE_MS = 10 * 60000;
+  var STALE_MS = 5 * 60000, RUNNER_STALE_MS = 10 * 60000, SEASON_FRESH_MS = 90000;      // the daemon rewrites the heartbeat every few seconds: a season word older than 90 s is never shown
   function loadStatus() {
     if (window.DFL_EMBED) return Promise.resolve(null);
     return fetch(BASE + 'status.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
@@ -127,7 +127,7 @@
     if (!bc && rn.limit_reached) return { level: 'paused', text: 'Review limit reached: the league stopped by design at ' + (rn.until_events != null ? rn.until_events : rn.events) + ' events and is waiting for the owner\u2019s review. It is not advancing.' };
     // the season's own end (broadcast only): one coarse word the daemon computes from the public bytes; it comes before the paused line because the clock stands still at the end of a season
     var se = bc && rn.state !== 'error' && (st.season_state === 'finishing' || st.season_state === 'complete') ? st.season_state : null, rs = Date.parse(rn.updated_at);
-    if (se && !isNaN(rs) && now - rs <= RUNNER_STALE_MS) return se === 'finishing' ? { level: 'ok', text: 'Season finishing.' } : { level: 'paused', text: 'Season complete.' };
+    if (se && !isNaN(rs) && now - rs <= SEASON_FRESH_MS && now - chk <= SEASON_FRESH_MS) return se === 'finishing' ? { level: 'ok', text: 'Season finishing.' } : { level: 'paused', text: 'Season complete.' };
     if (rn.state === 'paused') return { level: 'paused', text: bc ? 'Broadcast paused.' : 'Simulation paused. The league is not advancing.' };
     if (rn.state === 'stopped') return { level: 'paused', text: bc ? 'Broadcast stopped.' : 'Simulation stopped. The league is not advancing.' };
     var ru = Date.parse(rn.updated_at);
