@@ -63,6 +63,7 @@ class Checkpoint(Fixture):
 
     def setUp(self):
         super().setUp()
+        self.addCleanup(self.free_the_folder)                                   # each test makes whole copies (source, checkpoint, restore): free them at once, or a full run needs more disk than a small host has
         self.cp = os.path.join(self.w, 'cp')
         self.dest = os.path.join(self.w, 'restored')
         self.guard = os.path.join(self.w, 'guard')
@@ -74,8 +75,22 @@ class Checkpoint(Fixture):
                 m.start()
                 self.addCleanup(m.stop)
 
+    def free_the_folder(self):
+        def fix(func, path, exc):
+            try:
+                os.chmod(os.path.dirname(path), 0o700)
+                os.chmod(path, 0o700)
+                func(path)
+            except OSError:
+                pass
+        shutil.rmtree(self.w, onerror=fix)
+
     def beat(self, at=None):
-        wj(os.path.join(self.guard, 'heartbeat'), {'at': time.time() if at is None else at, 'pid': 1, 'progress_at': 1})
+        wj(os.path.join(self.guard, 'heartbeat'), {'at': time.time() if at is None else at, 'pid': 1, 'progress_at': 1, 'root': os.path.realpath(self.root), 'public': os.path.realpath(self.public)})
+
+    def bind(self, guard):
+        """What the daemon writes at launch (tools/broadcast_run.py write_binding): the monitor folder it obeyed, or None when launched unguarded."""
+        wj(os.path.join(self.root, 'store', 'guard_binding.json'), {'guard': os.path.realpath(guard) if guard else None, 'root': os.path.realpath(self.root), 'public': os.path.realpath(self.public), 'bound_at': 1.0, 'pid': 1})
 
     def make(self, **kw):
         if 'guard' not in kw and 'no_guard' not in kw:
@@ -84,6 +99,7 @@ class Checkpoint(Fixture):
 
     def terminal(self):
         make_terminal(self.root, self.public)
+        self.bind(self.guard)
 
     # ---- what create refuses -------------------------------------------------------------------------------------------------------------------------------
     def test_refuses_a_season_that_is_not_complete_and_writes_nothing(self):
@@ -165,7 +181,8 @@ class Checkpoint(Fixture):
     def test_the_tool_that_wrote_the_checkpoint_is_not_what_proves_the_restore_a_changed_byte_is_found(self):
         self.terminal()
         self.assertTrue(self.make()['ok'])
-        self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
+        r = CP.restore(self.cp, self.dest)
+        self.assertTrue(r['ok'], r)
         victim = next(p for _, p in CP.walk(os.path.join(self.dest, 'public', 'releases')))
         os.chmod(victim, stat.S_IRUSR | stat.S_IWUSR)
         with open(victim, 'ab') as f:
@@ -245,9 +262,38 @@ class Checkpoint(Fixture):
         self.beat(at=0.5)                                                                 # a folder that last beat before this season completed (complete_wall is 1.0)
         self.assertTrue(any('older than this season' in x for x in self.make()['problems']))
         self.beat()
+        self.assertTrue(any('--no-guard is refused' in x for x in self.make(no_guard=True)['problems']))     # this root's daemon WAS launched with a monitor folder
+        self.bind(None)                                                                   # an explicitly unguarded fixture: the daemon says it had none
         self.assertTrue(self.make(no_guard=True)['ok'])                                   # saying plainly there was none is allowed
         self.assertTrue(rj(os.path.join(self.cp, 'CHECKPOINT.json'))['terminal']['unguarded'])
         self.assertFalse(os.path.exists(self.cp + '.partial'))
+
+    def test_a_healthy_monitor_folder_of_another_run_cannot_stand_in_for_the_latched_one(self):
+        self.terminal()
+        gb = os.path.join(self.w, 'guardB')                                              # run B: its own root and public, its monitor healthy and beating NOW
+        os.makedirs(gb)
+        wj(os.path.join(gb, 'heartbeat'), {'at': time.time() + 50, 'pid': 2, 'progress_at': 1, 'root': os.path.join(self.w, 'rootB'), 'public': os.path.join(self.w, 'pubB')})
+        wt(os.path.join(self.guard, 'TRIPPED'))                                          # run A's monitor tripped (and A's heartbeat is older than B's)
+        r = self.make(guard=gb)
+        self.assertFalse(r['ok'])
+        self.assertTrue(any('was launched with monitor folder' in x for x in r['problems']), r)
+        self.assertTrue(any('not this root and public folder' in x for x in r['problems']), r)
+        r = self.make(no_guard=True)                                                      # nor may the caller say there was none
+        self.assertTrue(any('--no-guard is refused' in x for x in r['problems']), r)
+        r = self.make()                                                                   # A's own folder is the right one and it is latched
+        self.assertTrue(any('trip latch' in x for x in r['problems']), r)
+        self.assertFalse(os.path.exists(self.cp) or os.path.exists(self.cp + '.partial'))
+
+    def test_a_forged_binding_for_the_wrong_root_or_folder_and_a_missing_one_are_refused(self):
+        self.terminal()
+        other = os.path.join(self.w, 'other')
+        os.makedirs(other)
+        wj(os.path.join(other, 'heartbeat'), {'at': time.time(), 'pid': 3, 'progress_at': 1, 'root': os.path.realpath(self.root), 'public': os.path.realpath(self.public)})
+        self.assertTrue(any('was launched with monitor folder' in x for x in self.make(guard=other)['problems']))      # a heartbeat that copies the right root is still the wrong folder
+        wj(os.path.join(self.root, 'store', 'guard_binding.json'), {'guard': os.path.realpath(self.guard), 'root': os.path.join(self.w, 'elsewhere'), 'public': os.path.realpath(self.public)})
+        self.assertTrue(any('launch record is for' in x for x in self.make()['problems']))
+        os.unlink(os.path.join(self.root, 'store', 'guard_binding.json'))
+        self.assertTrue(any('no launch record' in x for x in self.make()['problems']))
 
     def test_guard_and_no_guard_together_are_refused(self):
         self.terminal()

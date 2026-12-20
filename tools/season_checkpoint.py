@@ -146,6 +146,29 @@ def consistency(store, public):
     return problems
 
 
+def binding(root):
+    """The daemon's own record of the monitor folder its last launch obeyed (store/guard_binding.json), or None if no daemon was ever launched on this root."""
+    try:
+        return jload(os.path.join(root, "store", "guard_binding.json"))
+    except (OSError, ValueError):
+        return None
+
+
+def bound_problems(guard, root, public):
+    """The folder named by the caller must be the one this root's daemon was launched with, and the daemon's record must be for this root and public folder."""
+    b = binding(root)
+    if b is None:
+        return ["no launch record (store/guard_binding.json) says which monitor folder this root's daemon obeyed, so %s cannot be shown to be its monitor" % guard]
+    out = []
+    if b.get("root") != os.path.realpath(root) or b.get("public") != os.path.realpath(public):
+        out.append("the launch record is for %s / %s, not this root and public folder" % (b.get("root"), b.get("public")))
+    if not b.get("guard"):
+        out.append("the daemon was launched without a monitor folder; give --no-guard, not %s" % guard)
+    elif b["guard"] != os.path.realpath(guard):
+        out.append("the daemon was launched with monitor folder %s, not %s" % (b["guard"], guard))
+    return out
+
+
 def guard_problems(guard, root, public, comp):
     """The configured monitor folder: given, a readable directory outside the root and public, free of a latch, and showing a monitor heartbeat written at or after this season's completion (a folder left over
     from another run, or an unrelated one, has an older or no heartbeat). The tool cannot prove which root a monitor was watching; it proves the folder is a monitor's and was alive after completion."""
@@ -157,12 +180,14 @@ def guard_problems(guard, root, public, comp):
     for inner in (root, public):
         if g == os.path.abspath(inner) or g.startswith(os.path.abspath(inner) + os.sep):
             return ["the monitor folder %s is inside %s: not a separate monitor folder" % (guard, inner)]
-    problems = []
+    problems = bound_problems(guard, root, public)
     if os.path.exists(os.path.join(g, "TRIPPED")):
         problems.append("the monitor's trip latch is set (%s)" % os.path.join(g, "TRIPPED"))
     try:
         hb = jload(os.path.join(g, "heartbeat"))
         at, done = float(hb["at"]), float((comp or {}).get("complete_wall") or 0)
+        if hb.get("root") != os.path.realpath(root) or hb.get("public") != os.path.realpath(public):
+            problems.append("the heartbeat in %s was written by a monitor watching %s / %s, not this root and public folder" % (guard, hb.get("root"), hb.get("public")))
         if at < done:
             problems.append("the monitor's last heartbeat (%.0f) is older than this season's completion (%.0f): this is not the folder that watched it" % (at, done))
     except (OSError, ValueError, KeyError, TypeError):
@@ -199,8 +224,12 @@ def preconditions(root, public, guard=None, no_guard=False):
         problems.append("a hand-over hold is recorded (store/handover_hold.json)")
     if not no_guard:
         problems += guard_problems(guard, root, public, comp)
-    elif guard:
-        problems.append("--guard and --no-guard were both given")
+    else:
+        if guard:
+            problems.append("--guard and --no-guard were both given")
+        b = binding(root)
+        if b is not None and b.get("guard"):
+            problems.append("--no-guard is refused: this root's daemon was launched with monitor folder %s" % b["guard"])
     if comp is not None:
         problems += consistency(store, public)
     for top in ("store", "league", "public"):

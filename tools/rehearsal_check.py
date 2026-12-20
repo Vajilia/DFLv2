@@ -462,7 +462,7 @@ class Watch:
             return
         tmp = os.path.join(self.guard, ".heartbeat.tmp")
         with open(tmp, "w") as f:
-            json.dump({"at": time.time(), "pid": os.getpid(), "progress_at": self.progress_at}, f)
+            json.dump({"at": time.time(), "pid": os.getpid(), "progress_at": self.progress_at, "root": os.path.realpath(os.path.dirname(self.store)), "public": os.path.realpath(self.public)}, f)
         os.replace(tmp, os.path.join(self.guard, "heartbeat"))
 
     def beat_loop(self):

@@ -47,6 +47,18 @@ class Caps(unittest.TestCase):
         self.assertTrue(any(l.get('deadline') for l in lines2))
         self.assertTrue(os.path.exists(os.path.join(self.rig.public, 'broadcast', 'clock.json')))     # nothing was deleted
 
+    def test_the_daemon_records_the_monitor_folder_its_launch_obeyed_and_an_unguarded_launch_says_so(self):
+        guard = tempfile.mkdtemp()
+        code, _ = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])
+        self.assertEqual(code, 0)
+        b = json.load(open(os.path.join(self.rig.store, 'guard_binding.json')))
+        self.assertEqual(b['guard'], os.path.realpath(guard))
+        self.assertEqual(b['root'], os.path.realpath(self.root))
+        self.assertEqual(b['public'], os.path.realpath(self.pub))
+        code, _ = run_daemon(self.args + ['--deadline', str(time.time() + 1.0)])            # a later launch without a guard replaces the record
+        self.assertEqual(code, 0)
+        self.assertIsNone(json.load(open(os.path.join(self.rig.store, 'guard_binding.json')))['guard'])
+
     def test_deadline_accepts_iso_text(self):
         self.assertAlmostEqual(R.parse_deadline('2026-11-07T06:00:00Z'), 1794031200.0)
         self.assertAlmostEqual(R.parse_deadline('2026-11-07T06:00:00'), 1794031200.0)

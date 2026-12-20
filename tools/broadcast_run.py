@@ -175,6 +175,21 @@ class Guard:
         return False
 
 
+BINDING = "guard_binding.json"
+
+
+def write_binding(store, public, guard):
+    """Record, in the private store and from inside the daemon that holds the lock, the monitor folder this launch was configured with (None: launched unguarded) and the roots it runs on.
+    tools/season_checkpoint.py requires exactly this folder, so a healthy monitor folder of another run cannot stand in for a latched or unrelated one."""
+    rec = {"guard": os.path.realpath(guard) if guard else None, "root": os.path.realpath(os.path.dirname(store)), "public": os.path.realpath(public), "bound_at": time.time(), "pid": os.getpid()}
+    tmp = os.path.join(store, "." + BINDING + ".tmp")
+    with open(tmp, "w") as f:
+        json.dump(rec, f, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(store, BINDING))
+
+
 def cmd_run(a):
     store = os.path.join(os.path.abspath(a.root), "store")
     check_public(a.root, a.public)
@@ -205,6 +220,7 @@ def run_loop(a, store, lockfd):
     cap_on = bool(a.max_public_gb or a.max_public_gb_per_season)
     cap_checked = None
     guard = Guard(a.guard, a.guard_stale, a.guard_grace, time.time()) if a.guard else None
+    write_binding(store, a.public, a.guard)                                  # which monitor folder THIS launch obeys, recorded by the daemon itself (a checkpoint caller cannot choose it)
     while not stop["flag"]:
         t0 = time.time()
         if guard is not None:
