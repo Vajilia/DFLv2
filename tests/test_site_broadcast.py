@@ -64,6 +64,8 @@ class BroadcastPage(unittest.TestCase):
         other = copy.deepcopy(self.game)
         other['gid'] = 'S901/reg:w01:g02'
         other['id'] = 'reg:w01:g02'
+        for i,q in enumerate(other['plays']):
+            q['text'] = 'FRESH-UNRELEASED-OTHER-%d' % i
         path = os.path.join(self.tmp.name, 'first.json')
         path2 = os.path.join(self.tmp.name, 'second.json')
         Path(path).write_text(json.dumps(self.game))
@@ -79,6 +81,7 @@ class BroadcastPage(unittest.TestCase):
         self.bc.clock.start(time.time())
         self.move(0, 'paused')
         outer = self
+        self.delays = {}
         class Handler(D.Handler):
             public = outer.public
             def _file(self):
@@ -95,6 +98,14 @@ class BroadcastPage(unittest.TestCase):
                     return None
                 return super()._file()
             def do_GET(self, head=False):
+                try:
+                    self._get(head)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass                      # the page gave up on a slow answer
+            def _get(self, head=False):
+                for key, secs in list(outer.delays.items()):          # a slow network for chosen paths
+                    if key in self.path:
+                        time.sleep(secs)
                 # The protocol demo's original server needs a CSS content type for site assets.
                 full = self._file()
                 if full and full.endswith('.css'):
@@ -528,6 +539,55 @@ class BroadcastPage(unittest.TestCase):
     def test_the_field_of_another_club_carries_no_such_marks(self):
         p=self.top_view_3d()          # the same page and camera with an ordinary home club
         self.assertLess(self.ruby_pixels(p),10)
+        self.assertEqual(self.errors,[])
+
+    def test_a_slow_answer_for_a_game_the_viewer_has_left_never_reaches_the_screen(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[5]
+        for use3d in (False,True):
+            with self.subTest(renderer='3d' if use3d else '2d'):
+                self.errors.clear(); self.delays.clear()
+                self.move(a['t0']+.5+B.DELAY_S,'paused')
+                p=self.page(spy=True)
+                p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+                if use3d:
+                    self.three_d(p)
+                    p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+                self.delays['S901-reg-w01-g02']=2.0
+                gb='S901/reg:w01:g02'; ga=self.game['gid']
+                p.locator('.bc-games button').nth(1).click()          # choose B: its data is slow
+                p.wait_for_function("DFL_VIEWER.broadcast().state().selected === %s" % json.dumps(gb),timeout=5000)
+                p.locator('.bc-games button').nth(0).click()          # and straight back to A before B answers
+                p.wait_for_function("DFL_VIEWER.broadcast().state().selected === %s" % json.dumps(ga),timeout=5000)
+                p.wait_for_timeout(4500)                              # B's answers have arrived by now
+                st=p.evaluate('DFL_VIEWER.broadcast().state()')
+                self.assertEqual(st['selected'],ga)
+                self.assertEqual(p.locator('.broadcast').get_attribute('data-gid'),ga)
+                self.assertNotIn('FRESH-UNRELEASED-OTHER',p.inner_text('.broadcast'))
+                if use3d:
+                    d=p.evaluate('DFL_VIEWER.broadcast().inspect()')
+                    self.assertNotIn('OTHER',d['banner']+d['facts'])
+                self.assertEqual(st['renderer'],'3d' if use3d else '2d')
+                self.assertEqual(self.errors,[])
+                p.close()
+
+    def test_a_remembered_3d_choice_without_graphics_shows_the_standard_view_quietly(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[5]
+        self.move(a['t0']+.5+B.DELAY_S,'paused')
+        p=self.browser.new_page(viewport={'width':1000,'height':900}); self.pages.append(p)
+        p.on('pageerror',lambda e:self.errors.append(str(e)))
+        p.add_init_script("""
+          localStorage.setItem('dfl.watch.3d:/broadcast/', '1');
+          var g = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (k) { return /webgl/.test(k) ? null : g.apply(this, arguments); };
+        """)
+        p.goto(self.url+'#/watch')
+        p.wait_for_function("window.DFL_VIEWER && DFL_VIEWER.broadcast() && DFL_VIEWER.broadcast().state().position !== null")
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertEqual(st['renderer'],'2d')
+        self.assertTrue(p.get_by_role('button',name='3D view (beta)',exact=True).is_hidden(),'no 3D button where there are no graphics')
         self.assertEqual(self.errors,[])
 
     def test_a_held_first_frame_in_3d_does_not_move_after_a_reload_or_a_switch(self):
