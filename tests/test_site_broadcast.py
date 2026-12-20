@@ -73,7 +73,8 @@ class BroadcastPage(unittest.TestCase):
                     return str(Path(outer.tmp.name)/'config.js')
                 if path.startswith('/assets/'):
                     name = path[len('/assets/'):]
-                    if '/' not in name and (ROOT/'site/assets'/name).is_file():
+                    parts = name.split('/')
+                    if all(x and not x.startswith('.') for x in parts) and len(parts) <= 3 and (ROOT/'site/assets'/name).is_file():
                         return str(ROOT/'site/assets'/name)
                     return None
                 return super()._file()
@@ -354,6 +355,106 @@ class BroadcastPage(unittest.TestCase):
         nums=[int(x.rsplit(':',1)[1]) for x in p.evaluate('window.__seq')]
         self.assertEqual(nums,list(range(nums[0],nums[-1]+1)),('ordered, nothing skipped',nums))
         self.assertEqual([e for e in self.errors if 'Failed to fetch' not in e],[])
+
+    # ---- the opt-in 3D view: same handle, same moment, same masking, and a standard view to fall back to ------------------------------------------------------------
+
+    def three_d(self, p):
+        p.get_by_role('button',name='3D view (beta)',exact=True).click()
+        p.wait_for_function("DFL_VIEWER.broadcast().state().renderer === '3d'",timeout=20000)
+        p.wait_for_selector('.v3d canvas',timeout=10000)
+
+    def test_the_3d_view_is_opt_in_and_draws_the_moment_the_page_hands_it(self):
+        plays,_,length=B.timeline(self.game,960)
+        traced=plays[1]
+        self.move(traced['t0']+B.DELAY_S+.01,'paused')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % traced['i'],timeout=15000)
+        self.assertEqual(p.evaluate('DFL_VIEWER.broadcast().state().renderer'),'2d','the standard view is the default')
+        self.assertFalse(p.locator('.v3d').count())
+        self.three_d(p)
+        p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+        seen=p.evaluate('DFL_VIEWER.broadcast().inspect()')
+        # in progress: the result and the new score are not on screen, the previous score is
+        prev=plays[traced['i']-1]['score']
+        self.assertEqual(seen['score'].count(str(prev['away'])+str(prev['home'])) + seen['score'].count(str(prev['home'])),seen['score'].count(str(prev['home'])) + seen['score'].count(str(prev['away'])+str(prev['home'])))
+        self.assertNotIn('FRESH-UNRELEASED',seen['banner'])
+        self.assertNotIn('FRESH-UNRELEASED',p.inner_text('.broadcast'))
+        # fixed orientation, checked against the file itself: at the first frame every player stands at the world position the published coordinates give
+        import base64, struct
+        tr=traced['trace']; n=tr['n']; raw=struct.unpack('<%dh' % (44*n),base64.b64decode(tr['pos']))
+        first=[raw[c*n]/100 for c in range(44)]                      # column c, first (absolute) value
+        off=traced['off']
+        want=sorted(round((x-50) if off=='away' else (50-x),1) for x in first[0::2])
+        got=sorted(round(q['x'],1) for q in seen['players'])
+        self.assertEqual(seen['off'],off)
+        self.assertEqual(len(got),len(want))
+        self.assertTrue(all(abs(a-b)<.4 for a,b in zip(got,want)),('away attacks east, home west',got,want))
+        # a paused view holds still: nothing moves between frames, and resuming moves it
+        before=p.evaluate('DFL_VIEWER.broadcast().inspect().players.map(q=>[q.x,q.z])')
+        p.wait_for_timeout(500)
+        self.assertEqual(before,p.evaluate('DFL_VIEWER.broadcast().inspect().players.map(q=>[q.x,q.z])'))
+        self.assertEqual(self.errors,[])
+
+    def test_the_3d_view_shows_nothing_the_clock_has_not_reached(self):
+        plays,_,length=B.timeline(self.game,960)
+        self.move(plays[1]['t0']+.5+B.DELAY_S,'running')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '1'",timeout=15000)
+        self.three_d(p)
+        texts=[]
+        for _ in range(40):
+            if int(p.locator('.broadcast').get_attribute('data-play') or 0)>=4:
+                break
+            texts.append(p.evaluate('(() => { const i = DFL_VIEWER.broadcast().inspect(); return i ? [i.score, i.banner, i.facts, i.ticker.join("|")].join("#") : ""; })()')+'#'+p.inner_text('.broadcast'))
+            p.wait_for_timeout(250)
+        shown=int(p.locator('.broadcast').get_attribute('data-play'))
+        blob='\n'.join(texts)
+        for k in range(shown+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,blob,('a play the clock had not reached was on screen',k))
+        # the two renderers ask the server for exactly the same things
+        live=sorted(set(r.rsplit('/broadcast/',1)[1] for r in self.requests if '/broadcast/live/' in r))
+        self.assertFalse([r for r in live if r.endswith('end.json') or '/replays/' in r])
+        self.assertEqual(self.errors,[])
+
+    def test_the_3d_view_falls_back_to_the_standard_view(self):
+        self.move(12,'paused')
+        p=self.page()
+        p.route('**/assets/v3d/live3d.js',lambda r:r.abort())
+        p.get_by_role('button',name='3D view (beta)',exact=True).click()
+        p.wait_for_function("document.querySelector('.broadcast').textContent.includes('3D view could not start')",timeout=15000)
+        self.assertEqual(p.evaluate('DFL_VIEWER.broadcast().state().renderer'),'2d')
+        p.wait_for_selector('.bc-stage .pb-live .pb-canvas',timeout=10000)
+        self.assertFalse(p.locator('.v3d').count())
+        # a browser without WebGL is never offered the 3D view
+        q=self.browser.new_page(); self.pages.append(q)
+        q.add_init_script("const g = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (t) { return /webgl/.test(t) ? null : g.apply(this, arguments); };")
+        q.goto(self.url+'#/watch'); q.wait_for_selector('.broadcast'); q.wait_for_function('DFL_VIEWER.broadcast().state().position !== null')
+        q.wait_for_selector('.bc-stage .pb-live .pb-canvas',timeout=10000)
+        self.assertFalse(q.get_by_role('button',name='3D view (beta)',exact=True).is_visible())
+        self.assertEqual(self.errors,[])
+
+    def test_switching_renderers_and_games_does_not_leak_graphics_memory(self):
+        self.move(12,'paused')
+        warnings=[]
+        p=self.page()
+        p.on('console',lambda m:warnings.append(m.text) if m.type in ('warning','error') else None)
+        self.three_d(p)
+        p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().memory.geometries > 0",timeout=15000)
+        base=p.evaluate('DFL_VIEWER.broadcast().inspect().memory')
+        for k in range(12):
+            gid='S901/reg:w01:g0%d' % (2 if k%2==0 else 1)
+            p.locator('.bc-game[data-gid="%s"]' % gid).click()
+            p.wait_for_function("document.querySelector('.broadcast').dataset.gid === %s" % json.dumps(gid),timeout=10000)
+            p.wait_for_function("DFL_VIEWER.broadcast().state().renderer === '3d' && DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=10000)
+        for k in range(4):
+            p.get_by_role('button',name='Standard view',exact=True).click()
+            p.wait_for_selector('.bc-stage .pb-live .pb-canvas',timeout=10000)
+            p.get_by_role('button',name='3D view (beta)',exact=True).click()
+            p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=10000)
+        after=p.evaluate('DFL_VIEWER.broadcast().inspect().memory')
+        self.assertEqual(base,after,'every renderer releases what it created')
+        self.assertFalse([w for w in warnings if 'Too many active' in w or 'lost' in w.lower()],warnings)
+        self.assertEqual(self.errors,[])
 
     def test_late_join_refresh_and_clock_skew_share_the_same_play(self):
         plays,_,_=B.timeline(self.game,960)

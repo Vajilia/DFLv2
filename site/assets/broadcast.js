@@ -30,16 +30,17 @@
     health.setAttribute('role', 'status');
     var nowList = node('div', null, 'bc-games'), upcoming = node('div', null, 'bc-games'), doneList = node('div', null, 'bc-games');
     var stage = node('div', null, 'bc-stage'), message = node('p', 'Choose a game to watch.', 'notice');
-    var pause = node('button', 'Pause my view', 'pb-btn'), jump = node('button', 'Jump to live', 'pb-btn'), rewind = node('input');
-    pause.type = jump.type = 'button';
+    var pause = node('button', 'Pause my view', 'pb-btn'), jump = node('button', 'Jump to live', 'pb-btn'), rewind = node('input'), view3d = node('button', '3D view (beta)', 'pb-btn');
+    pause.type = jump.type = view3d.type = 'button'; view3d.hidden = true;
     rewind.type = 'range'; rewind.min = '0'; rewind.max = '0'; rewind.step = '0.1'; rewind.value = '0';
     rewind.setAttribute('aria-label', 'Broadcast position within this game');
-    var controls = node('div', null, 'bc-controls'); controls.append(pause, rewind, jump);
+    var controls = node('div', null, 'bc-controls'); controls.append(pause, rewind, jump, view3d);
     var behind = node('span', '', 'muted'); controls.appendChild(behind);
     var offerBox = node('div', null, 'bc-offer card'), offerText = node('p', '', 'muted'), resumeBtn = node('button', 'Resume where I left off', 'pb-btn'), liveBtn = node('button', 'Jump to live', 'pb-btn');
     resumeBtn.type = liveBtn.type = 'button'; offerBox.append(offerText, resumeBtn, liveBtn); offerBox.hidden = true;
     var gapNote = node('p', '', 'notice'); gapNote.hidden = true;
-    root.append(title, health, offerBox, node('h2', 'On now'), nowList, message, stage, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
+    var note3d = node('p', '', 'notice'); note3d.hidden = true;
+    root.append(title, health, offerBox, node('h2', 'On now'), nowList, message, stage, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
     var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
     var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null;
     var lastLists = '', error = '', ticks = 0, ac = new AbortController();
@@ -48,7 +49,8 @@
     //   held:   paused by the viewer at an absolute position (the league and the other viewers carry on);
     //   neither: running behind live from vp at normal speed (after Resume, a rewind, or a gap). Never faster than 1x, never skipping.
     var follow = true, held = null, vp = null, lastMono = null, lastLive = null, gapSeen = false, offered = false, saveTimer = 0;
-    var storeKey = 'dfl.watch.v1:' + base;
+    var storeKey = 'dfl.watch.v1:' + base, key3d = 'dfl.watch.3d:' + base, want3d = false, mod3d = null, loading3d = false, viewerKind = null;
+    try { want3d = !!opts.playback3d && localStorage.getItem(key3d) === '1'; } catch (e) { want3d = false; }
     function request(path) {
       return fetch(base + path, {cache: 'no-store', signal: ac.signal}).then(function (r) {
         if (!r.ok) { var e = new Error('Broadcast data unavailable (HTTP ' + r.status + ')'); e.status = r.status; throw e; }
@@ -142,7 +144,19 @@
       if (!upcoming.children.length) upcoming.appendChild(node('p', 'No further kickoffs announced.', 'muted'));
       if (!doneList.children.length) doneList.appendChild(node('p', 'Completed games will appear here after their broadcast.', 'muted'));
     }
-    function destroyViewer() { if (viewer) viewer.destroy(); viewer = null; viewerGid = viewerMode = null; stage.textContent = ''; }
+    function destroyViewer() { if (viewer) viewer.destroy(); viewer = null; viewerGid = viewerMode = viewerKind = null; stage.textContent = ''; }
+    // The 3D view is opt-in and never required: any failure (no WebGL, the module cannot load, the renderer cannot start, a lost context) drops back to the standard view with a plain note.
+    function fail3d(e) {
+      want3d = false; note3d.textContent = 'The 3D view could not start here (' + ((e && e.message) || 'unknown reason') + '). The standard view is showing instead; nothing is wrong with the broadcast.'; note3d.hidden = false;
+      try { localStorage.setItem(key3d, '0'); } catch (x) { /* ignore */ }
+      destroyViewer(); if (!dead) render();
+    }
+    function load3d() {
+      if (loading3d || mod3d) return; loading3d = true;
+      Promise.resolve().then(opts.playback3d).then(function (m) { loading3d = false; mod3d = m; if (!dead) render(); }).catch(function (e) { loading3d = false; fail3d(e); });
+    }
+    var webglOk = null;      // probed once: each probe creates a graphics context, which is limited and slow to give back
+    function webgl() { if (webglOk === null) { try { var c = document.createElement('canvas'), x = c.getContext('webgl2') || c.getContext('webgl'); webglOk = !!x; if (x && x.getExtension && x.getExtension('WEBGL_lose_context')) x.getExtension('WEBGL_lose_context').loseContext(); } catch (e) { webglOk = false; } } return webglOk; }
     function loadClock() {
       var start = performance.now();
       return request('clock.json').then(function (r) {
@@ -267,7 +281,7 @@
           viewer = opts.playback.create({entry: {gid: selected}, load: function () { return request('replays/' + g.end.replay).then(function (r) { return r.data; }); }});
           stage.appendChild(viewer.node);
         }
-        controls.hidden = false; rewind.max = liveTau; rewind.value = liveTau; pause.hidden = true; behind.textContent = atLive() ? 'At live' : duration(Math.max(0, live - pos)) + ' behind live';
+        controls.hidden = false; view3d.hidden = true; rewind.max = liveTau; rewind.value = liveTau; pause.hidden = true; behind.textContent = atLive() ? 'At live' : duration(Math.max(0, live - pos)) + ' behind live';
         return;
       }
       pause.hidden = false;
@@ -276,12 +290,17 @@
       pause.textContent = held !== null ? 'Resume from here' : 'Pause my view';
       controls.hidden = false; rewind.max = liveTau; rewind.value = Math.min(tau, liveTau);
       behind.textContent = atLive() ? 'At live' : duration(away) + ' behind live';
-      if (viewerGid !== selected || viewerMode !== 'live') {
-        destroyViewer(); viewerGid = selected; viewerMode = 'live';
+      view3d.hidden = !(opts.playback3d && webgl()); view3d.textContent = want3d ? 'Standard view' : '3D view (beta)'; view3d.setAttribute('aria-pressed', String(want3d));
+      var kind = want3d && mod3d ? '3d' : '2d';
+      if (want3d && !mod3d) load3d();
+      if (viewerGid !== selected || viewerMode !== 'live' || viewerKind !== kind) {
+        destroyViewer(); viewerGid = selected; viewerMode = 'live'; viewerKind = kind;
         var waiting = {i: -1, kind: 'coverage', text: 'Coverage starting', score: {away: 0, home: 0}, period: 1, clock: 900, trace: null};
         var head = Object.assign({}, g.head, {kind: 'game', plays: [waiting], periods: 4, traced_plays: 0});
-        viewer = opts.playback.create({entry: {gid: selected}, live: true, load: function () { return head; }});
+        var spec = {entry: {gid: selected}, live: true, load: function () { return head; }, onLost: function () { fail3d(new Error('graphics context lost')); }};
+        try { viewer = (kind === '3d' ? mod3d : opts.playback).create(spec); } catch (e) { if (kind === '3d') { fail3d(e); return; } throw e; }
         stage.appendChild(viewer.node);
+        if (kind === '3d' && viewer.ready) viewer.ready.catch(fail3d);
       }
       if (viewer.state && !viewer.state().loaded) return;      // the renderer is still starting: nothing is on screen yet, so nothing is marked as shown
       // What the renderer may see: this play (its result masked until its movement is over), the plays before it, and nothing later.
@@ -303,6 +322,7 @@
     }
     var history = null;
     if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});
+    view3d.onclick = function () { want3d = !want3d; note3d.hidden = true; try { localStorage.setItem(key3d, want3d ? '1' : '0'); } catch (e) { /* ignore */ } if (want3d && !mod3d) load3d(); destroyViewer(); render(); };
     jump.onclick = liveBtn.onclick = function () { held = null; follow = true; vp = null; gapSeen = false; offerBox.hidden = true; pollGame(); render(); };
     pause.onclick = function () { stepView(); if (held !== null) { held = null; follow = false; } else { held = viewPos(); vp = held; follow = false; } offerBox.hidden = true; render(); pollGame(); };
     resumeBtn.onclick = function () { held = null; follow = false; offerBox.hidden = true; render(); pollGame(); };
@@ -334,7 +354,8 @@
     window.addEventListener('pagehide', onHide); document.addEventListener('visibilitychange', onHide);
     poll();
     return {node: root, destroy: function () { storeSave(); dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); clearInterval(saveTimer); window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide); destroyViewer(); },
-      state: function () { return {position: livePos(), view: viewPos(), selected: selected, play: root.dataset.play, held: held !== null, follow: follow,
+      inspect: function () { return viewer && viewer.inspect ? viewer.inspect() : null; },
+      state: function () { return {renderer: viewerKind, want3d: want3d, position: livePos(), view: viewPos(), selected: selected, play: root.dataset.play, held: held !== null, follow: follow,
         paused: !!clock && (clock.state === 'paused' || serverNow() >= clockLimit(clock))}; }};
   }
   window.DFLBroadcast = {create: create, clockPosition: clockPosition};
