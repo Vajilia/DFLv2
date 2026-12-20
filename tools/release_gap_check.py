@@ -101,13 +101,6 @@ def main():
             os.makedirs(pub("playback/games"), exist_ok=True); lock(pub("playback/games"))
         elif a.scenario == "story_write_denied":
             os.makedirs(pub("stories/items"), exist_ok=True); lock(pub("stories/items"))
-        elif a.scenario == "negative_control":                      # the rules must be able to SEE a leak: put a later story and a later stats release into the public tree by hand
-            late = sorted(story_step, key=lambda i: story_step[i])[-1]
-            os.makedirs(pub("stories/items"), exist_ok=True)
-            shutil.copy(os.path.join(store, "stories", "items", late + ".json"), pub("stories/items/%s.json" % late))
-            lastrel = sorted(n for n in os.listdir(os.path.join(store, "stats", "releases")))[-1]
-            shutil.copytree(os.path.join(store, "stats", "releases", lastrel), pub("stats/releases/%s" % lastrel))
-            rec["negative_control_injected"] = [late, lastrel]
         elif a.scenario == "published_final_removed":                 # a prerequisite that WAS public is removed from the public tree, then the daemon restarts
             os.remove(pub("broadcast/live/%s/end.json" % G)); restart()
         elif a.scenario == "published_replay_removed":
@@ -144,7 +137,7 @@ def main():
         for kind in ("stats", "transactions"):
             for name in listdir(kind + "/releases"):
                 n = rel_seq.get("%s/releases/%s" % (kind, name))
-                if n is None or not os.path.isfile(pub("%s/releases/%s/manifest.json" % (kind, name))): continue
+                if n is None or not os.path.exists(pub("%s/releases/%s/%s" % (kind, name, "manifest.json" if kind == "stats" else "transactions"))): continue    # a release is public when its own marker is (the transactions release has no manifest: its tree starts at transactions/)
                 lack = [g for g in missing if gseq.get(g, 10 ** 9) <= n]
                 if lack: bad.append("%s %s release %s public (through event %d) while %d of its games lack final/replay public (e.g. %s)" % ("R2" if kind == "stats" else "R3", kind, name, n, len(lack), lack[:2]))
         for dp, _, names in os.walk(pub("stories")):
@@ -161,12 +154,44 @@ def main():
             if b not in rec["violations"]: rec["violations"].append(b)
         return bad
 
+    def negative_controls(tn):
+        """Each rule must SEE its own leak, alone: one hand-made injection at a time, the rule ids that fire must be exactly the expected ones, and the tree must be clean again once it is undone."""
+        keep = list(rec["violations"]); rec["negative_controls"] = {}
+        rule_ids = lambda bad: sorted({b.split()[0] for b in bad})
+
+        def case(name, expect, inject, undo):
+            inject(); bad = check(tn, "inject " + name); undo(); again = check(tn, "undone " + name)
+            rec["negative_controls"][name] = {"expected": expect, "fired": rule_ids(bad), "clean_after_undo": not again, "first": (bad or [None])[0]}
+        late = sorted(story_step, key=lambda i: story_step[i])[-1]
+        sp = pub("stories/items/%s.json" % late)
+        def put_story(): os.makedirs(pub("stories/items"), exist_ok=True); shutil.copy(os.path.join(store, "stories", "items", late + ".json"), sp)
+        case("R1 later story public", ["R1"], put_story, lambda: os.remove(sp))
+        for kind, rid in (("stats", "R2"), ("transactions", "R3")):
+            last = sorted(os.listdir(os.path.join(store, kind, "releases")))[-1]
+            dst = pub("%s/releases/%s" % (kind, last))
+            case("%s later %s release public" % (rid, kind), [rid], lambda k=kind, l=last, d=dst: (os.makedirs(os.path.dirname(d), exist_ok=True), shutil.copytree(os.path.join(store, k, "releases", l), d)), lambda d=dst: shutil.rmtree(d))
+        lp = pub("stories/neg_list.json")
+        case("R4 list names a non-public story", ["R4"], lambda: (os.makedirs(os.path.dirname(lp), exist_ok=True), open(lp, "w").write(json.dumps({"stories": [{"id": "not-a-public-story"}]}))), lambda: os.remove(lp))
+        had = os.path.exists(pub("latest.json")); old = open(pub("latest.json"), "rb").read() if had else None
+        def put_latest(): open(pub("latest.json"), "w").write(json.dumps({"release": "e99999-none"}))
+        def undo_latest():
+            if had: open(pub("latest.json"), "wb").write(old)
+            else: os.remove(pub("latest.json"))
+        case("R4 latest.json names a non-public release", ["R4"], put_latest, undo_latest)
+        rec["violations"] = keep
+
     t = 0.0
     while t < t_on:                                  # the clock stands still after a 90 s gap between heartbeats: tick continuously from the start
         tick(t); t += min(30.0, max(t_on - t, 1.0))      # land exactly on the fault time (steps stay <= 30 s)
     check(t_on, "before fault")
     fault_on(); on = True
-    if a.scenario == "negative_control": check(t_on, "injected")
+    if a.scenario == "negative_control":
+        negative_controls(t_on)
+        rec["ok"] = all(c["fired"] == c["expected"] and c["clean_after_undo"] for c in rec["negative_controls"].values())
+        print(json.dumps({"scenario": a.scenario, "ok": rec["ok"], "cases": rec["negative_controls"]}, indent=1))
+        if a.report:
+            with open(a.report, "w") as f: json.dump(rec, f, indent=1)
+        sys.exit(0 if rec["ok"] else 1)
     if a.scenario.startswith("published_"):                          # prove the fault took effect, then how many ticks the repair needs (dependents of a prerequisite removed AFTER they were public are not judged: they were legitimate when published)
         gone = not os.path.isfile(pub("broadcast/live/%s/end.json" % G if a.scenario == "published_final_removed" else play[G][0]))
         rec["fault_observed_missing"] = gone
@@ -200,7 +225,7 @@ def main():
             digest.update(os.path.relpath(p, public).encode() + b"\0")
             with open(p, "rb") as f: digest.update(hashlib.sha256(f.read()).digest())
     rec["final_tree"] = {"files": n, "digest": digest.hexdigest()[:16], "t": t}
-    rec["ok"] = (not rec["violations"] and not stray and not rec["missing_after_recovery"]) if a.scenario != "negative_control" else bool(rec["violations"])   # the negative control passes only when the leak IS detected
+    rec["ok"] = not rec["violations"] and not stray and not rec["missing_after_recovery"]
     print(json.dumps({k: rec[k] for k in ("scenario", "ok", "violations", "final_tree", "tmp_names", "missing_after_recovery")} | {"exceptions": len(rec["exceptions"]), "first_exception": (rec["exceptions"] or [None])[0]}, indent=1)[:3000])
     if a.report:
         with open(a.report, "w") as f: json.dump(rec, f, indent=1)
