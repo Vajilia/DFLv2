@@ -17,8 +17,11 @@ sys.path.insert(0, os.path.join(ROOT, 'src'))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 sys.path.insert(0, os.path.join(ROOT, 'tests'))
 import fcntl
+import textwrap
+import time
+from unittest import mock
 import season_checkpoint as CP
-from dflsite import owner_review as OR
+from dflsite import owner_review as OR, owner_control as OCT, season as SE, broadcast as BC
 from test_recovery_set import Fixture
 
 
@@ -30,6 +33,10 @@ def wj(path, obj):
 def wt(path, text=''):
     with open(path, 'w') as f:
         f.write(text)
+
+
+def OCT_token(root):
+    return os.path.join(root, 'owner_control.token')
 
 
 def rj(path):
@@ -51,12 +58,28 @@ def make_terminal(root, public, extra_notes=2):
 
 
 class Checkpoint(Fixture):
+    """Most tests patch the two whole-season checks (consistency, game reconciliation): the small fixture is 13 events of a season, never a finished one. Those checks have their own tests below."""
+    PATCH = True
+
     def setUp(self):
         super().setUp()
         self.cp = os.path.join(self.w, 'cp')
         self.dest = os.path.join(self.w, 'restored')
+        self.guard = os.path.join(self.w, 'guard')
+        os.makedirs(self.guard)
+        self.beat()
+        if self.PATCH:
+            for target, rv in ((CP, 'consistency'), (CP, 'game_problems')):
+                m = mock.patch.object(target, rv, return_value=[])
+                m.start()
+                self.addCleanup(m.stop)
+
+    def beat(self, at=None):
+        wj(os.path.join(self.guard, 'heartbeat'), {'at': time.time() if at is None else at, 'pid': 1, 'progress_at': 1})
 
     def make(self, **kw):
+        if 'guard' not in kw and 'no_guard' not in kw:
+            kw['guard'] = self.guard
         return CP.create(self.root, self.public, self.cp, **kw)
 
     def terminal(self):
@@ -89,8 +112,7 @@ class Checkpoint(Fixture):
             os.makedirs(os.path.join(store, 'seasons', 's002'))
             wj(os.path.join(store, 'carry.json'), {})
             wj(os.path.join(store, 'handover_hold.json'), {})
-            guard = os.path.join(self.w, 'guard')
-            os.makedirs(guard)
+            guard = self.guard
             wt(os.path.join(guard, 'TRIPPED'))
             os.makedirs(os.path.join(store, 'owner_control'), exist_ok=True)
             wt(os.path.join(store, 'owner_control', 'token'), 'x')
@@ -203,6 +225,200 @@ class Checkpoint(Fixture):
         os.unlink(os.path.join(self.dest, 'root', 'store', 'PAUSE'))             # only an operator's explicit act resumes it
         bc.tick(5000.0 + 8020)
         self.assertEqual(bc.clock.state()['state'], 'running')
+
+
+    # ---- the guard ------------------------------------------------------------------------------------------------------------------------------------------
+    def test_a_guarded_checkpoint_needs_the_configured_guard_and_refuses_a_wrong_one(self):
+        self.terminal()
+        r = CP.create(self.root, self.public, self.cp)                                   # omitted
+        self.assertFalse(r['ok'])
+        self.assertTrue(any('no monitor folder was given' in x for x in r['problems']), r)
+        r = self.make(guard=os.path.join(self.w, 'nowhere'))                              # missing / unreadable
+        self.assertTrue(any('missing or not readable' in x for x in r['problems']), r)
+        inside = os.path.join(self.root, 'store', 'g')                                    # inside the private root
+        os.makedirs(inside)
+        wj(os.path.join(inside, 'heartbeat'), {'at': time.time()})
+        self.assertTrue(any('inside' in x for x in self.make(guard=inside)['problems']))
+        empty = os.path.join(self.w, 'empty')                                             # unrelated: not a monitor's folder
+        os.makedirs(empty)
+        self.assertTrue(any('no readable heartbeat' in x for x in self.make(guard=empty)['problems']))
+        self.beat(at=0.5)                                                                 # a folder that last beat before this season completed (complete_wall is 1.0)
+        self.assertTrue(any('older than this season' in x for x in self.make()['problems']))
+        self.beat()
+        self.assertTrue(self.make(no_guard=True)['ok'])                                   # saying plainly there was none is allowed
+        self.assertTrue(rj(os.path.join(self.cp, 'CHECKPOINT.json'))['terminal']['unguarded'])
+        self.assertFalse(os.path.exists(self.cp + '.partial'))
+
+    def test_guard_and_no_guard_together_are_refused(self):
+        self.terminal()
+        r = self.make(guard=self.guard, no_guard=True)
+        self.assertFalse(r['ok'])
+
+    # ---- the whole-season checks, unpatched ---------------------------------------------------------------------------------------------------------------------
+    def test_consistency_refuses_a_running_clock_and_an_unfinished_season_on_the_real_fixture(self):
+        self.terminal()
+        mock.patch.stopall()
+        problems = CP.consistency(os.path.join(self.root, 'store'), self.public)
+        text = ' | '.join(problems)
+        self.assertIn('not paused', text)
+        self.assertIn('not complete', text)                                                # 13 of 47 events built: the season has no end yet
+
+    def test_a_stale_complete_record_does_not_hide_a_missing_due_file(self):
+        """A fake view stands in for the whole season: one due reveal, public or not. The records say complete either way."""
+        self.terminal()
+        mock.patch.stopall()
+        store = os.path.join(self.root, 'store')
+        clock = rj(os.path.join(store, 'clock.json'))
+        wj(os.path.join(store, 'clock.json'), dict(clock, state='paused', anchor_pos=500.0))
+        plan = rj(os.path.join(store, 'plan.json'))
+        wj(os.path.join(store, 'season_completion.json'), {'state': 'complete', 'season': plan['season'], 'pending': []})
+        sched = rj(os.path.join(self.public, 'broadcast', 'schedule.json'))
+        want = os.path.join(self.public, 'honors-last-part.json')
+        wt(want, '{}')
+        view = mock.Mock(end_s=400.0, reveals=[{'at_s': 100.0, 'dst': 'honors-last-part.json', 'data': '{}'}])
+        with mock.patch.object(SE, 'materialize', return_value=view):
+            ok = [x for x in CP.consistency(store, self.public) if 'reveals due' in x or 'clock stands' in x]
+            self.assertEqual(ok, [])
+            os.unlink(want)                                                                # the LAST honors part goes missing, every record still says complete
+            bad = CP.consistency(store, self.public)
+            self.assertTrue(any('1 reveals due' in x and 'honors-last-part.json' in x for x in bad), bad)
+            wt(want, '{"altered": 1}')                                                     # or its bytes differ from the planned bytes
+            self.assertTrue(any('differ' in x for x in CP.consistency(store, self.public)))
+            wt(want, '{}')
+        wj(os.path.join(store, 'clock.json'), dict(clock, state='paused', anchor_pos=300.0))   # a paused clock short of the season's end
+        with mock.patch.object(SE, 'materialize', return_value=view):
+            self.assertTrue(any('before the season' in x for x in CP.consistency(store, self.public)))
+        wj(os.path.join(store, 'season_completion.json'), {'state': 'complete', 'season': plan['season'] + 1, 'pending': []})
+        with mock.patch.object(SE, 'materialize', return_value=view):
+            self.assertTrue(any('season' in x and 'plan on air' in x for x in CP.consistency(store, self.public)))
+        self.assertIsNotNone(sched)
+
+    def test_game_reconciliation_names_duplicates_missing_and_extra(self):
+        mock.patch.stopall()
+        base = {'scheduled': 3, 'scheduled_duplicates': [], 'replay_index_entries': 3, 'replay_unique_ids': 3, 'replay_duplicate_ids': [], 'replay_payload_files': 3, 'replay_indexed_but_missing': [],
+                'replay_payload_not_indexed': [], 'ended_live_directories': 3, 'scheduled_without_ended_live': [], 'ended_live_not_scheduled': [], 'scheduled_without_replay': [], 'replay_not_scheduled': []}
+        self.assertEqual(CP.game_problems({'games': base}), [])
+        for key, val in (('replay_duplicate_ids', ['S001/x']), ('replay_indexed_but_missing', ['a.json']), ('replay_payload_not_indexed', ['b.json']), ('ended_live_not_scheduled', ['S001-z'])):
+            self.assertIn(key, CP.game_problems({'games': dict(base, **{key: val})})[0])
+        self.assertIn('counts disagree', CP.game_problems({'games': dict(base, replay_payload_files=4)})[0])
+
+    def test_histories_separates_the_replay_index_from_game_payloads(self):
+        h = CP.histories(self.public)
+        g = h['games']
+        self.assertEqual(g['replay_payload_files'], len(os.listdir(os.path.join(self.public, 'broadcast', 'replays'))) - 1)   # index.json is not a game
+        self.assertEqual(g['replay_index_entries'], g['replay_unique_ids'])
+        self.assertEqual((g['replay_indexed_but_missing'], g['replay_payload_not_indexed'], g['replay_duplicate_ids']), ([], [], []))
+
+    # ---- races ---------------------------------------------------------------------------------------------------------------------------------------------------
+    def test_a_daemon_cannot_start_during_the_snapshot_and_a_note_saved_during_it_is_accounted_for(self):
+        self.terminal()
+        seen = {}
+
+        def hook(event, **info):
+            if event == 'after_public':
+                fd = os.open(os.path.join(self.root, 'store', 'daemon.lock'), os.O_RDWR)          # the daemon's own acquisition (broadcast_run.py): refused while the snapshot is taken
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    seen['daemon_started'] = True
+                except BlockingIOError:
+                    seen['daemon_started'] = False
+                finally:
+                    os.close(fd)
+            if event == 'after_store':                                                             # the owner saves a note AFTER the store was cut
+                OR.Review(os.path.join(self.root, 'store'), None, run='dfl:1').save({'v': 1, 'run': 'dfl:1', 'gid': 'S001-g1', 'play': None, 'pos': 9.0, 'mode': 'final', 'surface': '2d', 'id': 'mark-0000099'}, 'idea', 'late')
+        r = self.make(hook=hook)
+        self.assertTrue(r['ok'], r)
+        self.assertFalse(seen['daemon_started'])
+        self.assertEqual(r['notes']['lines'], 2)                                                  # the cut has the two notes
+        self.assertEqual(r['notes_saved_after_the_cut'], 1)                                        # the source has a third, reported
+        res = CP.restore(self.cp, self.dest)
+        self.assertTrue(res['ok'], res)                                                            # and the restore agrees with the cut, not with the later source
+        self.assertEqual(len(OR.Review(os.path.join(self.dest, 'root', 'store'), None, run='dfl:1').list()), 2)
+        self.assertEqual(len(OR.Review(os.path.join(self.root, 'store'), None, run='dfl:1').list()), 3)
+
+    def test_a_note_saved_before_the_store_is_cut_is_in_the_checkpoint(self):
+        self.terminal()
+
+        def hook(event, **info):
+            if event == 'after_public':
+                OR.Review(os.path.join(self.root, 'store'), None, run='dfl:1').save({'v': 1, 'run': 'dfl:1', 'gid': 'S001-g1', 'play': None, 'pos': 9.0, 'mode': 'final', 'surface': '2d', 'id': 'mark-0000098'}, 'idea', 'in time')
+        r = self.make(hook=hook)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual((r['notes']['lines'], r['notes_saved_after_the_cut']), (3, 0))
+        self.assertTrue(CP.verify(self.cp, deep=True)['ok'])
+
+    def test_a_create_killed_midway_leaves_no_acceptable_checkpoint_and_the_source_untouched(self):
+        self.terminal()
+        before = CP.tree_digests(os.path.join(self.root, 'store'), skip=('daemon.lock',))
+        pubbefore = CP.tree_digests(self.public)
+        code = textwrap.dedent("""
+            import os, signal, sys
+            from unittest import mock
+            sys.path.insert(0, %r); sys.path.insert(0, %r)
+            import season_checkpoint as CP
+            def hook(event, **kw):
+                if event == 'after_store':
+                    os.kill(os.getpid(), signal.SIGKILL)
+            with mock.patch.object(CP, 'consistency', return_value=[]), mock.patch.object(CP, 'game_problems', return_value=[]):
+                CP.create(%r, %r, %r, guard=%r, hook=hook)
+        """) % (os.path.join(ROOT, 'src'), os.path.join(ROOT, 'tools'), self.root, self.public, self.cp, self.guard)
+        p = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+        self.assertEqual(p.returncode, -9)
+        self.assertFalse(os.path.exists(self.cp))
+        self.assertTrue(os.path.isdir(self.cp + '.partial'))
+        self.assertFalse(CP.verify(self.cp)['ok'])
+        self.assertFalse(CP.verify(self.cp + '.partial')['ok'])
+        res = CP.restore(self.cp, self.dest)
+        self.assertFalse(res['ok'])
+        self.assertFalse(os.path.exists(self.dest))
+        self.assertEqual(CP.tree_digests(os.path.join(self.root, 'store'), skip=('daemon.lock',)), before)       # the source is as it was
+        self.assertEqual(CP.tree_digests(self.public), pubbefore)
+        r = self.make()                                                                                           # a new create refuses to build on the leftover, and says why
+        self.assertFalse(r['ok'])
+        self.assertEqual(r['stage'], 'destination')
+        shutil.rmtree(self.cp + '.partial')                                                                       # the operator removes it; a fresh create then succeeds
+        self.assertTrue(self.make()['ok'])
+
+    # ---- restored notes, a correction chain, an operator pause and fresh credentials ----------------------------------------------------------------------------
+    def test_restored_notes_keep_ids_positions_text_and_the_correction_chain_and_a_retry_adds_nothing(self):
+        self.terminal()
+        rev = OR.Review(os.path.join(self.root, 'store'), None, run='dfl:1')
+        rev.save({'v': 1, 'run': 'dfl:1', 'gid': 'S001-g1', 'play': 4, 'pos': 123.456, 'mode': 'held', 'surface': '3d', 'id': 'mark-0000003'}, 'wrong', 'the pass looked wrong', None)
+        rev.save({'v': 1, 'run': 'dfl:1', 'gid': 'S001-g1', 'play': 4, 'pos': 123.456, 'mode': 'held', 'surface': '3d', 'id': 'mark-0000004'}, 'other', 'actually it was fine', 'mark-0000003')
+        want = rev.list()
+        self.assertTrue(self.make()['ok'])
+        self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
+        got = OR.Review(os.path.join(self.dest, 'root', 'store'), None, run='dfl:1')
+        self.assertEqual(got.list(), want)
+        self.assertEqual([(n['mark']['id'], n['mark']['pos'], n['text'], n.get('corrects')) for n in got.list()[-2:]],
+                         [('mark-0000003', 123.456, 'the pass looked wrong', None), ('mark-0000004', 123.456, 'actually it was fine', 'mark-0000003')])
+        lines = len(got.list())
+        again = got.save({'v': 1, 'run': 'dfl:1', 'gid': 'S001-g1', 'play': 4, 'pos': 123.456, 'mode': 'held', 'surface': '3d', 'id': 'mark-0000003'}, 'wrong', 'the pass looked wrong', None)
+        self.assertEqual(again['result'], 'duplicate')
+        self.assertEqual(len(got.list()), lines)
+
+    def test_a_restored_operator_pause_is_not_the_owners_and_credentials_are_fresh(self):
+        self.terminal()
+        store = os.path.join(self.root, 'store')
+        wt(os.path.join(store, 'PAUSE'))
+        self.assertTrue(self.make()['ok'])
+        self.assertFalse(any('token' in rel for rel, _ in CP.walk(os.path.join(self.dest))) if os.path.exists(self.dest) else False)
+        self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
+        root = os.path.join(self.dest, 'root')
+        self.assertFalse(os.path.exists(OCT_token(root)))
+        os.makedirs(os.path.join(self.dest, 'g2'))
+        wj(os.path.join(self.dest, 'g2', 'heartbeat'), {'at': time.time()})
+        oc = OCT.OwnerControl(os.path.join(root, 'store'), os.path.join(self.dest, 'public'), guard=os.path.join(self.dest, 'g2'))
+        st = oc.status()
+        self.assertFalse(st['can_resume'])
+        self.assertIn('not made here', st['cannot_resume_because'])
+        with self.assertRaises(OCT.Refused):
+            oc.resume(st['seq'])
+        # fresh credentials: init on the restored root makes a new token, different from the source's
+        subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'owner_control.py'), 'init', '--root', self.root], check=True, capture_output=True)
+        subprocess.run([sys.executable, '-I', os.path.join(ROOT, 'tools', 'owner_control.py'), 'init', '--root', root], check=True, capture_output=True)
+        with open(OCT_token(self.root)) as a, open(OCT_token(root)) as b:
+            self.assertNotEqual(a.read(), b.read())
 
     def test_the_restored_layout_is_one_the_daemon_accepts(self):
         import broadcast_run as BR
