@@ -333,6 +333,29 @@ class Rollover(Base):
         self.assertFalse(os.path.exists(os.path.join(h.store, S.HOLD)))
         self.assertTrue(os.path.exists(os.path.join(h.store, 'handover_hold.s001.released.json')))
 
+    def test_wrong_public_bytes_are_closed_while_the_verified_source_is_unavailable_and_restored_after(self):
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        good = Path(pub).read_bytes()
+        os.replace(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')                                  # the private source is damaged too
+        Path(pub + '.x').write_bytes(b'{"altered": true}')
+        os.replace(pub + '.x', pub)
+        bc.tick(T0 + t)
+        self.assertFalse(os.path.exists(pub), 'the wrong bytes are not served after the tick that detects them')
+        for k in range(1, 40):
+            bc.tick(T0 + t + k)
+            self.assertFalse(os.path.exists(pub))
+        os.replace(src + '.aside', src)
+        bc.tick(T0 + t + 50)
+        self.assertEqual(Path(pub).read_bytes(), good, 'restored from the verified source')
+        os.unlink(pub)                                                              # a directory instead, same rule
+        os.makedirs(pub)
+        os.replace(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')
+        bc.tick(T0 + t + 60)
+        self.assertFalse(os.path.exists(pub))
+
     def test_a_season_without_a_successor_is_complete_only_when_its_own_reveals_are_verified_public(self):
         """The single review season: nothing is prepared after it, so the hand-over never runs, yet a stopped clock must not read as 'complete'."""
         h = self.h

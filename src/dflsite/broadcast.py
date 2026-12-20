@@ -569,6 +569,10 @@ def _reveals_pass(store, public, reveals, pos):
                     why = _condition(store, public, r)
                     if why is not None:
                         REFUSED.append((r["dst"], why))
+                        if bad_public:                                       # wrong bytes (or a directory) are public and the verified source cannot restore them now: close the path until it can
+                            shutil.rmtree(dst) if (os.path.isdir(dst) and not os.path.islink(dst)) else os.unlink(dst)
+                            removed += 1
+                            REFUSED.append((r["dst"], "withdrawn: public bytes differ from the committed digest and the source cannot be verified; closed until a verified repair"))
                         continue
                 elif r.get("expect_sha256") or r.get("requires") or r.get("requires_listed"):
                     pass                                                       # a group version was already checked when it was picked

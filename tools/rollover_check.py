@@ -203,8 +203,8 @@ def main():
             rec["carry_first_pos"] = p_now; before_turn["files"] = before_turn.get("snap")
         rec["samples"].append({"t": t, "pos": p_now, "label": label, "stories": len(items), "carry": carried, "violations": len(bad)})
         for b in bad:
-            if sc == "public_altered_blocked" and on_ref["on"] and b.startswith("H1 public honors file tiara has the wrong sha256"):
-                rec["blocked_window_h1_samples"] = rec.get("blocked_window_h1_samples", 0) + 1       # the part's private source is damaged too: nothing can restore it until the source is back, so only its persistence AFTER the window counts (final tree equals the control's)
+            if sc == "public_altered_blocked" and on_ref["on"] and b.startswith("H1 honors index names") and "tiara" in b:
+                rec["blocked_window_withdrawn_samples"] = rec.get("blocked_window_withdrawn_samples", 0) + 1     # the part's private source is damaged too: the daemon withdraws the wrong public bytes (closed until a verified repair); the carried index naming a closed file is counted separately, never the wrong bytes themselves
                 continue
             if b not in rec["violations"]: rec["violations"].append(b)
         return bad
