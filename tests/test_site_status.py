@@ -82,6 +82,22 @@ class Health(unittest.TestCase):
         stale = self.h(dict(doc(checked=-6*60), source='broadcast'))
         self.assertEqual(stale['level'], 'bad')
 
+    def test_the_end_of_a_season_is_one_coarse_word_and_never_hides_a_real_problem(self):
+        def bc(word, runner='paused', **kw):
+            d = dict(doc(runner=runner, **kw), source='broadcast')
+            if word:
+                d['season_state'] = word
+            return self.h(d)
+        self.assertEqual(bc('finishing')['text'], 'Season finishing.')
+        self.assertEqual(bc('complete')['text'], 'Season complete.')
+        self.assertEqual(bc('complete', runner='stopped')['text'], 'Season complete.')
+        self.assertEqual(bc(None)['text'], 'Broadcast paused.', 'no word: the ordinary line')
+        self.assertEqual(bc('bogus')['text'], 'Broadcast paused.', 'an unknown word is ignored')
+        self.assertEqual(bc('complete', runner='error', err='IOError')['level'], 'bad')
+        self.assertEqual(bc('complete', checked=-6 * 60)['level'], 'bad', 'a stalled heartbeat still shows the warning')
+        simulation = self.h(dict(doc(runner='paused'), season_state='complete'))
+        self.assertIn('Simulation paused', simulation['text'], 'the word belongs to the broadcast only')
+
     def test_broadcast_preparation_time_is_not_labelled_as_publication_age(self):
         saved = self.page.evaluate("({status: DFL_VIEWER.state.status, at: DFL_VIEWER.state.manifest.generated_at})")
         try:

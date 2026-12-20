@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import broadcast_supervisor as SV                       # noqa: E402
 import rootlock as RL                                   # noqa: E402
 import test_multiseason as TM                           # noqa: E402
-from dflsite import broadcast as B, season as S         # noqa: E402
+from dflsite import broadcast as B, season as S, status as ST         # noqa: E402
 
 PY = sys.executable
 FAKE = str(ROOT / 'tests' / 'fake_builder.py')
@@ -391,6 +391,73 @@ class Rollover(Base):
         self.assertIsNone(rec['carry_committed_wall'], 'no successor: nothing was ever committed')
         self.assertFalse(os.path.exists(carry))
         self.assertEqual(B.pending_reveals(h.store, h.public, v.reveals, bc2.clock.position(T0 + t + 40)), [])
+
+    def test_the_public_status_says_season_finishing_until_the_reveals_are_verified_then_season_complete(self):
+        """One coarse word, computed from the live check each tick: never from the clock alone, never from a stored (stale or wrong-season) record, finishing again on damage, complete after repair."""
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        nd = os.path.join(h.store, 'seasons', 's002')
+        if os.path.exists(nd):
+            os.replace(nd, nd + '.aside')                                           # a single season: no successor
+        stp = os.path.join(h.public, 'status.json')
+        word = lambda: (ST.read(stp) or {}).get('season_state')
+        comp = os.path.join(h.store, S.COMPLETION)
+
+        def run(bc_, n, t_):
+            for _ in range(n):
+                bc_.tick(T0 + t_)
+                t_ += 1
+            return t_
+        os.replace(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')
+        os.unlink(pub)
+        t = run(bc, 700, t)
+        self.assertGreaterEqual(bc.clock.position(T0 + t), v.end_s - 1e-6, 'the clock is at the end of the season')
+        self.assertEqual(word(), 'finishing', 'the clock alone is not completion')
+        doc = ST.read(stp)
+        self.assertEqual(sorted(k for k in doc if k not in ('format', 'format_version', 'checked_at', 'league_events', 'published_events', 'release', 'source', 'export', 'runner')), ['season_state'])
+        for rec in ({'format': 'dfl-season-completion', 'format_version': 1, 'season': 1, 'state': 'complete', 'complete_wall': T0, 'pending': [], 'count': 0},      # a stale "complete" of the season on air
+                    {'format': 'dfl-season-completion', 'format_version': 1, 'season': 0, 'state': 'complete', 'complete_wall': T0, 'pending': [], 'count': 0}):      # and one of another season
+            B.put(comp, rec)
+            t = run(bc, 12, t)
+            self.assertEqual(word(), 'finishing', 'a stored record is not trusted')
+        real = B.pending_reveals
+        B.pending_reveals = lambda *a, **k: (_ for _ in ()).throw(OSError(5, 'cannot confirm'))
+        try:
+            with self.assertRaises(OSError):
+                bc.tick(T0 + t)
+        finally:
+            B.pending_reveals = real
+        t += 1
+        self.assertEqual(word(), 'finishing', 'no confirmation means finishing')
+        os.replace(src + '.aside', src)
+        t = run(bc, 30, t)
+        self.assertEqual(word(), 'complete')
+        bc2 = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)                    # a restart judges again from the public bytes
+        t = run(bc2, 12, t)
+        self.assertEqual(word(), 'complete')
+        os.replace(src, src + '.aside')                                                          # later damage: the source is lost and the public file removed
+        Path(src).write_text('{"damaged": true}')
+        os.unlink(pub)
+        t = run(bc2, 12, t)
+        self.assertEqual(word(), 'finishing', 'damage after completion reopens it')
+        os.replace(src + '.aside', src)
+        t = run(bc2, 30, t)
+        self.assertEqual(word(), 'complete', 'a verified repair closes it again')
+
+    def test_the_status_word_ends_with_the_season_when_the_next_one_starts_and_is_absent_while_playing(self):
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        stp = os.path.join(h.public, 'status.json')
+        for _ in range(1500):
+            bc.tick(T0 + t)
+            t += 1
+            if os.path.exists(os.path.join(h.store, S.CARRY)):
+                break
+        self.assertTrue(os.path.exists(os.path.join(h.store, S.CARRY)), 'the next season started')
+        for k in range(15):
+            bc.tick(T0 + t + k)
+        self.assertNotIn('season_state', ST.read(stp), 'season two is being played: ordinary live status')
 
     def test_reveals_complete_and_carry_committed_are_separate_facts_and_a_crash_between_them_is_recoverable(self):
         h = self.h

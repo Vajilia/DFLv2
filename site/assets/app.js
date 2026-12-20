@@ -125,6 +125,9 @@
     if (rn && rn.state === 'error') return { level: 'bad', text: (bc ? 'The broadcast publisher stopped with an error (' : 'The simulation runner stopped with an error (') + ((rn.error && rn.error.type) || 'error') + '). No new events until it is fixed.' };
     if (!rn) return { level: 'warn', text: bc ? 'No broadcast status is available.' : 'No simulation runner status is available.' };
     if (!bc && rn.limit_reached) return { level: 'paused', text: 'Review limit reached: the league stopped by design at ' + (rn.until_events != null ? rn.until_events : rn.events) + ' events and is waiting for the owner\u2019s review. It is not advancing.' };
+    // the season's own end (broadcast only): one coarse word the daemon computes from the public bytes; it comes before the paused line because the clock stands still at the end of a season
+    var se = bc && rn.state !== 'error' && (st.season_state === 'finishing' || st.season_state === 'complete') ? st.season_state : null, rs = Date.parse(rn.updated_at);
+    if (se && !isNaN(rs) && now - rs <= RUNNER_STALE_MS) return se === 'finishing' ? { level: 'ok', text: 'Season finishing.' } : { level: 'paused', text: 'Season complete.' };
     if (rn.state === 'paused') return { level: 'paused', text: bc ? 'Broadcast paused.' : 'Simulation paused. The league is not advancing.' };
     if (rn.state === 'stopped') return { level: 'paused', text: bc ? 'Broadcast stopped.' : 'Simulation stopped. The league is not advancing.' };
     var ru = Date.parse(rn.updated_at);

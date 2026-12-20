@@ -360,6 +360,8 @@ class SeasonBroadcaster(B.Broadcaster):
         self._memo = {}
         self._status_at = 0.0
         self._moving = None
+        self._season_state = None                               # None while the season is being played; "finishing" / "complete" only once its end has been reached (set by _maybe_hand_over, from the live check, never from a stored record)
+        self._season_state_pub = None
         self._blocked = None                                    # why a prepared next season was not started (said once)
         self._cur = None
         self.plan = None
@@ -435,9 +437,15 @@ class SeasonBroadcaster(B.Broadcaster):
             return
         v = self.view()
         if not v.complete or self.clock.position(now) < v.end_s - 1e-6:
+            self._season_state = None                                              # ordinary play: the live status says nothing more
             return
         # the season's own completion is judged here whether or not a successor exists (a single review season has none): every due reveal public with its committed bytes, final versions included
-        left = B.pending_reveals(self.store, self.public, v.reveals, self.clock.position(now))
+        try:
+            left = B.pending_reveals(self.store, self.public, v.reveals, self.clock.position(now))
+        except BaseException:
+            self._season_state = "finishing"                                       # no confirmation: never "complete"
+            raise
+        self._season_state = "finishing" if left else "complete"                   # judged again on every tick from the public bytes themselves: damage after completion reopens it, a repair closes it
         self._hold_record(now, left, int(self.plan["season"]))
         self._completion_record(now, int(self.plan["season"]), left)
         if not (os.path.exists(os.path.join(nd, PLAN)) and os.path.exists(os.path.join(nd, BUILDS))):
@@ -467,6 +475,7 @@ class SeasonBroadcaster(B.Broadcaster):
         B.put(os.path.join(self.store, CARRY), carry)                              # the one atomic step: the next season is on air from here on
         self._completion_record(now, int(self.plan["season"]), [], carry_committed=True)       # a separate fact from "the reveals are complete": recorded only after the carry exists
         self._blocked = None
+        self._season_state = None                                                  # the next season is on air
         self._load_current()
         self._view = None
         self._memo = {}
@@ -609,11 +618,12 @@ class SeasonBroadcaster(B.Broadcaster):
         st = self.clock.state()
         moving = bool(st) and st["state"] == "running" and now < B.clock_limit(st) - 1e-6 and not (view.horizon is not None and pos >= view.horizon - 1e-6)
         # a change between running and paused (the PAUSE switch, a coverage hold) is written at once: the pages must not say "running" while the clock stands still
-        changed = moving != self._moving
+        changed = moving != self._moving or self._season_state != self._season_state_pub
         if not force and not changed and placed == 0 and now - self._status_at < STATUS_EVERY_S:
             return
         self._status_at = now
         self._moving = moving
+        self._season_state_pub = self._season_state
         path = os.path.join(self.public, ST.FILE)
         previous = ST.read(path)
         pdoc = (previous or {}).get("export") or {}
@@ -627,6 +637,8 @@ class SeasonBroadcaster(B.Broadcaster):
                           "last_success_at": t if ok else pdoc.get("last_success_at"), "last_publish_at": last_pub, "seconds": None},
                "runner": {"state": "running" if moving else "paused", "updated_at": t, "pace_seconds": None, "next_event_due": None,
                           "last_event_at": last_pub, "events": cur["events"] if cur else 0, "until_events": None, "limit_reached": False}}
+        if self._season_state in ("finishing", "complete"):                          # one coarse word: no path, count, time, reason or successor detail
+            doc["season_state"] = self._season_state
         ST.write_atomic(path, doc)
 
 
