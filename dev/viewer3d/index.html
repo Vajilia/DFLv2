@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'">
+<title>DFL 3D replay (development toy)</title>
+<link rel="stylesheet" href="viewer3d.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl"></canvas>
+  <div id="scoreboard" aria-live="polite"></div>
+  <div id="ticker" aria-label="Scores"></div>
+  <div id="banner"></div>
+  <div id="facts"></div>
+  <div id="controls">
+    <button id="play" type="button">Pause</button>
+    <button id="slower" type="button">Slower</button>
+    <span id="speed">1x</span>
+    <button id="faster" type="button">Faster</button>
+    <button id="cam" type="button">Camera: sideline</button>
+    <button id="full" type="button">Fullscreen</button>
+    <span id="status"></span>
+  </div>
+  <div id="note">Development toy. Demonstration data from a disposable league. Player looks are placeholders, not final character art.</div>
+</div>
+<script type="module" src="viewer3d.js"></script>
+</body>
+</html>
