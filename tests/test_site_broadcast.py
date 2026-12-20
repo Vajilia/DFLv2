@@ -955,15 +955,15 @@ class BroadcastPage(unittest.TestCase):
 
     def test_a_view_behind_live_shows_no_final_and_no_choices_until_its_own_view_reaches_the_end(self):
         _,_,short=B.timeline(self.game,960)
-        self.move(short+B.DELAY_S-3.5,'running',lease=600)             # the shared broadcast is 3.5 s before the end of the first game
+        self.move(short+B.DELAY_S-9,'running',lease=600)               # the shared broadcast is 9 s before the end of the first game
         p=self.page(width=1000,spy=True)
         p.wait_for_selector('.pb-live .pb-canvas')
         p.evaluate('window.__skip(6000)')                              # the page slept for 6 s: the view now runs behind the shared position
         p.wait_for_function("!DFL_VIEWER.broadcast().state().follow",timeout=10000)
-        self.move(short+B.DELAY_S+2.5,'running',lease=600)             # the shared broadcast is past the final
+        self.move(short+B.DELAY_S+2,'running',lease=600)               # the shared broadcast is past the final, the view still several seconds short of it
         p.wait_for_timeout(600)
         st=p.evaluate('DFL_VIEWER.broadcast().state()')
-        self.assertLess(st['view'],short,'the view has not reached the end of its own game')
+        self.assertLess(st['view'],short-1.5,'the view has not reached the end of its own game')
         self.assertFalse(p.locator('.bc-choice').is_visible(),'no offer of other games before this view has seen its final')
         self.assertEqual(p.locator('.bc-stage .pb:not(.pb-live)').count(),0,'no final shown early')
         self.assertEqual(st['selected'],'S901/reg:w01:g01')
