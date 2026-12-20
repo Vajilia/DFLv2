@@ -155,7 +155,8 @@ def main():
                     if isinstance(e, dict) and e.get("id") not in items: bad.append("R4 list %s names non-public story %s" % (n, e.get("id")))
         lp = read("latest.json")
         if isinstance(lp, dict) and lp.get("release") and not os.path.isdir(pub("releases/%s" % lp["release"])): bad.append("R4 latest.json names release %s that is not public" % lp["release"])
-        rec["samples"].append({"t": t, "label": label, "stories": len(items), "missing_games": len(missing), "stats_rel": len(listdir("stats/releases")), "tx_rel": len(listdir("transactions/releases")), "violations": len(bad)})
+        lst = hashlib.sha256(b"".join((open(os.path.join(dp, n), "rb").read() for dp, _, ns in sorted(os.walk(pub("stories"))) if os.path.basename(dp) != "items" for n in sorted(ns)))).hexdigest()[:10] if os.path.isdir(pub("stories")) else None
+        rec["samples"].append({"t": t, "label": label, "lists": lst, "stories": len(items), "missing_games": len(missing), "stats_rel": len(listdir("stats/releases")), "tx_rel": len(listdir("transactions/releases")), "violations": len(bad)})
         for b in bad:
             if b not in rec["violations"]: rec["violations"].append(b)
         return bad
