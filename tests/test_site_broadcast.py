@@ -36,7 +36,7 @@ class BroadcastPage(unittest.TestCase):
 
     SAC_HOME = ('test_the_club_with_its_own_field_marks_has_them_in_3d_and_nobody_else_does',)
     DISTINCT_SCORES = ('runTest',)          # used by the private preview script only
-    SHORT_FIRST = ('test_a_final_game_is_kept_on_screen_and_the_games_on_the_air_there_are_only_offered', 'test_a_view_behind_live_shows_no_final_and_no_choices_until_its_own_view_reaches_the_end')
+    SHORT_FIRST = ('test_a_final_game_is_kept_on_screen_and_the_games_on_the_air_there_are_only_offered', 'test_a_view_behind_live_shows_no_final_and_no_choices_until_its_own_view_reaches_the_end', 'test_a_following_view_shows_the_final_on_the_far_side_of_the_boundary_and_not_before_it')
     TWO_WINDOWS = ('test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window',)
 
     def window_specs(self, path, path2, path3):
@@ -971,6 +971,23 @@ class BroadcastPage(unittest.TestCase):
         p.wait_for_selector('.bc-stage .pb:not(.pb-live)',timeout=20000)
         p.wait_for_selector('.bc-choice:not([hidden])',timeout=5000)
         self.assertEqual(p.evaluate("DFL_VIEWER.broadcast().state().selected"),'S901/reg:w01:g01')
+        self.assertEqual(self.errors,[])
+
+    def test_a_following_view_shows_the_final_on_the_far_side_of_the_boundary_and_not_before_it(self):
+        _,_,short=B.timeline(self.game,960)
+        self.move(short-1.5)                                           # the shared broadcast stands 1.5 s before the end of the first game: nothing moves while the checks are made
+        p=self.page(width=1000,spy=True)
+        p.wait_for_selector('.pb-live .pb-canvas')
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['follow'])
+        self.assertLess(st['view'],short,'the view is still before the end of its game')
+        self.assertFalse(p.locator('.bc-choice').is_visible(),'no offer before the final')
+        self.assertEqual(p.locator('.bc-stage .pb:not(.pb-live)').count(),0,'no final before the end')
+        self.move(short+B.DELAY_S+1.5,'running',lease=600)             # 1.5 s past the end of the game
+        p.wait_for_selector('.bc-stage .pb:not(.pb-live)',timeout=20000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertGreaterEqual(st['view'],short-.2,'the final is shown only when the view has reached the end')
+        p.wait_for_selector('.bc-choice:not([hidden])',timeout=5000)
         self.assertEqual(self.errors,[])
 
     def test_switching_simultaneous_games_and_final_replay(self):

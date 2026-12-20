@@ -190,6 +190,45 @@ def write_binding(store, public, guard):
     os.replace(tmp, os.path.join(store, BINDING))
 
 
+REBIND_LOG = "guard_binding_history.jsonl"
+
+
+def binding_conflict(store, public, guard):
+    """None if this launch may be recorded, else the reason it may not. A store that already records a monitor folder keeps it: a second launch that is unguarded, names another monitor folder, or runs on other roots
+    (a restored copy, a moved folder) is refused until a person has reviewed it and says so with --rebind-reason. A store with no record, or one recorded as unguarded, may be launched either way (guarding is only added)."""
+    path = os.path.join(store, BINDING)
+    try:
+        with open(path) as f:
+            old = json.load(f)
+        if not isinstance(old, dict):
+            raise ValueError("not an object")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        return "the launch record %s cannot be read (%s), so it cannot be shown that this launch is the same one" % (path, str(e)[:80])
+    if not old.get("guard"):
+        return None
+    new = {"guard": os.path.realpath(guard) if guard else None, "root": os.path.realpath(os.path.dirname(store)), "public": os.path.realpath(public)}
+    diffs = [k for k in ("guard", "root", "public") if old.get(k) != new[k]]
+    if not diffs:
+        return None
+    return "this store was launched bound to monitor folder %s; this launch differs in %s (%s)" % (old.get("guard"), "/".join(diffs), "unguarded" if not guard else "guard " + new["guard"])
+
+
+def rebind(store, public, guard, reason):
+    """Keep the record being replaced, with the reason, before the new one is written. Append-only."""
+    path = os.path.join(store, BINDING)
+    try:
+        with open(path) as f:
+            old = f.read()
+    except OSError:
+        old = None
+    with open(os.path.join(store, REBIND_LOG), "a") as f:
+        f.write(json.dumps({"at": time.time(), "reason": reason, "replaced": old}, sort_keys=True) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def cmd_run(a):
     store = os.path.join(os.path.abspath(a.root), "store")
     check_public(a.root, a.public)
@@ -200,6 +239,13 @@ def cmd_run(a):
     except OSError:
         print(json.dumps({"busy": True}), file=sys.stderr)
         return 75
+    why = binding_conflict(store, a.public, a.guard)
+    if why:
+        if not getattr(a, "rebind_reason", None):
+            print(json.dumps({"refused": "guard_binding", "detail": why, "how": "an operator who has reviewed the store runs it again with --rebind-reason TEXT"}), file=sys.stderr, flush=True)
+            os.close(lockfd)
+            return 78
+        rebind(store, a.public, a.guard, a.rebind_reason)
     try:
         return run_loop(a, store, lockfd)
     finally:
@@ -527,6 +573,7 @@ def main(argv=None):
     p.add_argument("--max-public-gb", type=float, default=0.0, help="exit 70 if the public folder grows past this size (checked every 5 minutes): the REHEARSAL's fixed cap")
     PC.add_arguments(p)
     p.add_argument("--guard", help="the monitor's folder: obey DIR/TRIPPED and trip when DIR/heartbeat goes stale (rehearsal)")
+    p.add_argument("--rebind-reason", help="an operator's reviewed reason for launching a store that was bound to another monitor folder or root (an isolated restore, a moved folder); the old record is kept in store/%s" % REBIND_LOG)
     p.add_argument("--guard-stale", type=float, default=GUARD_STALE_S)
     p.add_argument("--guard-grace", type=float, default=GUARD_GRACE_S)
     p.set_defaults(fn=cmd_run)

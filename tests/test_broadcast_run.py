@@ -51,13 +51,73 @@ class Caps(unittest.TestCase):
         guard = tempfile.mkdtemp()
         code, _ = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])
         self.assertEqual(code, 0)
-        b = json.load(open(os.path.join(self.rig.store, 'guard_binding.json')))
+        b = json.loads(Path(self.rig.store, 'guard_binding.json').read_text())
         self.assertEqual(b['guard'], os.path.realpath(guard))
         self.assertEqual(b['root'], os.path.realpath(self.root))
         self.assertEqual(b['public'], os.path.realpath(self.pub))
-        code, _ = run_daemon(self.args + ['--deadline', str(time.time() + 1.0)])            # a later launch without a guard replaces the record
+        # an unguarded store may be launched unguarded again (nothing was bound)
+        other = tempfile.mkdtemp()
+        tmp2 = tempfile.mkdtemp()
+        pub2 = tempfile.mkdtemp()
+        rig2 = Rig(tmp2)
+        code, _ = run_daemon(['run', '--root', tmp2, '--public', pub2, '--tick', '0.2', '--deadline', str(time.time() + 1.0)])
         self.assertEqual(code, 0)
-        self.assertIsNone(json.load(open(os.path.join(self.rig.store, 'guard_binding.json')))['guard'])
+        self.assertIsNone(json.loads(Path(rig2.store, 'guard_binding.json').read_text())['guard'])
+        code, _ = run_daemon(['run', '--root', tmp2, '--public', pub2, '--tick', '0.2', '--guard', other, '--deadline', str(time.time() + 1.0)])   # guarding may be added
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(Path(rig2.store, 'guard_binding.json').read_text())['guard'], os.path.realpath(other))
+
+    def bound(self):
+        guard = tempfile.mkdtemp()
+        code, _ = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])
+        self.assertEqual(code, 0)
+        path = os.path.join(self.rig.store, 'guard_binding.json')
+        return guard, path, Path(path).read_text()
+
+    def test_a_second_launch_cannot_replace_a_bound_guard_unguarded_or_with_another_healthy_one(self):
+        guard, path, before = self.bound()
+        for extra in ([], ['--guard', tempfile.mkdtemp()]):                                      # unguarded, or a different monitor folder that is perfectly healthy
+            code, lines = run_daemon(self.args + extra + ['--deadline', str(time.time() + 1.0)])
+            self.assertEqual(code, 78, lines)
+            self.assertEqual([l['refused'] for l in lines if 'refused' in l], ['guard_binding'])
+            self.assertEqual(Path(path).read_text(), before, 'the record is untouched')
+            self.assertFalse(os.path.exists(os.path.join(self.rig.store, 'guard_binding_history.jsonl')))
+        code, _ = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])  # the same launch again is fine
+        self.assertEqual(code, 0)
+
+    def test_a_latched_or_completed_store_is_still_refused_without_a_reviewed_rebind(self):
+        guard, path, before = self.bound()
+        Path(guard, 'TRIPPED').write_text('{"kind": "monitor_silent"}')            # a latched monitor folder
+        code, lines = run_daemon(self.args + ['--deadline', str(time.time() + 1.0)])             # a relaunch that names no guard at all
+        self.assertEqual(code, 78, lines)
+        self.assertEqual(Path(path).read_text(), before)
+        self.assertFalse(os.path.exists(os.path.join(guard, 'trips.jsonl')), 'the refusal changed nothing in the monitor folder')
+
+    def test_a_copy_on_other_roots_needs_an_explicit_reviewed_rebind_that_keeps_the_old_record(self):
+        import shutil
+        guard, path, before = self.bound()
+        root2, pub2 = tempfile.mkdtemp(), tempfile.mkdtemp()
+        shutil.copytree(self.root, root2, dirs_exist_ok=True)
+        shutil.copytree(self.pub, pub2, dirs_exist_ok=True)
+        args2 = ['run', '--root', root2, '--public', pub2, '--tick', '0.2', '--guard', guard, '--deadline', str(time.time() + 1.0)]
+        code, lines = run_daemon(args2)                                                          # the same guard name does not make a copy the same run
+        self.assertEqual(code, 78, lines)
+        self.assertEqual(Path(root2, 'store', 'guard_binding.json').read_text(), before)
+        code, lines = run_daemon(args2 + ['--rebind-reason', 'isolated restore rehearsal, reviewed'])
+        self.assertEqual(code, 0, lines)
+        now = json.loads(Path(root2, 'store', 'guard_binding.json').read_text())
+        self.assertEqual(now['root'], os.path.realpath(root2))
+        hist = [json.loads(l) for l in Path(root2, 'store', 'guard_binding_history.jsonl').read_text().splitlines()]
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]['reason'], 'isolated restore rehearsal, reviewed')
+        self.assertEqual(hist[0]['replaced'], before)
+        self.assertEqual(Path(path).read_text(), before, 'the original store is untouched')
+
+    def test_an_unreadable_or_forged_record_refuses_the_launch(self):
+        guard, path, before = self.bound()
+        Path(path).write_text('not json')
+        code, lines = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])
+        self.assertEqual(code, 78, lines)
 
     def test_deadline_accepts_iso_text(self):
         self.assertAlmostEqual(R.parse_deadline('2026-11-07T06:00:00Z'), 1794031200.0)
