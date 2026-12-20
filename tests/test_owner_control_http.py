@@ -112,7 +112,9 @@ class OwnerHttp(Base):
         js = self.call('GET', '/owner.js', token=None)[2].decode()
         for banned in ('localStorage', 'sessionStorage', 'document.cookie', 'indexedDB', 'location.hash', 'location.search', 'history.'):
             self.assertNotIn(banned, js)
-        self.assertIn("credentials: 'omit'", js)
+        self.assertIn("credentials: 'same-origin'", js)             # only this origin's own sign-in cookie (set by a sign-in layer in front, never by this page) can ride along; never another origin's
+        self.assertNotIn("credentials: 'include'", js)
+        self.assertNotIn("credentials: 'omit'", js)
         page = self.call('GET', '/', token=None)[2].decode()
         self.assertNotIn('site/assets', page); self.assertEqual(re.findall(r'(?:src|href)="([^"]+)"', page), ['/owner.css', '/owner.js'])
         self.assertIn('type="password"', page)

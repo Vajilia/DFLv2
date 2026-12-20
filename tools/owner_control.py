@@ -33,6 +33,7 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=
 <p class="muted">Private. This pauses and resumes the broadcast for every viewer.</p>
 <form id="auth" autocomplete="off"><label>Access token <input id="token" type="password" autocomplete="off" spellcheck="false"></label> <button type="submit">Unlock</button></form>
 <p id="msg" role="status"></p>
+<p id="signinrow" hidden><button id="signin" type="button">Sign in again</button> <span class="muted">Opens a new tab and closes it when you are done. Marks made meanwhile are kept on this page.</span></p>
 <section id="panel" hidden>
 <table><tr><th>Requested</th><td id="req"></td></tr><tr><th>Confirmed by the broadcast</th><td id="conf"></td></tr><tr><th>Published to viewers</th><td id="pub"></td></tr>
 <tr><th>Clock</th><td id="clock"></td></tr></table>
@@ -61,8 +62,12 @@ JS = r"""(function () {
   var token = '', seq = null, timer = 0;
   function $(id) { return document.getElementById(id); }
   function api(method, path, body) {
-    return fetch(path, {method: method, cache: 'no-store', credentials: 'omit', headers: {'X-Owner-Token': token, 'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined})
-      .then(function (r) { return r.json().then(function (j) { return {status: r.status, body: j}; }); });
+    // credentials: 'same-origin' sends only this origin's own sign-in cookie (when a sign-in layer is in front); redirect: 'manual' turns "your sign-in expired" into a clear signal instead of a silent failure
+    return fetch(path, {method: method, cache: 'no-store', credentials: 'same-origin', redirect: 'manual', headers: {'X-Owner-Token': token, 'Content-Type': 'application/json'}, body: body ? JSON.stringify(body) : undefined})
+      .then(function (r) {
+        if (r.type === 'opaqueredirect' || (r.status >= 300 && r.status < 400)) { var e = new Error('signin'); e.signin = true; throw e; }
+        return r.json().then(function (j) { return {status: r.status, body: j}; });
+      });
   }
   function show(s) {
     seq = s.seq;
@@ -79,9 +84,12 @@ JS = r"""(function () {
   function poll() {
     api('GET', '/api/status').then(function (r) {
       if (r.status === 401) { stop('The access token was not accepted.'); return; }
-      if (r.status === 200) { $('msg').textContent = ''; show(r.body); }
-    }).catch(function () { $('msg').textContent = 'The control cannot be reached right now.'; });
+      if (r.status === 200) { $('msg').textContent = ''; $('signinrow').hidden = true; show(r.body); flushPending(); }
+    }).catch(function (e) { if (e && e.signin) needSignin(); else $('msg').textContent = 'The control cannot be reached right now.'; });
   }
+  var pending = {};
+  function needSignin() { $('msg').textContent = 'Your sign-in has expired. Nothing is lost: marks made now are kept on this page.'; $('signinrow').hidden = false; }
+  function flushPending() { var ids = Object.keys(pending), i, p; for (i = 0; i < ids.length; i++) { p = pending[ids[i]]; delete pending[ids[i]]; saveMark(p.m, p.fromViewer); } }
   function stop(m) { clearInterval(timer); timer = 0; token = ''; $('panel').hidden = true; $('msg').textContent = m; }
   // ---- review: the viewer window, pairing, marks and notes ----
   var body = document.body, vOrigin = body.dataset.viewerOrigin || '', vUrl = body.dataset.viewerUrl || '', viewerWin = null, nonce = '', paired = false, pairTimer = 0, current = null, tries = 0;
@@ -111,7 +119,9 @@ JS = r"""(function () {
         $('markinfo').textContent = 'Not saved (' + (r.body.error || r.status) + '): ' + describe(m) + '. Press Mark this moment again, or paste the position code.';
         if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id});
       }
-    }).catch(function () { $('markinfo').textContent = 'Not saved (the control cannot be reached): ' + describe(m); if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id}); });
+    }).catch(function (e) {
+      if (e && e.signin) { pending[m.id] = {m: m, fromViewer: fromViewer}; needSignin(); $('markinfo').textContent = 'Kept here, not yet saved (your sign-in expired): ' + describe(m) + '. It is saved as soon as you sign in again.'; return; }
+      $('markinfo').textContent = 'Not saved (the control cannot be reached): ' + describe(m); if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id}); });
   }
   $('openviewer').addEventListener('click', function () {
     if (!vUrl) { $('pairing').textContent = 'No viewer address is configured for this page.'; return; }
@@ -147,6 +157,7 @@ JS = r"""(function () {
       if (r.status === 200) { $('notetext').value = ''; countNotes(); }
     });
   });
+  $('signin').addEventListener('click', function () { window.open('/__signin', 'dfl-signin'); });
   $('auth').addEventListener('submit', function (e) {
     e.preventDefault(); token = $('token').value; $('token').value = '';
     clearInterval(timer); poll(); countNotes(); timer = setInterval(poll, 2000);
@@ -285,6 +296,22 @@ def default_token_file(root):
     return os.path.join(os.path.abspath(root), "owner_control.token")
 
 
+def cmd_rotate(a):
+    """Replace the token file with a new random token (atomically, mode 0600). The server reads the file on every request, so the old token stops working at once and no restart is needed;
+    the new token is never printed: the operator hands the file's content to the owner over a channel that is not the sign-in channel."""
+    path = a.token_file or default_token_file(a.root)
+    if not os.path.exists(path):
+        print("no token file to rotate: run  owner_control.py init --root %s  first" % a.root, file=sys.stderr)
+        return 1
+    tmp = path + ".new"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(secrets.token_hex(32) + "\n")
+    os.replace(tmp, path)
+    print("token rotated (mode 0600): %s" % path)
+    return 0
+
+
 def cmd_init(a):
     path = a.token_file or default_token_file(a.root)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -329,12 +356,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init"); p.add_argument("--root", required=True); p.add_argument("--token-file")
+    p = sub.add_parser("rotate"); p.add_argument("--root", required=True); p.add_argument("--token-file")
     p = sub.add_parser("serve"); p.add_argument("--root", required=True); p.add_argument("--public", required=True); p.add_argument("--guard", required=True)
     p.add_argument("--port", type=int, default=0); p.add_argument("--deadline"); p.add_argument("--token-file")
     p.add_argument("--viewer-url", help="the viewer's address, e.g. https://viewer.example/#/watch: its exact origin is the only one the page pairs with")
     p.add_argument("--run", help="the run on air (league:season): a mark from another run is refused")
     a = ap.parse_args(argv)
-    return cmd_init(a) if a.cmd == "init" else cmd_serve(a)
+    return {"init": cmd_init, "rotate": cmd_rotate, "serve": cmd_serve}[a.cmd](a)
 
 
 if __name__ == "__main__":
