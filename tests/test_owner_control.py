@@ -167,6 +167,35 @@ class OwnerControlTests(unittest.TestCase):
             noguard.resume(noguard.status()["seq"])
         self.assertIn("no guard", e.exception.reason)
 
+    def test_operator_review_is_stated_plainly_for_a_latch_a_foreign_pause_and_a_hold_and_never_for_the_owners_own_pause(self):
+        self.step()
+        self.assertFalse(self.oc.status()["operator_review_required"])
+        self.oc.pause(); self.step()
+        s = self.oc.status()
+        self.assertTrue(s["pause_owned_here"])
+        self.assertFalse(s["operator_review_required"])                  # the owner's own pause is the owner's to lift
+        self.latch(); self.step()
+        s = self.oc.status()
+        self.assertTrue(s["operator_review_required"])
+        self.assertIn("latch", s["operator_review_reason"])
+        os.unlink(os.path.join(self.guard, "TRIPPED"))
+        with open(os.path.join(self.store, S.HOLD), "w") as f:
+            f.write("{}")
+        self.assertIn("hold", self.oc.status()["operator_review_reason"])
+        os.unlink(os.path.join(self.store, S.HOLD))
+        # there is no action on this control that clears any of it: the two actions are pause and resume, and a resume is refused while the review is required
+        self.latch()
+        with self.assertRaises(OC.Refused):
+            self.oc.resume(self.oc.status()["seq"])
+        self.assertEqual(sorted(n for n in dir(self.oc) if not n.startswith("_") and callable(getattr(self.oc, n)) and n in ("pause", "resume", "release", "clear", "ack", "accept", "reset")), ["pause", "resume"])
+
+    def test_a_foreign_pause_needs_operator_review(self):
+        open(os.path.join(self.store, "PAUSE"), "a").close()
+        self.step()
+        s = self.oc.status()
+        self.assertTrue(s["operator_review_required"])
+        self.assertIn("not made by this page", s["operator_review_reason"])
+
     def test_pause_is_never_refused_even_when_everything_else_is_wrong(self):
         self.latch()
         self.daemon.die()

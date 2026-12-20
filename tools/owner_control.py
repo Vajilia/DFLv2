@@ -74,7 +74,7 @@ JS = r"""(function () {
     $('note').textContent = s.note;
     $('pause').disabled = s.requested === 'pause';
     $('resume').disabled = !s.can_resume;
-    $('why').textContent = s.requested === 'pause' && !s.can_resume ? 'Resume is unavailable: ' + s.cannot_resume_because : '';
+    $('why').textContent = s.operator_review_required ? 'Operator review required: ' + s.operator_review_reason + '. Nothing on this page can clear it.' : s.requested === 'pause' && !s.can_resume ? 'Resume is unavailable: ' + s.cannot_resume_because : '';
   }
   function poll() {
     api('GET', '/api/status').then(function (r) {

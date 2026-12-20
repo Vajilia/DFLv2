@@ -201,7 +201,14 @@ class OwnerControl:
                 why = sup_why
             else:
                 can = True
-        return {"seq": self._seq(), "requested": want, "pause_owned_here": owned, "confirmed": confirmed, "published": published,
+        review = None                                       # what only an OPERATOR can resolve; this control has no action that clears any of it
+        if self.guard and os.path.exists(os.path.join(self.guard, "TRIPPED")):
+            review = "the monitor or the daemon tripped and a latch is set"
+        elif want == "pause" and not owned:
+            review = "the pause in place was not made by this page"
+        elif os.path.exists(os.path.join(self.store, S.HOLD)):
+            review = "a hand-over hold is in place"
+        return {"operator_review_required": review is not None, "operator_review_reason": review, "seq": self._seq(), "requested": want, "pause_owned_here": owned, "confirmed": confirmed, "published": published,
                 "clock_state": st and st["state"], "epoch": st and st["epoch"], "position": st and round(B.position(st, now), 1),
                 "can_resume": can, "cannot_resume_because": why, "supervision": {"ok": sup_ok, "reason": sup_why},
                 "note": "Viewers' pages follow the published clock within a few seconds; this control cannot see them."}
