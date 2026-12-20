@@ -7,3 +7,6 @@
 .bc-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .bc-controls[hidden] { display: none; }
 .bc-controls input { flex: 1 1 240px; min-height: 44px; min-width: 0; accent-color: var(--accent); }
+.bc-mark{display:inline-flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin-left:.75rem}
+.bc-mark-code{display:flex;gap:.5rem;align-items:center;margin:0;flex-basis:100%}
+.bc-mark-code input{flex:1;min-width:12rem;font:inherit;padding:.3rem;background:#fff;color:#000;border-radius:4px}

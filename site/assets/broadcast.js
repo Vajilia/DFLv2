@@ -36,6 +36,10 @@
     rewind.setAttribute('aria-label', 'Broadcast position within this game');
     var controls = node('div', null, 'bc-controls'); controls.append(pause, rewind, jump, view3d);
     var behind = node('span', '', 'muted'); controls.appendChild(behind);
+    if (opts.ownerOrigin && window.DFLOwnerBridge) {            // only a site configured for its owner has this; an ordinary viewer never does
+      ownerBridge = window.DFLOwnerBridge.create({origin: opts.ownerOrigin, capture: function () { return lastShown ? {run: opts.run ? opts.run() : '', gid: lastShown.gid, play: lastShown.play, pos: Math.round(lastShown.pos * 1000) / 1000, mode: lastShown.mode, surface: lastShown.surface} : null; }});
+      controls.appendChild(ownerBridge.node);
+    }
     var leaveBox = node('div', null, 'bc-leave card'), leaveText = node('p', 'Other pages show the results released so far, which may be ahead of where you are watching. Leave anyway?', 'muted'), leaveYes = node('button', 'Leave anyway', 'pb-btn'), leaveNo = node('button', 'Stay here', 'pb-btn'), leaveGo = null;
     var offerBox = node('div', null, 'bc-offer card'), offerText = node('p', '', 'muted'), resumeBtn = node('button', 'Resume where I left off', 'pb-btn'), liveBtn = node('button', 'Jump to live', 'pb-btn');
     resumeBtn.type = liveBtn.type = 'button'; offerBox.append(offerText, resumeBtn, liveBtn); offerBox.hidden = true;
@@ -44,7 +48,7 @@
     leaveYes.type = leaveNo.type = 'button'; leaveBox.setAttribute('role', 'alertdialog'); leaveBox.append(leaveText, leaveYes, leaveNo); leaveBox.hidden = true;
     root.append(title, health, leaveBox, offerBox, node('h2', 'On now'), nowList, message, stage, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
     var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
-    var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null;
+    var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null, lastShown = null, ownerBridge = null;
     var lastLists = '', error = '', ticks = 0, ac = new AbortController();
     // ONE viewing position for everything on the page (the field, scores, ticker, facts, lists, final badges). Three states:
     //   follow: the view IS the shared broadcast position;
@@ -150,7 +154,7 @@
       if (!upcoming.children.length) upcoming.appendChild(node('p', 'No further kickoffs announced.', 'muted'));
       if (!doneList.children.length) doneList.appendChild(node('p', 'Completed games will appear here after their broadcast.', 'muted'));
     }
-    function destroyViewer() { if (viewer) viewer.destroy(); viewer = null; viewerGid = viewerMode = viewerKind = null; stage.textContent = ''; }
+    function destroyViewer() { if (viewer) viewer.destroy(); viewer = null; viewerGid = viewerMode = viewerKind = null; lastShown = null; stage.textContent = ''; }
     // The 3D view is opt-in and never required: any failure (no WebGL, the module cannot load, the renderer cannot start, a lost context) drops back to the standard view with a plain note.
     function fail3d(e) {
       want3d = false; note3d.textContent = 'The 3D view could not start here (' + ((e && e.message) || 'unknown reason') + '). The standard view is showing instead; nothing is wrong with the broadcast.'; note3d.hidden = false;
@@ -309,6 +313,7 @@
           viewer = opts.playback.create({entry: {gid: selected}, load: function () { return request('replays/' + g.end.replay).then(function (r) { return r.data; }); }});
           stage.appendChild(viewer.node);
         }
+        lastShown = {gid: selected, play: null, pos: pos, mode: 'final', surface: '2d'};
         controls.hidden = false; view3d.hidden = true; rewind.max = liveTau; rewind.value = liveTau; pause.hidden = true; behind.textContent = atLive() ? 'At live' : duration(Math.max(0, live - pos)) + ' behind live';
         return;
       }
@@ -340,6 +345,7 @@
       var nxt = g.plays[idx + 1];
       if (!inProgress && nxt && nxt.trace) { var f = formationOf(nxt.trace); if (f) ctx.next = {i: nxt.i, off: nxt.off, trace: f}; }
       viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, ctx);
+      lastShown = {gid: selected, play: play.i, pos: pos, mode: held !== null ? 'held' : atLive() ? 'live' : 'behind', surface: kind === '3d' ? '3d' : '2d'};      // the last frame actually displayed: what a mark records
       tickers(pos, w);
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }
@@ -387,7 +393,7 @@
     function onHide() { storeSave(); }
     window.addEventListener('pagehide', onHide); document.addEventListener('visibilitychange', onHide);
     poll();
-    return {node: root, destroy: function () { storeSave(); dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); clearInterval(saveTimer); window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide); destroyViewer(); },
+    return {node: root, destroy: function () { storeSave(); dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); clearInterval(saveTimer); window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide); destroyViewer(); if (ownerBridge) ownerBridge.destroy(); },
       // True while this view is held or behind live: other pages would show results this view has not reached.
       behind: function () { return held !== null || !follow; },
       askLeave: function (go) { leaveGo = go; leaveBox.hidden = false; leaveBox.scrollIntoView && leaveBox.scrollIntoView({block: 'nearest'}); },

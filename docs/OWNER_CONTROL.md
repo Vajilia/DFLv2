@@ -19,3 +19,6 @@ A private page (`tools/owner_control.py`, logic in `src/dflsite/owner_control.py
 - A viewer whose own page is held or behind is separate from this switch: a local rewind never implies the league stopped.
 - Operators can still pause and resume from the command line; resume there with `--guard` follows the guard's latch but does not know about this control's ownership record.
 - Real access from the owner's own devices (a tunnel, a private network, a host) is not designed or provisioned.
+
+## Review notes
+The same page also holds the owner's private review notes ("mark this moment"); see `docs/OWNER_REVIEW_ROUTE_DESIGN.md`.

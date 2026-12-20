@@ -18,14 +18,17 @@ import os
 import secrets
 import sys
 import time
+import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from dflsite import owner_control as OC  # noqa: E402
+from dflsite import owner_review as RV  # noqa: E402
 
 PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DFL owner control</title><link rel="stylesheet" href="/owner.css"></head><body><main>
+<title>DFL owner control</title><link rel="stylesheet" href="/owner.css"></head><body data-viewer-origin="@VORIGIN@" data-viewer-url="@VURL@"><main>
 <h1>Broadcast control</h1>
 <p class="muted">Private. This pauses and resumes the broadcast for every viewer.</p>
 <form id="auth" autocomplete="off"><label>Access token <input id="token" type="password" autocomplete="off" spellcheck="false"></label> <button type="submit">Unlock</button></form>
@@ -36,13 +39,22 @@ PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name=
 <p class="muted" id="note"></p>
 <p><button id="pause" type="button">Pause the broadcast</button> <button id="resume" type="button">Resume the broadcast</button></p>
 <p id="why" class="muted"></p>
+<h2>Review</h2>
+<p class="muted">Private notes. Open the viewer from here, watch, and press "Mark this moment" in it: the moment you saw is saved here at once.</p>
+<p><button id="openviewer" type="button">Open the viewer</button> <span id="pairing" class="muted"></span></p>
+<p><label>Or paste a position code <input id="code" type="text" autocomplete="off" spellcheck="false"></label> <button id="usecode" type="button">Use code</button></p>
+<div id="marked" hidden><p id="markinfo"></p>
+<p><label>Category <select id="cat"></select></label></p>
+<p><label>What you saw<br><textarea id="notetext" rows="3" maxlength="2000"></textarea></label></p>
+<p><button id="addnote" type="button">Add detail to this mark</button> <span id="notemsg" class="muted" role="status"></span></p></div>
+<p class="muted">Saved notes: <span id="notecount">0</span></p>
 </section></main><script src="/owner.js"></script></body></html>
 """
 
 CSS = """body{font:16px/1.5 system-ui,sans-serif;background:#0b130e;color:#e8f0ea;margin:0}main{max-width:36rem;margin:2rem auto;padding:0 1rem}
 h1{margin:.2em 0}.muted{color:#9bb3a2}th{text-align:left;padding-right:1rem}td,th{padding:.2rem 0}
 button{font:inherit;padding:.5rem 1rem;border-radius:6px;border:1px solid #4a6;background:#143;color:#fff}button:disabled{opacity:.45}#resume{border-color:#fc3}
-input{font:inherit;padding:.4rem;background:#fff;color:#000;border-radius:4px}"""
+input,select,textarea{font:inherit;padding:.4rem;background:#fff;color:#000;border-radius:4px}textarea{width:100%;box-sizing:border-box}h2{margin:1.2em 0 .2em}"""
 
 JS = r"""(function () {
   'use strict';
@@ -71,9 +83,73 @@ JS = r"""(function () {
     }).catch(function () { $('msg').textContent = 'The control cannot be reached right now.'; });
   }
   function stop(m) { clearInterval(timer); timer = 0; token = ''; $('panel').hidden = true; $('msg').textContent = m; }
+  // ---- review: the viewer window, pairing, marks and notes ----
+  var body = document.body, vOrigin = body.dataset.viewerOrigin || '', vUrl = body.dataset.viewerUrl || '', viewerWin = null, nonce = '', paired = false, pairTimer = 0, current = null, tries = 0;
+  var CATS = ['wrong', 'great', 'confusing', 'slow', 'idea', 'other'], ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+  function rid() { var a = new Uint8Array(12), s = '', i; crypto.getRandomValues(a); for (i = 0; i < a.length; i++) s += ('0' + a[i].toString(16)).slice(-2); return s; }
+  CATS.forEach(function (c) { var o = document.createElement('option'); o.value = o.textContent = c; $('cat').appendChild(o); });
+  $('cat').value = 'other';
+  function validMark(m) {
+    var keys = ['v', 'run', 'gid', 'play', 'pos', 'mode', 'surface', 'id'], k;
+    if (!m || typeof m !== 'object') return false;
+    for (k in m) if (keys.indexOf(k) < 0) return false;
+    for (k = 0; k < keys.length; k++) if (!(keys[k] in m)) return false;
+    return m.v === 1 && typeof m.run === 'string' && /^[A-Za-z0-9._-]{0,64}(:[0-9]{1,4})?$/.test(m.run) && typeof m.gid === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:\/-]{0,95}$/.test(m.gid) && m.gid.indexOf('..') < 0 &&
+      (m.play === null || (typeof m.play === 'number' && m.play >= 0 && m.play % 1 === 0)) && typeof m.pos === 'number' && isFinite(m.pos) && m.pos >= 0 &&
+      ['live', 'behind', 'held', 'final'].indexOf(m.mode) >= 0 && ['2d', '3d'].indexOf(m.surface) >= 0 && typeof m.id === 'string' && ID_RE.test(m.id);
+  }
+  function countNotes() { api('GET', '/api/notes').then(function (r) { if (r.status === 200) $('notecount').textContent = String(r.body.notes.length); }); }
+  function sendViewer(msg) { if (viewerWin && !viewerWin.closed && vOrigin) { try { viewerWin.postMessage(msg, vOrigin); } catch (e) {} } }
+  function describe(m) { return m.gid + ', ' + (m.play === null ? 'finished game' : 'play ' + m.play) + ', position ' + m.pos + ' s, ' + m.mode + ', ' + m.surface + ' view'; }
+  function saveMark(m, fromViewer) {
+    $('markinfo').textContent = 'Saving: ' + describe(m) + '…'; $('marked').hidden = false; current = m;
+    api('POST', '/api/notes', {mark: m, category: 'other', text: '', corrects: null}).then(function (r) {
+      if (r.status === 200) {
+        $('markinfo').textContent = 'Saved as note ' + r.body.seq + ': ' + describe(m) + '.'; countNotes();
+        if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'saved', nonce: nonce, id: m.id, seq: r.body.seq});
+      } else {
+        $('markinfo').textContent = 'Not saved (' + (r.body.error || r.status) + '): ' + describe(m) + '. Press Mark this moment again, or paste the position code.';
+        if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id});
+      }
+    }).catch(function () { $('markinfo').textContent = 'Not saved (the control cannot be reached): ' + describe(m); if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id}); });
+  }
+  $('openviewer').addEventListener('click', function () {
+    if (!vUrl) { $('pairing').textContent = 'No viewer address is configured for this page.'; return; }
+    nonce = rid(); paired = false; tries = 0; clearInterval(pairTimer);
+    viewerWin = window.open(vUrl, 'dfl-viewer');
+    if (!viewerWin) { $('pairing').textContent = 'The browser blocked the window. Allow pop-ups for this page, or paste a position code.'; return; }
+    $('pairing').textContent = 'Pairing…';
+    pairTimer = setInterval(function () {
+      tries++;
+      if (paired) { clearInterval(pairTimer); return; }
+      if (tries > 40) { clearInterval(pairTimer); $('pairing').textContent = 'Not paired: paste a position code from the viewer instead.'; return; }
+      sendViewer({dfl: 'owner', v: 1, type: 'pair', nonce: nonce});
+    }, 750);
+  });
+  window.addEventListener('message', function (e) {
+    if (!vOrigin || e.origin !== vOrigin || !viewerWin || e.source !== viewerWin) return;          // only the configured viewer origin, only the window opened from here
+    var d = e.data;
+    if (!d || typeof d !== 'object' || d.dfl !== 'viewer' || d.v !== 1 || d.nonce !== nonce) return;
+    if (d.type === 'paired') { paired = true; clearInterval(pairTimer); $('pairing').textContent = 'Paired with the viewer window.'; }
+    else if (d.type === 'mark' && paired && validMark(d.mark)) { if (token) saveMark(d.mark, true); else sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: d.mark.id}); }
+  });
+  $('usecode').addEventListener('click', function () {
+    var t = $('code').value.trim(), m = null;
+    if (t.indexOf('dflmark1.') === 0) { try { m = JSON.parse(decodeURIComponent(escape(atob(t.slice(9).replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { m = null; } }
+    if (!validMark(m)) { $('markinfo').textContent = 'That is not a valid position code.'; $('marked').hidden = false; return; }
+    $('code').value = ''; saveMark(m, false);
+  });
+  $('addnote').addEventListener('click', function () {
+    if (!current) return;
+    var m = {v: 1, run: current.run, gid: current.gid, play: current.play, pos: current.pos, mode: current.mode, surface: current.surface, id: rid()};
+    api('POST', '/api/notes', {mark: m, category: $('cat').value, text: $('notetext').value, corrects: current.id}).then(function (r) {
+      $('notemsg').textContent = r.status === 200 ? 'Saved as note ' + r.body.seq + '.' : 'Not saved: ' + (r.body.error || r.status);
+      if (r.status === 200) { $('notetext').value = ''; countNotes(); }
+    });
+  });
   $('auth').addEventListener('submit', function (e) {
     e.preventDefault(); token = $('token').value; $('token').value = '';
-    clearInterval(timer); poll(); timer = setInterval(poll, 2000);
+    clearInterval(timer); poll(); countNotes(); timer = setInterval(poll, 2000);
   });
   $('pause').addEventListener('click', function () {
     api('POST', '/api/pause', {}).then(function (r) { $('msg').textContent = r.status === 200 ? (r.body.result === 'unchanged' ? 'It was already paused.' : 'Pause requested.') : (r.body.error || 'Failed'); if (r.status === 200) show(r.body); });
@@ -87,8 +163,21 @@ JS = r"""(function () {
 CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 
 
-def make_handler(oc, token_file, port):
+def viewer_origin(url):
+    """The exact origin (scheme, host, port) of the configured viewer address, or None. Only http(s) with a host; anything else means no pairing."""
+    try:
+        u = urlsplit(url or "")
+        if u.scheme not in ("http", "https") or not u.hostname or u.username or u.password:
+            return None
+        return "%s://%s%s" % (u.scheme, u.hostname, (":%d" % u.port) if u.port else "")
+    except ValueError:
+        return None
+
+
+def make_handler(oc, token_file, port, review, viewer_url=None):
     allowed_hosts = {"127.0.0.1:%d" % port, "localhost:%d" % port}
+    vorigin = viewer_origin(viewer_url)
+    page = PAGE.replace("@VORIGIN@", html.escape(vorigin or "", quote=True)).replace("@VURL@", html.escape(viewer_url if vorigin else "", quote=True))
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "dfl-owner"
@@ -137,7 +226,7 @@ def make_handler(oc, token_file, port):
             path = self.path.split("?", 1)[0]
             if path in ("/", "/index.html"):
                 if self._gate(False):
-                    self._send(200, PAGE, "text/html")
+                    self._send(200, page, "text/html")
             elif path == "/owner.js":
                 if self._gate(False):
                     self._send(200, JS, "text/javascript")
@@ -147,24 +236,29 @@ def make_handler(oc, token_file, port):
             elif path == "/api/status":
                 if self._api_gate(False):
                     self._send(200, oc.status())
+            elif path == "/api/notes":
+                if self._api_gate(False):
+                    self._send(200, {"notes": review.list()})
             else:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):
             path = self.path.split("?", 1)[0]
-            if path not in ("/api/pause", "/api/resume"):
+            if path not in ("/api/pause", "/api/resume", "/api/notes"):
                 self._send(404, {"error": "not found"}); return
             if not self._api_gate(True):
                 return
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(n).decode() or "{}") if 0 <= n <= 1024 else None
+                body = json.loads(self.rfile.read(n).decode() or "{}") if 0 <= n <= (8192 if path == "/api/notes" else 1024) else None
             except (ValueError, OSError):
                 body = None
             if not isinstance(body, dict):
                 self._send(400, {"error": "bad request"}); return
             try:
-                if path == "/api/pause":
+                if path == "/api/notes":
+                    self._send(200, review.save(body.get("mark"), body.get("category"), body.get("text"), body.get("corrects")))
+                elif path == "/api/pause":
                     self._send(200, oc.pause())
                 else:
                     self._send(200, oc.resume(body.get("after_seq")))
@@ -200,10 +294,11 @@ def cmd_init(a):
     return 0
 
 
-def build_server(store, public, guard, token_file, port=0, deadline=None):
+def build_server(store, public, guard, token_file, port=0, deadline=None, viewer_url=None, run=None):
     oc = OC.OwnerControl(store, public, guard=guard, deadline=deadline)
+    review = RV.Review(store, public, run=run)
     server = ThreadingHTTPServer(("127.0.0.1", port), BaseHTTPRequestHandler)      # loopback only: there is no way to name another address
-    server.RequestHandlerClass = make_handler(oc, token_file, server.server_address[1])
+    server.RequestHandlerClass = make_handler(oc, token_file, server.server_address[1], review, viewer_url)
     server.daemon_threads = True
     return server, oc
 
@@ -217,7 +312,7 @@ def cmd_serve(a):
     if os.stat(token_file).st_mode & 0o077:
         print("the token file must not be readable by others (chmod 600 %s)" % token_file, file=sys.stderr)
         return 2
-    server, _ = build_server(os.path.join(root, "store"), os.path.abspath(a.public), a.guard, token_file, a.port, parse_deadline(a.deadline))
+    server, _ = build_server(os.path.join(root, "store"), os.path.abspath(a.public), a.guard, token_file, a.port, parse_deadline(a.deadline), a.viewer_url, a.run)
     print("listening on 127.0.0.1:%d (loopback only)" % server.server_address[1], flush=True)
     try:
         server.serve_forever()
@@ -232,6 +327,8 @@ def main(argv=None):
     p = sub.add_parser("init"); p.add_argument("--root", required=True); p.add_argument("--token-file")
     p = sub.add_parser("serve"); p.add_argument("--root", required=True); p.add_argument("--public", required=True); p.add_argument("--guard", required=True)
     p.add_argument("--port", type=int, default=0); p.add_argument("--deadline"); p.add_argument("--token-file")
+    p.add_argument("--viewer-url", help="the viewer's address, e.g. https://viewer.example/#/watch: its exact origin is the only one the page pairs with")
+    p.add_argument("--run", help="the run on air (league:season): a mark from another run is refused")
     a = ap.parse_args(argv)
     return cmd_init(a) if a.cmd == "init" else cmd_serve(a)
 

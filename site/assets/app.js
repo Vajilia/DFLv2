@@ -630,9 +630,9 @@
     if (S.broadcast) return [S.broadcast.node];
     var token = render.token;
     return playbackReady().then(function (P) {
-      return Promise.all([loadOnce('link', 'assets/broadcast.css'), loadOnce('script', 'assets/broadcast.js')]).then(function () {
+      return Promise.all([loadOnce('link', 'assets/broadcast.css'), loadOnce('script', 'assets/broadcast.js'), CFG.ownerOrigin ? loadOnce('script', 'assets/ownerbridge.js').catch(function () {}) : null]).then(function () {
         if (token !== render.token) return [];
-        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P, run: function () { var m = S.manifest; return m ? ((m.league && m.league.id) || '') + ':' + m.season : ''; }, playback3d: function () { return Promise.all([loadOnce('link', 'assets/v3d/live3d.css'), import(new URL('assets/v3d/live3d.js', document.baseURI).href)]).then(function (a) { return a[1]; }); }, season: function () { return seasonLine(S.status, Date.now()); }, history: function () { return S.manifest && S.manifest.files['history.json'] ? file('history.json') : null; }});
+        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P, ownerOrigin: CFG.ownerOrigin || '', run: function () { var m = S.manifest; return m ? ((m.league && m.league.id) || '') + ':' + m.season : ''; }, playback3d: function () { return Promise.all([loadOnce('link', 'assets/v3d/live3d.css'), import(new URL('assets/v3d/live3d.js', document.baseURI).href)]).then(function (a) { return a[1]; }); }, season: function () { return seasonLine(S.status, Date.now()); }, history: function () { return S.manifest && S.manifest.files['history.json'] ? file('history.json') : null; }});
         return [S.broadcast.node];
       });
     });

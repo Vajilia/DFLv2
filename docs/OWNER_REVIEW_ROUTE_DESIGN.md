@@ -1,4 +1,4 @@
-# Owner review route (design for review; nothing built)
+# Owner review route (built on disposable data after ChatGPT's approval, note 192016Z; not hosted)
 
 Purpose: while Jeph watches his private season, he can mark a moment ("this play looks wrong", "this game was great") and the mark is kept with its exact position, so fixes can be found later. Notes are private, never public, and never feed back into results.
 
@@ -19,3 +19,13 @@ Purpose: while Jeph watches his private season, he can mark a moment ("this play
 - A note never appears in the public tree, the site bundle, the status file or any log.
 - Wrong or missing token, other Host or Origin: refused; duplicates and overlapping writes are serialised; text is escaped on display.
 - A restore of the checkpoint restores the notes with the season.
+
+## As built (loopback prototype; ChatGPT's fourth option)
+- The owner page (`tools/owner_control.py serve --viewer-url URL --run LEAGUE:SEASON`) has an "Open the viewer" button that opens the viewer in a window of its own (`window.open`, a user action) and pairs with it: the owner page repeats a pairing request with a fresh nonce at the viewer's exact origin until the viewer answers.
+- The viewer carries a narrow, optional bridge (`site/assets/ownerbridge.js`), loaded only when the site's config names `ownerOrigin` (an ordinary viewer never loads it and has no button). At the button press it takes the last frame Watch Now actually displayed (`lastShown`, set after each `present`, not the live clock and not the saved position) and posts only `{v, run, gid, play|null, pos, mode live/behind/held/final, surface 2d/3d, id}` to the window that opened it, at the one configured origin. It has no token, note text, fetch, storage or pause capability (a test reads its source for that).
+- Both ends check origin and source window, the message schema and the pairing nonce; nothing else is accepted (tests post forged messages from the wrong origin or window). The owner page validates again and the server (`src/dflsite/owner_review.py`) validates the schema, the run and the game against the public schedule.
+- The owner page saves the mark at once as note (category other, no text) and answers the viewer `saved` only after the server's durable acknowledgement (line written, fsynced, directory fsynced); the viewer says "Saved." only then. Retrying the same mark id is a `duplicate`, never a second line. Detail the owner adds afterwards is a correction line that names the mark's id; nothing is edited.
+- Without pairing (opened by hand, refreshed viewer, a browser that cut the opener) the button shows a copyable position code (`dflmark1.` + base64url JSON); pasting it into the owner page saves the same way.
+- Notes are in `store/owner_control/review/notes.jsonl` (append-only). Not public, not in the public tree, not in any request the viewer makes, not in logs (tests).
+- The configured owner origin is in the site's public `config.js`, so the owner page's origin is discoverable; the page itself still needs the token. Hosting of the owner page on its own private origin is the access design, not made here.
+- Tests: `tests/test_owner_review.py` (11, logic), `tests/test_owner_mark_browser.py` (11, real browsers: held/behind/live/final modes, 3D, only-position fields, unpaired code and duplicate paste, refresh and re-pairing, forged messages, schema/run/schedule refusals, corrections and privacy, cross-origin and header isolation, ordinary viewer unaffected, game switch at the press). Mutation checks: recording the live clock, a wildcard target origin and accepting any sender each fail a test.
