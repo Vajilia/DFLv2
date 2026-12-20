@@ -77,3 +77,10 @@ Every surface on Watch now (the field, scoreboard, play text, other games' score
 - **News.** Watch now shows none. The home page's notices come from the release (`notices.json`) and follow broadcast progress as the rest of that release does.
 - **Gaps.** A pause in the page's own ticks longer than 2 s (sleep, a background tab, a dead connection) is a gap: the view waits where it was and continues in order, with a notice and Jump to live. If the data for the next moment has not arrived the view waits for it rather than jumping over it.
 - **Resume.** The page stores `{game, position}` in `localStorage` (not a cookie, never sent) at most every 5 s and on hide; a later visit that is 15 s or more behind live starts held there and offers "Resume where I left off" or "Jump to live".
+
+## Saved viewing position (v2)
+
+- The page saves its own position immediately when the viewer pauses, seeks, switches games, resumes, jumps to live or falls behind live, and on pagehide/visibility change, as well as every five seconds.
+- A saved position is scoped to one run and season (league id and season from the feed manifest, plus the schedule's year, window count and first game id). A fresh run that reuses game ids never inherits it. Version 1 entries are ignored.
+- An explicit pause is restored at any lag, including zero, before anything newer is fetched or drawn; a view that was running behind live is restored as running behind; a view that was at live is offered a resume only after an absence of 15 s or more.
+- Limit: the saved position is a local, per-browser convenience. Leaving Watch Now destroys the view and saves it; the Home and Schedule pages show whatever the public feed has released and are not masked by a local hold.

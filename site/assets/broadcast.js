@@ -91,13 +91,15 @@
       target = Math.min(target, l);
       var cap = selected ? coveredPos(selected) : Infinity;
       if (target > cap) target = Math.max(Math.min(vp, target), cap);        // the data for the next moment has not arrived: wait for it, never jump over it
+      var wasFollow = follow;
       follow = target >= l - .05;
       vp = target; lastLive = l;
+      if (wasFollow && !follow) storeSave();          // falling behind live (a gap, a stall) is remembered at once
     }
     function viewPos() { var l = livePos(); if (l === null) return null; return follow ? l : held !== null ? Math.min(held, l) : Math.min(vp === null ? l : vp, l); }
     function atLive() { return follow && held === null; }
     function setView(pos) { var l = livePos(); pos = Math.max(0, Math.min(pos, l)); if (held !== null) held = pos; vp = pos; follow = held === null && pos >= l - .05; }
-    function choose(gid) { selected = gid; lastLists = ''; render(); pollGame(gid); }
+    function choose(gid) { selected = gid; lastLists = ''; render(); pollGame(gid); storeSave(); }
     // A finished game counts as finished only when this VIEW has reached its end (a provable time from its released plays and end.json); otherwise it is still on the air for this viewer.
     function endPos(gid) {
       var w = windowFor(gid), g = games[gid];
@@ -229,20 +231,32 @@
         if (!which) render();
       }).catch(function (e) { if (!dead && !which && e.name !== 'AbortError') { error = e.status === 404 ? 'Waiting for the next released broadcast data.' : e.message; render(); } }).finally(function () { g.loading = false; });
     }
+    // A saved position belongs to one run and one season: the page's own run identity (league and season) plus the shape of the schedule it is looking at, so a fresh run that reuses game ids never inherits it.
+    function runKey() {
+      if (!schedule) return null;
+      var first = schedule.windows[0] && schedule.windows[0].games[0];
+      return [opts.run ? opts.run() : '', schedule.year, schedule.windows.length, first ? first.gid : ''].join('|');
+    }
     function storeSave() {
-      var v = viewPos();
-      if (v === null || !selected || dead) return;
-      try { localStorage.setItem(storeKey, JSON.stringify({v: 1, gid: selected, pos: Math.round(v * 10) / 10, held: held !== null})); } catch (e) { /* storage may be unavailable */ }
+      var v = viewPos(), rk = runKey();
+      if (v === null || !selected || dead || rk === null) return;
+      try { localStorage.setItem(storeKey, JSON.stringify({v: 2, run: rk, gid: selected, pos: Math.round(v * 10) / 10, held: held !== null, behind: held === null && !follow})); } catch (e) { /* storage may be unavailable */ }
     }
     function considerOffer() {
       offered = true;
       var saved = null, l = livePos();
       try { saved = JSON.parse(localStorage.getItem(storeKey) || 'null'); } catch (e) { saved = null; }
-      if (!saved || saved.v !== 1 || (opts.gid && opts.gid !== saved.gid) || !Number.isFinite(saved.pos) || !windowFor(saved.gid) || saved.pos > l || l - saved.pos < OFFER_MIN_S) return;
-      var w = windowFor(saved.gid);
+      if (!saved || saved.v !== 2 || saved.run !== runKey() || (opts.gid && opts.gid !== saved.gid) || !Number.isFinite(saved.pos) || !windowFor(saved.gid) || saved.pos > l + 3) return;      // a little ahead of the first clock sample is the same moment; far ahead is another run
+      saved.pos = Math.min(saved.pos, l);
+      var w = windowFor(saved.gid), lag = l - saved.pos;
       if (saved.pos < w.start_s) return;
-      selected = saved.gid; held = saved.pos; vp = saved.pos; follow = false; lastLists = '';
-      offerText.textContent = 'You stopped watching ' + duration(l - saved.pos) + ' before live. Pick up exactly where you left off, or jump to live.';
+      // an explicit pause comes back at any lag, even zero; a view that was running behind keeps running behind; a view that was at live is offered only after a real absence
+      if (!saved.held && !saved.behind && lag < OFFER_MIN_S) return;
+      selected = saved.gid; vp = saved.pos; follow = false; lastLists = '';
+      held = saved.behind ? null : saved.pos;
+      offerText.textContent = saved.held ? 'You paused your view ' + (lag < 1 ? 'at live' : duration(lag) + ' before live') + '. Resume from exactly there, or jump to live.' :
+        saved.behind ? 'You were watching ' + duration(lag) + ' behind live. It carries on from where you stopped; jump to live to skip ahead.' :
+        'You stopped watching ' + duration(lag) + ' before live. Pick up exactly where you left off, or jump to live.';
       offerBox.hidden = false;
     }
     function render() {
@@ -323,12 +337,12 @@
     var history = null;
     if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});
     view3d.onclick = function () { want3d = !want3d; note3d.hidden = true; try { localStorage.setItem(key3d, want3d ? '1' : '0'); } catch (e) { /* ignore */ } if (want3d && !mod3d) load3d(); destroyViewer(); render(); };
-    jump.onclick = liveBtn.onclick = function () { held = null; follow = true; vp = null; gapSeen = false; offerBox.hidden = true; pollGame(); render(); };
-    pause.onclick = function () { stepView(); if (held !== null) { held = null; follow = false; } else { held = viewPos(); vp = held; follow = false; } offerBox.hidden = true; render(); pollGame(); };
-    resumeBtn.onclick = function () { held = null; follow = false; offerBox.hidden = true; render(); pollGame(); };
+    jump.onclick = liveBtn.onclick = function () { held = null; follow = true; vp = null; gapSeen = false; offerBox.hidden = true; pollGame(); render(); storeSave(); };
+    pause.onclick = function () { stepView(); if (held !== null) { held = null; follow = false; } else { held = viewPos(); vp = held; follow = false; } offerBox.hidden = true; render(); pollGame(); storeSave(); };
+    resumeBtn.onclick = function () { held = null; follow = false; offerBox.hidden = true; render(); pollGame(); storeSave(); };
     rewind.oninput = function () {
       var w = windowFor(selected), g = games[selected]; if (!w || !g || !g.man) return;
-      stepView(); setView(w.start_s + g.man.delay_s + Math.min(+rewind.value, +rewind.max)); offerBox.hidden = true; render(); pollGame();
+      stepView(); setView(w.start_s + g.man.delay_s + Math.min(+rewind.value, +rewind.max)); offerBox.hidden = true; render(); pollGame(); storeSave();
     };
     async function pollOthers() {          // the other games on the air, for the score ticker (their released plays only, a few at a time)
       var pos = viewPos(), todo = [];

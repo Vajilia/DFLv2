@@ -310,6 +310,75 @@ class BroadcastPage(unittest.TestCase):
         self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
         self.assertEqual(self.errors,[])
 
+    def test_an_explicit_pause_survives_a_reload_at_any_lag_and_shows_nothing_later(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[4]
+        for lag in (0,5,14):
+            with self.subTest(lag=lag):
+                self.errors.clear()
+                self.move(a['t0']+.5+B.DELAY_S,'running',lease=600)
+                p=self.page(spy=True)
+                p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+                p.get_by_role('button',name='Pause my view',exact=True).click()
+                saved=json.loads(p.evaluate("localStorage.getItem(Object.keys(localStorage).find(function (k) { return k.indexOf('dfl.watch.v1') === 0; }))"))
+                # saved at the moment of pausing, not on the next timer or on leaving
+                self.assertTrue(saved['held'],saved)
+                self.assertEqual(saved['v'],2)
+                pos=saved['pos']
+                # the shared broadcast moves on past more results while this view is paused
+                self.move(a['t0']+.5+B.DELAY_S+lag,'running',lease=600)
+                p.reload()
+                p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+                p.wait_for_timeout(1200)
+                st=p.evaluate('DFL_VIEWER.broadcast().state()')
+                self.assertTrue(st['held'],'still held after the reload')
+                self.assertLessEqual(st['view'],pos+.15)
+                self.assertFalse(st['follow'])
+                shown=[x['ctx']['idx'] if x['ctx'] else x['play']['i'] for x in p.evaluate('window.__presented')]
+                self.assertTrue(all(i<=a['i'] for i in shown),('nothing later than the paused play was ever drawn',shown))
+                for k in range(a['i']+1,10):
+                    self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+                self.assertEqual(self.errors,[])
+                p.close()
+
+    def test_a_view_running_behind_live_stays_behind_after_a_reload(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[2]
+        self.move(a['t0']+.5+B.DELAY_S,'running',lease=600)
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        p.evaluate('window.__skip(6000)')           # the page slept for 6 s: it is now running behind the shared position
+        p.wait_for_function("!DFL_VIEWER.broadcast().state().follow",timeout=10000)
+        p.wait_for_timeout(300)
+        saved=json.loads(p.evaluate("localStorage.getItem(Object.keys(localStorage).find(function (k) { return k.indexOf('dfl.watch.v1') === 0; }))"))
+        self.move(a['t0']+.5+B.DELAY_S+6,'running',lease=600)          # the shared broadcast really did move on by those 6 s
+        p.reload()
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        p.wait_for_timeout(800)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertFalse(st['follow'],'it does not silently jump to live')
+        self.assertFalse(st['held'])
+        self.assertLessEqual(st['view'],saved['pos']+3)
+        self.assertEqual(self.errors,[])
+
+    def test_a_saved_position_from_another_run_or_schedule_is_ignored(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[4]
+        self.move(a['t0']+.5+B.DELAY_S,'paused')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        key=p.evaluate("Object.keys(localStorage).find(function (k) { return k.indexOf('dfl.watch.v1') === 0; })")
+        # the same game ids in a fresh run: a different run identity
+        p.evaluate("(function (k) { var v = JSON.parse(localStorage.getItem(k) || '{}'); v.v = 2; v.held = true; v.run = 'another-league:1|2000|1|x'; v.pos = 1; localStorage.setItem(k, JSON.stringify(v)); window.__noSave = true; })(%s)" % json.dumps(key))
+        # reload without letting the page overwrite the planted entry
+        p.evaluate("Object.defineProperty(Storage.prototype, 'setItem', {value: function () {}, configurable: true})")
+        p.reload()
+        p.wait_for_function('DFL_VIEWER.broadcast().state().position !== null')
+        p.wait_for_timeout(1500)
+        self.assertFalse(p.locator('.bc-offer:not([hidden])').count())
+        self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
+        self.assertEqual(self.errors,[])
+
     def test_a_long_gap_in_the_page_is_not_skipped_over(self):
         plays,_,length=B.timeline(self.game,960)
         a=plays[1]
