@@ -22,21 +22,33 @@
   function clockPosition(c, now) {
     return c.anchor_pos + (c.state === 'running' ? Math.max(0, Math.min(now, clockLimit(c)) - c.anchor_wall) : 0);
   }
+  var GAP_S = 2;                    // a pause in the page's own ticks longer than this (sleep, a background tab, a dead connection) is a gap, never skipped over
+  var SAVE_EVERY_MS = 5000, OFFER_MIN_S = 15;
   function create(opts) {
     var base = opts.base.replace(/\/?$/, '/'), root = node('section', null, 'broadcast');
     var title = node('h1', 'Watch now'), health = node('p', 'Connecting to the broadcast…', 'notice');
     health.setAttribute('role', 'status');
     var nowList = node('div', null, 'bc-games'), upcoming = node('div', null, 'bc-games'), doneList = node('div', null, 'bc-games');
     var stage = node('div', null, 'bc-stage'), message = node('p', 'Choose a game to watch.', 'notice');
-    var jump = node('button', 'Jump to live', 'pb-btn'), rewind = node('input');
+    var pause = node('button', 'Pause my view', 'pb-btn'), jump = node('button', 'Jump to live', 'pb-btn'), rewind = node('input');
+    pause.type = jump.type = 'button';
     rewind.type = 'range'; rewind.min = '0'; rewind.max = '0'; rewind.step = '0.1'; rewind.value = '0';
     rewind.setAttribute('aria-label', 'Broadcast position within this game');
-    var controls = node('div', null, 'bc-controls'); controls.append(rewind, jump);
+    var controls = node('div', null, 'bc-controls'); controls.append(pause, rewind, jump);
     var behind = node('span', '', 'muted'); controls.appendChild(behind);
-    root.append(title, health, node('h2', 'On now'), nowList, message, stage, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
+    var offerBox = node('div', null, 'bc-offer card'), offerText = node('p', '', 'muted'), resumeBtn = node('button', 'Resume where I left off', 'pb-btn'), liveBtn = node('button', 'Jump to live', 'pb-btn');
+    resumeBtn.type = liveBtn.type = 'button'; offerBox.append(offerText, resumeBtn, liveBtn); offerBox.hidden = true;
+    var gapNote = node('p', '', 'notice'); gapNote.hidden = true;
+    root.append(title, health, offerBox, node('h2', 'On now'), nowList, message, stage, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
     var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
     var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null;
-    var replayTime = null, lastLists = '', error = '', ticks = 0, ac = new AbortController();
+    var lastLists = '', error = '', ticks = 0, ac = new AbortController();
+    // ONE viewing position for everything on the page (the field, scores, ticker, facts, lists, final badges). Three states:
+    //   follow: the view IS the shared broadcast position;
+    //   held:   paused by the viewer at an absolute position (the league and the other viewers carry on);
+    //   neither: running behind live from vp at normal speed (after Resume, a rewind, or a gap). Never faster than 1x, never skipping.
+    var follow = true, held = null, vp = null, lastMono = null, lastLive = null, gapSeen = false, offered = false, saveTimer = 0;
+    var storeKey = 'dfl.watch.v1:' + base;
     function request(path) {
       return fetch(base + path, {cache: 'no-store', signal: ac.signal}).then(function (r) {
         if (!r.ok) { var e = new Error('Broadcast data unavailable (HTTP ' + r.status + ')'); e.status = r.status; throw e; }
@@ -44,13 +56,59 @@
       });
     }
     function serverNow() { return sampledServer + (performance.now() - sampledMono) / 1000; }
-    function position() { return clock ? clockPosition(clock, serverNow()) : null; }
+    function livePos() { return clock ? clockPosition(clock, serverNow()) : null; }
+    function position() { return livePos(); }
     function windowFor(gid) {
       var found = null;
       (schedule ? schedule.windows : []).forEach(function (w) { w.games.forEach(function (g) { if (g.gid === gid) found = w; }); });
       return found;
     }
-    function choose(gid) { selected = gid; replayTime = null; lastLists = ''; render(); pollGame(); }
+    // The furthest position the SELECTED game can be shown at with the segments already received: segment n holds the plays that start in [n*seg_s, (n+1)*seg_s).
+    function coveredPos(gid) {
+      var w = windowFor(gid), g = games[gid];
+      if (!w || !g || !g.man || !g.head || !g.loaded) return Infinity;
+      if (g.loaded >= g.man.segments && g.man.state === 'final') return Infinity;
+      return w.start_s + g.man.delay_s + g.loaded * g.man.seg_s - 0.001;
+    }
+    // Advance the view by the time that really passed: never more, never past live, never past what has been received. A long gap in this page's own ticks (sleep, a
+    // background tab, a dead connection) is a gap: the view waits where it was and carries on from there, in order.
+    function stepView() {
+      var l = livePos(), now = performance.now();
+      if (l === null) return;
+      var dt = lastMono === null ? 0 : (now - lastMono) / 1000, gap = dt > GAP_S, target;
+      lastMono = now;
+      if (vp === null) { vp = l; lastLive = l; return; }
+      if (held !== null) { vp = Math.min(held, l); lastLive = l; return; }
+      if (follow) {
+        target = l;
+        if (gap && lastLive !== null && l - lastLive > .5) { target = lastLive + .1; gapSeen = true; }
+      } else {
+        target = vp + (gap ? .1 : dt);
+        if (gap && l - vp > .5) gapSeen = true;
+      }
+      target = Math.min(target, l);
+      var cap = selected ? coveredPos(selected) : Infinity;
+      if (target > cap) target = Math.max(Math.min(vp, target), cap);        // the data for the next moment has not arrived: wait for it, never jump over it
+      follow = target >= l - .05;
+      vp = target; lastLive = l;
+    }
+    function viewPos() { var l = livePos(); if (l === null) return null; return follow ? l : held !== null ? Math.min(held, l) : Math.min(vp === null ? l : vp, l); }
+    function atLive() { return follow && held === null; }
+    function setView(pos) { var l = livePos(); pos = Math.max(0, Math.min(pos, l)); if (held !== null) held = pos; vp = pos; follow = held === null && pos >= l - .05; }
+    function choose(gid) { selected = gid; lastLists = ''; render(); pollGame(gid); }
+    // A finished game counts as finished only when this VIEW has reached its end (a provable time from its released plays and end.json); otherwise it is still on the air for this viewer.
+    function endPos(gid) {
+      var w = windowFor(gid), g = games[gid];
+      if (!w || !g || !g.man || !g.end || g.plays.length < g.end.plays || !g.end.plays) return null;
+      var last = g.plays[g.end.plays - 1];
+      return w.start_s + g.man.delay_s + last.t0 + last.dur;
+    }
+    function doneAt(gid, pos) {
+      if (!library.some(function (e) { return e.gid === gid; })) return false;
+      if (atLive()) return true;
+      var ep = endPos(gid);
+      return ep !== null && pos >= ep;
+    }
     function button(g, completed) {
       var text = g.away + ' at ' + g.home;
       if (completed) text += ' · ' + completed.final.away + '–' + completed.final.home + ' · Replay';
@@ -59,12 +117,13 @@
       return b;
     }
     function lists(pos) {
-      var key = selected + '|' + library.map(function (g) { return g.gid; }).join(',') + '|' + schedule.windows.map(function (w) {
+      var doneKey = library.filter(function (g) { return doneAt(g.gid, pos); }).map(function (g) { return g.gid; }).join(',');
+      var key = selected + '|' + doneKey + '|' + schedule.windows.map(function (w) {
         return w.start_s + ':' + w.slot_s + ':' + (pos >= w.start_s ? 1 : 0) + ':' + w.games.map(function (g) { return g.gid; }).join(',');
       }).join('|');
       if (key === lastLists) return;
       lastLists = key; nowList.textContent = ''; upcoming.textContent = ''; doneList.textContent = '';
-      var done = {}; library.forEach(function (g) { done[g.gid] = g; });
+      var done = {}; library.forEach(function (g) { if (doneAt(g.gid, pos)) done[g.gid] = g; });
       schedule.windows.forEach(function (w) {
         var list = pos < w.start_s ? upcoming : nowList;
         var available = w.games.filter(function (g) { return !done[g.gid]; });
@@ -75,6 +134,7 @@
         available.forEach(function (g) { group.appendChild(button(g)); }); list.appendChild(group);
       });
       library.slice().reverse().forEach(function (e) {
+        if (!done[e.gid]) return;
         var w = windowFor(e.gid), g = w && w.games.find(function (x) { return x.gid === e.gid; });
         if (g) doneList.appendChild(button(g, e));
       });
@@ -110,24 +170,39 @@
         library = r.data.games || []; lastLists = '';
       }).catch(function (e) { if (e.status !== 404) throw e; });
     }
+    // How many segments this view needs. At live: everything released. Behind live or paused: only up to the view's own position (a paused view fetches nothing newer,
+    // a running one fetches the next bucket just before it is needed), so a held browser never downloads results only to hide them.
+    function needSegs(gid) {
+      var w = windowFor(gid), g = games[gid], v = viewPos();
+      if (!w || !g || !g.man) return 0;
+      if (atLive()) return g.man.segments;
+      var tau = v - w.start_s - g.man.delay_s;
+      if (tau < 0) return 0;
+      var k = Math.floor(tau / g.man.seg_s) + 1;
+      if (held === null && tau % g.man.seg_s > g.man.seg_s - 2) k++;
+      return Math.min(k, g.man.segments);
+    }
     function pollGame(which) {
-      var gid = which || selected, w = windowFor(gid), pos = position();
+      var gid = which || selected, w = windowFor(gid), pos = viewPos();
       if (dead || !w || pos === null || pos < w.start_s) return Promise.resolve();
       var g = games[gid] || (games[gid] = {plays: [], loaded: 0}), path = 'live/' + slug(gid) + '/';
       if (g.loading) return Promise.resolve();
       g.loading = true;
-      return request(path + 'manifest.json').then(function (r) {
+      // a held view that already knows the game does not even re-read the manifest
+      var known = held !== null && g.man && g.head ? Promise.resolve() : request(path + 'manifest.json').then(function (r) {
         var m = r.data;
-        if (m.gid !== gid || !Number.isInteger(m.segments) || m.segments < 0 || m.segments > 20000 || m.speed !== 1 || !Number.isFinite(m.delay_s)) throw new Error('Unsupported live manifest');
+        if (m.gid !== gid || !Number.isInteger(m.segments) || m.segments < 0 || m.segments > 20000 || m.speed !== 1 || !Number.isFinite(m.delay_s) || !(m.seg_s > 0)) throw new Error('Unsupported live manifest');
         g.man = m;
         return g.head ? null : request(path + 'head.json').then(function (r) {
           if (r.data.gid !== gid || r.data.kind !== 'live-game' || r.data.format_version !== 1) throw new Error('Unsupported live header');
           g.head = r.data;
         });
-      }).then(async function () {
+      });
+      return known.then(async function () {
         // Bounded parallel reads, contiguous commits. Missing segments never cause a jump ahead.
-        while (!dead && g.loaded < g.man.segments) {
-          var count = Math.min(8, g.man.segments - g.loaded), jobs = [];
+        var want = needSegs(gid);
+        while (!dead && g.loaded < want) {
+          var count = Math.min(8, want - g.loaded), jobs = [];
           for (var i = 0; i < count; i++) jobs.push(request(path + 's' + String(g.loaded + i).padStart(4, '0') + '.json'));
           var chunks = await Promise.all(jobs);
           chunks.forEach(function (r) {
@@ -135,36 +210,56 @@
             g.plays = g.plays.concat(r.data.plays); g.loaded++;
           });
         }
-        if (g.man.state === 'final' && !g.end) g.end = (await request(path + 'end.json')).data;
+        // the ending is read only once every released segment is in, so a view that is still mid-game never asks for it
+        if (g.man.state === 'final' && !g.end && g.loaded >= g.man.segments) g.end = (await request(path + 'end.json')).data;
         if (!which) render();
       }).catch(function (e) { if (!dead && !which && e.name !== 'AbortError') { error = e.status === 404 ? 'Waiting for the next released broadcast data.' : e.message; render(); } }).finally(function () { g.loading = false; });
     }
+    function storeSave() {
+      var v = viewPos();
+      if (v === null || !selected || dead) return;
+      try { localStorage.setItem(storeKey, JSON.stringify({v: 1, gid: selected, pos: Math.round(v * 10) / 10, held: held !== null})); } catch (e) { /* storage may be unavailable */ }
+    }
+    function considerOffer() {
+      offered = true;
+      var saved = null, l = livePos();
+      try { saved = JSON.parse(localStorage.getItem(storeKey) || 'null'); } catch (e) { saved = null; }
+      if (!saved || saved.v !== 1 || (opts.gid && opts.gid !== saved.gid) || !Number.isFinite(saved.pos) || !windowFor(saved.gid) || saved.pos > l || l - saved.pos < OFFER_MIN_S) return;
+      var w = windowFor(saved.gid);
+      if (saved.pos < w.start_s) return;
+      selected = saved.gid; held = saved.pos; vp = saved.pos; follow = false; lastLists = '';
+      offerText.textContent = 'You stopped watching ' + duration(l - saved.pos) + ' before live. Pick up exactly where you left off, or jump to live.';
+      offerBox.hidden = false;
+    }
     function render() {
       if (dead) return;
-      var pos = position();
-      if (pos === null || !schedule) { health.textContent = error || 'Connecting to the broadcast…'; return; }
+      stepView();
+      var live = livePos(), pos = viewPos();
+      if (live === null || !schedule) { health.textContent = error || 'Connecting to the broadcast…'; return; }
       var frozen = clock.state === 'paused' || serverNow() >= clockLimit(clock);
       var sl = opts.season && opts.season(), word = sl && (sl.kind === 'complete' ? 'Season complete' : sl.kind === 'finishing' ? 'Season finishing' : null);
-      health.textContent = sl && sl.kind === 'unavailable' ? sl.text + ' · season clock ' + duration(pos) + (error ? ' · ' + error : '') :
-        (word || (frozen ? 'Broadcast paused' : 'Broadcast running')) + ' · season clock ' + duration(pos) + (error ? ' · ' + error : '');
+      health.textContent = sl && sl.kind === 'unavailable' ? sl.text + ' · season clock ' + duration(live) + (error ? ' · ' + error : '') :
+        (word || (frozen ? 'Broadcast paused' : 'Broadcast running')) + ' · season clock ' + duration(live) + (error ? ' · ' + error : '');
+      gapNote.hidden = !gapSeen || atLive();
+      if (!gapNote.hidden) gapNote.textContent = 'Playback paused while this page was away or offline; it carries on from where you stopped, in order. Jump to live to skip ahead.';
       lists(pos);
       root.querySelectorAll('[data-start]').forEach(function (e) { e.textContent = 'Kickoff in ' + duration(+e.dataset.start - pos); });
       if (!selected) {
-        var active = schedule.windows.find(function (w) { return w.start_s <= pos && w.games.some(function (g) { return !library.some(function (e) { return e.gid === g.gid; }); }); });
+        var active = schedule.windows.find(function (w) { return w.start_s <= pos && w.games.some(function (g) { return !doneAt(g.gid, pos); }); });
         if (active) { selected = active.games[0].gid; lastLists = ''; }
       }
       var w = windowFor(selected), g = games[selected];
       controls.hidden = true;
       if (!w) { message.textContent = 'Choose a game to watch.'; return; }
       if (pos < w.start_s) { if (viewer) destroyViewer(); message.textContent = 'Kickoff in ' + duration(w.start_s - pos); return; }
-      if (!g || !g.man || !g.head) { message.textContent = 'Waiting for released broadcast data…'; return; }
-      var liveTau = Math.max(0, pos - w.start_s - g.man.delay_s), tau = replayTime === null ? liveTau : Math.min(replayTime, liveTau);
+      if (!g || !g.man || !g.head) { if (viewer && viewerGid !== selected) destroyViewer(); message.textContent = 'Waiting for released broadcast data…'; return; }
+      var liveTau = Math.max(0, live - w.start_s - g.man.delay_s), tau = pos - w.start_s - g.man.delay_s;
       var idx = -1;
-      g.plays.forEach(function (p, i) { if (p.t0 <= tau) idx = i; });
-      if (idx < 0) { message.textContent = 'Kickoff coverage is starting…'; return; }
+      if (tau >= 0) g.plays.forEach(function (p, i) { if (p.t0 <= tau) idx = i; });
+      if (idx < 0) { if (viewer) destroyViewer(); message.textContent = 'Kickoff coverage is starting…'; return; }       // before the first snap: the pregame, never play zero
       var play = g.plays[idx], elapsed = tau - play.t0;
       var ended = g.end && idx + 1 === g.end.plays && tau >= play.t0 + play.dur;
-      if (ended && replayTime === null) {
+      if (ended) {
         message.textContent = 'Final · broadcast complete. Watch the replay at your own pace.';
         if (viewerGid !== selected || viewerMode !== 'replay') {
           destroyViewer(); viewerGid = selected; viewerMode = 'replay';
@@ -172,11 +267,15 @@
           viewer = opts.playback.create({entry: {gid: selected}, load: function () { return request('replays/' + g.end.replay).then(function (r) { return r.data; }); }});
           stage.appendChild(viewer.node);
         }
+        controls.hidden = false; rewind.max = liveTau; rewind.value = liveTau; pause.hidden = true; behind.textContent = atLive() ? 'At live' : duration(Math.max(0, live - pos)) + ' behind live';
         return;
       }
-      message.textContent = frozen ? 'Broadcast paused · playback will resume automatically.' : replayTime === null ? 'Live · synchronized with the broadcast' : 'Watching earlier coverage';
-      controls.hidden = false; rewind.max = liveTau; rewind.value = tau;
-      behind.textContent = replayTime === null ? 'At live' : duration(liveTau - tau) + ' behind live';
+      pause.hidden = false;
+      var away = Math.max(0, live - pos);
+      message.textContent = held !== null ? 'Paused for you · the broadcast itself carries on' + (frozen ? ' (and is paused for everyone right now)' : '') + '.' : frozen ? 'Broadcast paused · playback will resume automatically.' : atLive() ? 'Live · synchronized with the broadcast' : 'Watching earlier coverage';
+      pause.textContent = held !== null ? 'Resume from here' : 'Pause my view';
+      controls.hidden = false; rewind.max = liveTau; rewind.value = Math.min(tau, liveTau);
+      behind.textContent = atLive() ? 'At live' : duration(away) + ' behind live';
       if (viewerGid !== selected || viewerMode !== 'live') {
         destroyViewer(); viewerGid = selected; viewerMode = 'live';
         var waiting = {i: -1, kind: 'coverage', text: 'Coverage starting', score: {away: 0, home: 0}, period: 1, clock: 900, trace: null};
@@ -184,29 +283,37 @@
         viewer = opts.playback.create({entry: {gid: selected}, live: true, load: function () { return head; }});
         stage.appendChild(viewer.node);
       }
-      var shown = play;
-      if (play.trace && elapsed < play.trace.t_end) shown = Object.assign({}, play, {text: 'Play in progress.'});
-      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0}, {plays: g.plays, idx: idx});
-      tickers(pos, w, viewerMode === 'live' ? replayTime : null);
+      if (viewer.state && !viewer.state().loaded) return;      // the renderer is still starting: nothing is on screen yet, so nothing is marked as shown
+      // What the renderer may see: this play (its result masked until its movement is over), the plays before it, and nothing later.
+      var prev = idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0};
+      var inProgress = !!(play.trace && elapsed < play.trace.t_end);
+      var shown = inProgress ? Object.assign({}, play, {kind: 'snap', text: 'Play in progress.', score: prev}) : play;
+      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, {plays: g.plays.slice(0, idx).concat([shown]), idx: idx});
+      tickers(pos, w);
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }
     // Tickers inside the viewer: other games on now (clickable; each at its own broadcast time) and a rotating line of history for the two clubs on screen.
-    function tickers(pos, w, rewound) {
+    // Everything is evaluated at the VIEW position. The history facts have no provable as-of time, so they show only at live.
+    function tickers(pos, w) {
       if (!viewer || !viewer.setTickers || !window.DFLStage) return;
-      var done = {}; library.forEach(function (e) { done[e.gid] = true; });
+      var done = {}; library.forEach(function (e) { if (doneAt(e.gid, pos)) done[e.gid] = true; });
       var scores = window.DFLStage.liveTicker(schedule, games, done, pos, selected);
       var g0 = w && w.games.find(function (x) { return x.gid === selected; });
-      viewer.setTickers({scores: scores, facts: g0 && history ? window.DFLStage.historyFacts(history, g0.away, g0.home, 4) : [], onPick: choose});
+      viewer.setTickers({scores: scores, facts: atLive() && g0 && history ? window.DFLStage.historyFacts(history, g0.away, g0.home, 4) : [], onPick: choose});
     }
     var history = null;
     if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});
-    jump.onclick = function () { replayTime = null; render(); };
-    rewind.oninput = function () { replayTime = +rewind.value; render(); };
+    jump.onclick = liveBtn.onclick = function () { held = null; follow = true; vp = null; gapSeen = false; offerBox.hidden = true; pollGame(); render(); };
+    pause.onclick = function () { stepView(); if (held !== null) { held = null; follow = false; } else { held = viewPos(); vp = held; follow = false; } offerBox.hidden = true; render(); pollGame(); };
+    resumeBtn.onclick = function () { held = null; follow = false; offerBox.hidden = true; render(); pollGame(); };
+    rewind.oninput = function () {
+      var w = windowFor(selected), g = games[selected]; if (!w || !g || !g.man) return;
+      stepView(); setView(w.start_s + g.man.delay_s + Math.min(+rewind.value, +rewind.max)); offerBox.hidden = true; render(); pollGame();
+    };
     async function pollOthers() {          // the other games on the air, for the score ticker (their released plays only, a few at a time)
-      var pos = position(), todo = [];
+      var pos = viewPos(), todo = [];
       if (pos === null || !schedule) return;
-      var done = {}; library.forEach(function (e) { done[e.gid] = true; });
-      schedule.windows.forEach(function (w) { if (pos >= w.start_s) w.games.forEach(function (g) { if (g.gid !== selected && !done[g.gid]) todo.push(g.gid); }); });
+      schedule.windows.forEach(function (w) { if (pos >= w.start_s) w.games.forEach(function (g) { if (g.gid !== selected && !doneAt(g.gid, pos)) todo.push(g.gid); }); });
       for (var i = 0; i < Math.min(todo.length, 16) && !dead; i++) await pollGame(todo[i]);
     }
     async function poll() {
@@ -215,15 +322,20 @@
       try {
         if (!clock || ticks % 2 === 0) await loadClock();
         if (!schedule || ticks % 15 === 0) { await loadSchedule(); await loadLibrary(); }
+        if (!offered && schedule && clock) considerOffer();
         error = ''; render(); await pollGame();
         if (ticks % 5 === 2) await pollOthers();
       } catch (e) { if (!dead && e.name !== 'AbortError') { error = e.message; render(); } }
       finally { ticks++; busy = false; }
     }
     var timer = setInterval(poll, 1000), paint = setInterval(render, 100);
+    saveTimer = setInterval(storeSave, SAVE_EVERY_MS);
+    function onHide() { storeSave(); }
+    window.addEventListener('pagehide', onHide); document.addEventListener('visibilitychange', onHide);
     poll();
-    return {node: root, destroy: function () { dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); destroyViewer(); },
-      state: function () { return {position: position(), selected: selected, play: root.dataset.play, paused: !!clock && (clock.state === 'paused' || serverNow() >= clockLimit(clock))}; }};
+    return {node: root, destroy: function () { storeSave(); dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); clearInterval(saveTimer); window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide); destroyViewer(); },
+      state: function () { return {position: livePos(), view: viewPos(), selected: selected, play: root.dataset.play, held: held !== null, follow: follow,
+        paused: !!clock && (clock.state === 'paused' || serverNow() >= clockLimit(clock))}; }};
   }
   window.DFLBroadcast = {create: create, clockPosition: clockPosition};
 })();

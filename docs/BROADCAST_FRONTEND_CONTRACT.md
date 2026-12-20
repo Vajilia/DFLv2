@@ -63,3 +63,17 @@ This is buffered full-play publication, not zero-peeking: network inspection can
 **Pause and hold.** `clock.json` pauses for three reasons the client cannot tell apart and need not: an owner pause, a daemon outage (lease), and a builder that is behind (`ready_until`). Keep the existing "Broadcast paused" wording.
 
 **Limits unchanged and stated again:** whole-play segments allow network peeking at the current play and the plays in its release bucket; HTTP Date has one-second resolution; the 390 px `team/ALA` overflow in `test_site_static.py` is an existing frontend issue and is not touched here.
+
+## One viewing position (Watch now, added after the first private review)
+
+Every surface on Watch now (the field, scoreboard, play text, other games' scores, the games lists and final badges, and the history line) is computed from ONE number, the **view position**, never from per-game state.
+
+- `follow`: the view is the shared broadcast position. `held`: the viewer paused at an absolute position (the league and other viewers carry on; the page says so, and says separately if the broadcast itself is paused). Otherwise the view runs at normal speed behind live from where it was (after Resume, a rewind, or a gap). It never runs faster than real time.
+- Each game's own time is derived from the view position (`pos - window.start_s - delay_s`); before kickoff the page shows the pregame, never play zero. Switching games keeps the view position.
+- A game counts as finished for the view only when the view has reached its provable end (all its plays and `end.json` are in and `window.start_s + delay_s + last.t0 + last.dur <= view`); the replay index alone is not proof. A finished game's score appears nowhere until then. The full replay is fetched only after that.
+- **Fetching.** At live the page reads every released segment. A paused or behind-live view reads only the segments its own position needs (a running one the next bucket just before it is needed) and does not read `end.json` or the manifest again while paused, so a paused browser never downloads results only to hide them. Segment n holds plays that start in `[n*seg_s,(n+1)*seg_s)`; the server releases segment n when the broadcast is `n*seg_s` seconds into the game, i.e. up to `delay_s + seg_s` seconds ahead of what a live view shows. Local masking covers that margin; it is not secrecy.
+- **Masking.** The renderer receives only the plays up to and including the one on screen. While a traced play is moving, its text, kind and score are masked ("Play in progress.", kind `snap`, the previous score).
+- **History facts** (`history.json`) have no provable as-of time, so they show only at live.
+- **News.** Watch now shows none. The home page's notices come from the release (`notices.json`) and follow broadcast progress as the rest of that release does.
+- **Gaps.** A pause in the page's own ticks longer than 2 s (sleep, a background tab, a dead connection) is a gap: the view waits where it was and continues in order, with a notice and Jump to live. If the data for the next moment has not arrived the view waits for it rather than jumping over it.
+- **Resume.** The page stores `{game, position}` in `localStorage` (not a cookie, never sent) at most every 5 s and on hide; a later visit that is 15 s or more behind live starts held there and offers "Resume where I left off" or "Jump to live".

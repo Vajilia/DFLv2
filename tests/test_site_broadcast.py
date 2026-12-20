@@ -113,8 +113,25 @@ class BroadcastPage(unittest.TestCase):
         self.bc.clock._write(st,'test-position',now)
         self.bc.tick(now)
 
-    def page(self, width=1000, skew=0):
+    SPY = '''
+      (function () {
+        window.__presented = []; window.__seq = [];
+        var real; Object.defineProperty(window, 'DFLPlayback', {configurable: true, get: function () { return real; }, set: function (v) {
+          real = Object.assign({}, v, {create: function (o) {
+            var h = v.create(o), pr = h.present;
+            h.present = function (play, sec, prev, ctx) { window.__presented.push({live: !!o.live, play: JSON.parse(JSON.stringify(play)), prev: prev, ctx: ctx ? JSON.parse(JSON.stringify(ctx)) : null}); return pr.apply(h, arguments); };
+            return h;
+          }});
+        }});
+        setInterval(function () { var b = document.querySelector('.broadcast'); if (b && b.dataset.play !== undefined && b.dataset.play !== '') { var l = window.__seq; if (l[l.length - 1] !== b.dataset.gid + ':' + b.dataset.play) l.push(b.dataset.gid + ':' + b.dataset.play); } }, 50);
+        var skip = 0, real0 = performance.now.bind(performance); window.__skip = function (ms) { skip += ms; }; performance.now = function () { return real0() + skip; };
+      })();
+    '''
+
+    def page(self, width=1000, skew=0, spy=False):
         p=self.browser.new_page(viewport={'width':width,'height':900})
+        if spy:
+            p.add_init_script(self.SPY)
         if skew:
             p.add_init_script('Date.now = () => %d;' % skew)
         p.on('pageerror',lambda e:self.errors.append(str(e)))
@@ -159,6 +176,184 @@ class BroadcastPage(unittest.TestCase):
         self.assertTrue(line(st('complete', runner='error')).startswith('The broadcast publisher stopped'))
         self.assertTrue(line(st('complete')).startswith('Season complete'))
         self.assertEqual(self.errors,[])
+
+    # ---- one viewing position: pause, resume, switching, release safety, gaps and connection loss ---------------------------------------------------------------------------
+
+    def release_bound(self, pos, start=0):
+        """The plays the server may have published at broadcast position `pos`: those that start before the end of the last released segment."""
+        return (int((pos - start) // B.SEG_S) + 1) * B.SEG_S
+
+    def test_a_paused_view_pins_every_surface_and_fetches_nothing_new(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[5]
+        pos=a['t0']+.5+B.DELAY_S
+        self.move(pos,'running')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        held=p.evaluate('DFL_VIEWER.broadcast().state().view')
+        mark=len(self.requests)
+        # the broadcast moves on past a score and past the end of both games while this view is paused
+        self.move(length+B.DELAY_S+4,'running')
+        p.wait_for_timeout(3500)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['held'])
+        self.assertAlmostEqual(st['view'],held,places=1)
+        self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),str(a['i']))
+        later=[r for r in self.requests[mark:] if '/broadcast/live/' in r or '/broadcast/replays/' in r]
+        self.assertFalse([r for r in later if r.endswith('end.json') or '/replays/' in r],later)
+        segs=[int(r.rsplit('/s',1)[1][:4]) for r in later if r.rsplit('/',1)[1].startswith('s') and r.endswith('.json')]
+        self.assertTrue(all(n<=int((held-self.window_start())//B.SEG_S) for n in segs),('a held view asks only for what its own position needs',segs))
+        # no other game's result, no completed list entry and no final score for a game this view has not finished
+        text=p.inner_text('.broadcast')
+        self.assertNotIn('Replay',text)
+        self.assertNotIn('Final',p.inner_text('.broadcast > .notice:not([role=status])'))
+        self.assertFalse(p.locator('.bc-game', has_text='Replay').count())
+        for k in range(a['i']+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,text)
+        # the renderer was only ever given plays up to the one on screen, with the unfinished play's result and score masked
+        for rec in p.evaluate('window.__presented'):
+            if not rec['live'] or not rec['ctx']:
+                continue
+            ctx=rec['ctx']
+            self.assertEqual(len(ctx['plays']),ctx['idx']+1)
+            self.assertEqual(ctx['plays'][-1]['i'],rec['play']['i'])
+            if rec['play']['trace'] and rec['play']['text']=='Play in progress.':
+                self.assertEqual(rec['play']['score'],rec['prev'])
+                self.assertEqual(rec['play']['kind'],'snap')
+        # resume carries on from the same play, in order
+        p.get_by_role('button',name='Resume from here',exact=True).click()
+        p.wait_for_function("DFL_VIEWER.broadcast().state().view > %f" % (held+1.2),timeout=8000)
+        p.wait_for_timeout(200)
+        seq=[x for x in p.evaluate('window.__seq')]
+        nums=[int(x.rsplit(':',1)[1]) for x in seq]
+        self.assertEqual(nums,list(range(nums[0],nums[-1]+1)),('no play skipped or repeated',seq))
+        self.assertFalse(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
+        p.get_by_role('button',name='Jump to live',exact=True).click()
+        self.assertIn('At live',p.locator('.bc-controls').inner_text())
+        self.assertEqual(self.errors,[])
+
+    def window_start(self):
+        return B.get(os.path.join(self.public,'broadcast','schedule.json'))['windows'][0]['start_s']
+
+    def test_switching_games_while_paused_keeps_the_position(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[6]
+        self.move(a['t0']+.5+B.DELAY_S,'running')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        held=p.evaluate('DFL_VIEWER.broadcast().state().view')
+        self.move(length+B.DELAY_S+4,'running')
+        p.locator('.bc-game[data-gid="S901/reg:w01:g02"]').click()
+        p.wait_for_function("document.querySelector('.broadcast').dataset.gid === 'S901/reg:w01:g02'",timeout=10000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['held'])
+        self.assertAlmostEqual(st['view'],held,places=1)
+        self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),str(a['i']),'the other game is shown at the same position, not at live')
+        p.locator('.bc-game[data-gid="S901/reg:w01:g01"]').click()
+        p.wait_for_function("document.querySelector('.broadcast').dataset.gid === 'S901/reg:w01:g01'",timeout=10000)
+        self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),str(a['i']))
+        for k in range(a['i']+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+        self.assertEqual(self.errors,[])
+
+    def test_nothing_is_published_or_requested_ahead_of_the_release_boundary(self):
+        plays,_,length=B.timeline(self.game,960)
+        pos=plays[3]['t0']+1+B.DELAY_S
+        self.move(pos,'paused')
+        seen=[]
+        p=self.page(spy=True)
+        p.on('response',lambda r:seen.append((r.url,r.status)) if '/broadcast/live/' in r.url or '/broadcast/replays/' in r.url else None)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % plays[3]['i'],timeout=15000)
+        p.wait_for_timeout(1500)
+        bound=self.release_bound(pos)
+        for url,status in seen:
+            name=url.rsplit('/',1)[1]
+            self.assertNotIn(name,('end.json',),url)
+            self.assertNotIn('/replays/',url)
+            if name.startswith('s') and status==200:
+                body=json.loads(urlopen(url).read())
+                self.assertTrue(all(q['t0']<bound for q in body['plays']),(url,bound))
+        # a future-result mutation beyond the release boundary never reaches the client
+        marker=[q for q in plays if q['t0']>=bound]
+        self.assertTrue(marker)
+        for url,status in seen:
+            if status==200:
+                body=urlopen(url).read().decode()
+                for q in marker:
+                    self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % q['i'],body,url)
+        # and inside the bucket the page masks what the clock has not reached
+        for k in range(plays[3]['i']+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+        self.assertEqual(self.errors,[])
+
+    def test_a_reload_offers_the_place_the_viewer_left_and_resumes_in_order(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[5]
+        self.move(a['t0']+.5+B.DELAY_S,'running')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        self.move(plays[9]['t0']+B.DELAY_S+1,'running')
+        p.evaluate('window.dispatchEvent(new Event("pagehide"))')
+        p.reload()
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        self.assertIn('before live',p.locator('.bc-offer').inner_text())
+        self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().held'),'until the viewer chooses, the view stays where it was left')
+        p.get_by_role('button',name='Resume where I left off',exact=True).click()
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play !== undefined && document.querySelector('.broadcast').dataset.play !== ''",timeout=10000)
+        shown=int(p.locator('.broadcast').get_attribute('data-play'))
+        self.assertLessEqual(shown,a['i']+1)
+        self.assertFalse(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
+        p.get_by_role('button',name='Jump to live',exact=True).click()
+        self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
+        self.assertEqual(self.errors,[])
+
+    def test_a_long_gap_in_the_page_is_not_skipped_over(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[1]
+        self.move(a['t0']+1+B.DELAY_S,'running',lease=600)
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        before=p.evaluate('DFL_VIEWER.broadcast().state().view')
+        p.evaluate('window.__skip(25000)')          # the tab slept for 25 s: the shared position moved on by 25 s
+        p.wait_for_timeout(700)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertLess(st['view'],before+3,'the view waited where it was instead of jumping 25 s ahead')
+        self.assertFalse(st['follow'])
+        self.assertTrue(p.locator('.broadcast > .notice:not([role=status])').first.is_visible())
+        self.assertIn('behind live',p.locator('.bc-controls').inner_text())
+        p.wait_for_function("DFL_VIEWER.broadcast().state().view > %f" % (before+1.5),timeout=10000)
+        p.wait_for_timeout(200)
+        nums=[int(x.rsplit(':',1)[1]) for x in p.evaluate('window.__seq')]
+        self.assertEqual(nums,list(range(nums[0],nums[-1]+1)),('ordered, nothing skipped',nums))
+        p.get_by_role('button',name='Jump to live',exact=True).click()
+        self.assertIn('At live',p.locator('.bc-controls').inner_text())
+        self.assertEqual(self.errors,[])
+
+    def test_connection_loss_stalls_the_view_and_recovers_in_order(self):
+        plays,_,length=B.timeline(self.game,960)
+        self.move(plays[0]['t0']+.5+B.DELAY_S,'running',lease=600)
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '0'",timeout=15000)
+        blocked={'on':True}
+        def route(r):
+            if blocked['on'] and '/live/' in r.request.url and '/s0' in r.request.url:
+                r.abort()
+            else:
+                r.continue_()
+        p.route('**/broadcast/live/**',route)
+        # the broadcast carries on 40 s while the segments cannot be read
+        self.move(plays[8]['t0']+1+B.DELAY_S,'running',lease=600)
+        p.wait_for_timeout(3500)
+        stalled=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertLess(int(stalled['play']),5,'the view waits for the data instead of jumping over it')
+        blocked['on']=False
+        p.wait_for_function("Number(document.querySelector('.broadcast').dataset.play) >= 6",timeout=40000)
+        p.wait_for_timeout(200)
+        nums=[int(x.rsplit(':',1)[1]) for x in p.evaluate('window.__seq')]
+        self.assertEqual(nums,list(range(nums[0],nums[-1]+1)),('ordered, nothing skipped',nums))
+        self.assertEqual([e for e in self.errors if 'Failed to fetch' not in e],[])
 
     def test_late_join_refresh_and_clock_skew_share_the_same_play(self):
         plays,_,_=B.timeline(self.game,960)
