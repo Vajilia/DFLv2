@@ -15,7 +15,7 @@ What a checkpoint holds: set/ (the recovery set: public, store with the owner's 
 site configuration, if given), and CHECKPOINT.json: the completion records' digests, the clock record, the notes' digest and count, counts of what the public folder holds, the league digest,
 the revision and tool digests that made it, and the measured files, bytes and inodes.
 
-What restore does: verifies the whole checkpoint again (every byte) BEFORE writing anything; restores into DEST with real copies (never hard links); proves the restored bytes equal the
+What restore does: DEST gets root/ (league and the private store) and public/ side by side (a public folder inside the private root is refused by the daemon); verifies the whole checkpoint again (every byte) BEFORE writing anything; restores into DEST with real copies (never hard links); proves the restored bytes equal the
 checkpoint's, independently of the tools that wrote them, and the position, the histories, the notes, the playback, the completion and the absence of a successor; only then adds an empty
 store/PAUSE, so that whatever is started later on DEST stays paused until an operator resumes it on purpose (the owner's page cannot lift a pause it did not make). Nothing is started.
 """
@@ -293,22 +293,23 @@ def check(dest, cp, expect_pause=False):
     def add(name, ok, detail=""):
         res.append({"name": name, "ok": bool(ok), "detail": detail})
     allowed_extra = {"PAUSE"} if expect_pause else set()
+    where = {"public": os.path.join(dest, "public"), "store": os.path.join(dest, "root", "store"), "league": os.path.join(dest, "root", "league")}
     for part, src in (("public", os.path.join(sdir, "public", PBK.FILES)), ("store", os.path.join(sdir, "store", PBK.FILES))):
-        want, got = tree_digests(src), tree_digests(os.path.join(dest, part))
+        want, got = tree_digests(src), tree_digests(where[part])
         extra = sorted(k for k in got if k not in want and not (part == "store" and k in allowed_extra))
         missing = sorted(k for k in want if k not in got)
         changed = sorted(k for k in want if k in got and want[k] != got[k])
         add("bytes: %s equal the checkpoint's (%d files)" % (part, len(want)), not (extra or missing or changed),
             "extra %s, missing %s, changed %s" % (extra[:3], missing[:3], changed[:3]) if (extra or missing or changed) else "")
-    ld = league_digest(os.path.join(dest, "league", "league.db"))
+    ld = league_digest(os.path.join(where["league"], "league.db"))
     add("league digest equals the checkpoint's", ld == doc["league"] and "error" not in ld, str(ld)[:160] if ld != doc["league"] else "")
-    multi = [rel for top in ("public", "store", "league") for rel, p in walk(os.path.join(dest, top)) if os.lstat(p).st_nlink > 1]
+    multi = [rel for top in ("public", "store", "league") for rel, p in walk(where[top]) if os.lstat(p).st_nlink > 1]
     add("no file shares an inode with another (no hard links)", not multi, str(multi[:3]))
-    links = [os.path.join(d, n) for top in ("public", "store", "league") for d, ds, fs in os.walk(os.path.join(dest, top)) for n in ds + fs if os.path.islink(os.path.join(d, n))]
+    links = [os.path.join(d, n) for top in ("public", "store", "league") for d, ds, fs in os.walk(where[top]) for n in ds + fs if os.path.islink(os.path.join(d, n))]
     add("no symbolic links", not links, str(links[:3]))
-    sec = [rel for top in ("public", "store", "league") for rel, _ in walk(os.path.join(dest, top)) if SECRET.search(rel)]
+    sec = [rel for top in ("public", "store", "league") for rel, _ in walk(where[top]) if SECRET.search(rel)]
     add("no credential-looking file", not sec, str(sec[:3]))
-    store, public = os.path.join(dest, "store"), os.path.join(dest, "public")
+    store, public = where["store"], where["public"]
     add("no service is running on it (daemon lock free, no pid files)", lock_free(os.path.join(store, "daemon.lock")) and not [r for r, _ in walk(store) if r.endswith(".pid")])
     try:
         clock = jload(os.path.join(store, "clock.json"))
@@ -332,28 +333,39 @@ def check(dest, cp, expect_pause=False):
     return res
 
 
+def relayout(dest):
+    """RS.restore puts league, store and public side by side in one folder; the daemon refuses a public folder INSIDE the private root, so the public folder moves out beside it."""
+    os.rename(os.path.join(dest, "root", "public"), os.path.join(dest, "public"))
+    _fsync_dir(dest)
+    _fsync_dir(os.path.join(dest, "root"))
+
+
 def restore(cp, dest):
     cp, dest = os.path.abspath(cp), os.path.abspath(dest)
     t0 = time.time()
     v = verify(cp, deep=True)
     if not v["ok"]:
         return {"ok": False, "stage": "verify checkpoint", "problems": v["problems"]}
-    r = RS.restore(os.path.join(cp, "set"), dest)
+    if os.path.exists(dest) and (not os.path.isdir(dest) or os.listdir(dest)):
+        return {"ok": False, "stage": "destination", "problems": ["%s exists and is not empty" % dest]}
+    os.makedirs(dest, exist_ok=True)
+    r = RS.restore(os.path.join(cp, "set"), os.path.join(dest, "root"))
     if not r.get("ok"):
         return {"ok": False, "stage": "restore set: " + str(r.get("stage")), "problems": r.get("problems")}
+    relayout(dest)
     before = check(dest, cp, expect_pause=False)
     if not all(c["ok"] for c in before):
         return {"ok": False, "stage": "check before any pause is added", "checks": before, "dest": dest}
-    p = os.path.join(dest, "store", "PAUSE")
+    p = os.path.join(dest, "root", "store", "PAUSE")
     with open(p, "w") as f:
         f.flush()
         os.fsync(f.fileno())
-    _fsync_dir(os.path.join(dest, "store"))
+    _fsync_dir(os.path.join(dest, "root", "store"))
     after = check(dest, cp, expect_pause=True)
     doc = jload(os.path.join(cp, DESCRIPTOR))
     rec = {"format": "dfl-checkpoint-restore", "restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "from": cp, "checkpoint_created_at": doc["created_at"],
-           "checkpoint_descriptor_sha256": sha(os.path.join(cp, DESCRIPTOR)), "added": ["store/PAUSE (empty): the restored broadcast stays paused until an operator resumes it"],
-           "started": [], "measured": measure(dest), "seconds": round(time.time() - t0, 1), "checks": after}
+           "checkpoint_descriptor_sha256": sha(os.path.join(cp, DESCRIPTOR)), "added": ["root/store/PAUSE (empty): the restored broadcast stays paused until an operator resumes it"],
+           "started": [], "measured": measure(dest), "layout": "DEST/root/{league,store} and DEST/public: the daemon refuses a public folder inside the private root", "seconds": round(time.time() - t0, 1), "checks": after}
     with open(os.path.join(dest, "RESTORE_RECORD.json"), "w") as f:
         json.dump(rec, f, indent=1, sort_keys=True)
         f.flush()

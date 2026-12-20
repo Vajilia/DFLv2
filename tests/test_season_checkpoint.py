@@ -126,7 +126,7 @@ class Checkpoint(Fixture):
         names = ' '.join(c['name'] for c in res['checks'])
         for word in ('bytes: public', 'bytes: store', 'league digest', 'hard links', 'credential', 'no service', 'position', 'completion', 'no successor', 'histories', 'review notes', 'paused on purpose'):
             self.assertIn(word, names)
-        pause = os.path.join(self.dest, 'store', 'PAUSE')
+        pause = os.path.join(self.dest, 'root', 'store', 'PAUSE')
         self.assertTrue(os.path.isfile(pause) and os.path.getsize(pause) == 0)
         rec = rj(os.path.join(self.dest, 'RESTORE_RECORD.json'))
         self.assertEqual(rec['started'], [])
@@ -135,7 +135,7 @@ class Checkpoint(Fixture):
         again = CP.check(self.dest, self.cp, expect_pause=True)
         self.assertTrue(all(c['ok'] for c in again), again)
         # nothing the restore wrote shares an inode with the checkpoint or the original
-        for top in ('public', 'store', 'league'):
+        for top in ('public', os.path.join('root', 'store'), os.path.join('root', 'league')):
             for d, _, fs in os.walk(os.path.join(self.dest, top)):
                 for n in fs:
                     self.assertEqual(os.lstat(os.path.join(d, n)).st_nlink, 1, os.path.join(d, n))
@@ -155,7 +155,7 @@ class Checkpoint(Fixture):
         self.terminal()
         self.assertTrue(self.make()['ok'])
         self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
-        store = os.path.join(self.dest, 'store')
+        store = os.path.join(self.dest, 'root', 'store')
         wt(os.path.join(store, 'token'), 'x')
         a = next(p for _, p in CP.walk(os.path.join(self.dest, 'public', 'releases')))
         os.link(a, os.path.join(self.w, 'elsewhere'))
@@ -194,15 +194,23 @@ class Checkpoint(Fixture):
         self.assertEqual(self.bc.clock.state()['state'], 'paused')
         self.assertTrue(self.make()['ok'])
         self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
-        bc = S.SeasonBroadcaster(os.path.join(self.dest, 'store'), os.path.join(self.dest, 'public'), guard_publication=False)
+        bc = S.SeasonBroadcaster(os.path.join(self.dest, 'root', 'store'), os.path.join(self.dest, 'public'), guard_publication=False)
         pos0 = bc.clock.position(5000.0 + 4000)
         for t in range(4020, 8000, 20):
             bc.tick(5000.0 + t)
         self.assertEqual(bc.clock.state()['state'], 'paused')
         self.assertEqual(bc.clock.position(5000.0 + 8000), pos0)
-        os.unlink(os.path.join(self.dest, 'store', 'PAUSE'))             # only an operator's explicit act resumes it
+        os.unlink(os.path.join(self.dest, 'root', 'store', 'PAUSE'))             # only an operator's explicit act resumes it
         bc.tick(5000.0 + 8020)
         self.assertEqual(bc.clock.state()['state'], 'running')
+
+    def test_the_restored_layout_is_one_the_daemon_accepts(self):
+        import broadcast_run as BR
+        self.terminal()
+        self.assertTrue(self.make()['ok'])
+        self.assertTrue(CP.restore(self.cp, self.dest)['ok'])
+        BR.check_public(os.path.join(self.dest, 'root'), os.path.join(self.dest, 'public'))      # raises SystemExit when the public folder is inside the root
+        self.assertFalse(os.path.exists(os.path.join(self.dest, 'root', 'public')))
 
     def test_the_token_default_is_outside_the_store(self):
         import owner_control as OCT
