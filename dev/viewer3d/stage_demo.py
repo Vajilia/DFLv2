@@ -28,6 +28,7 @@ def main():
     src = keep[0]; g = json.load(open(os.path.join(a.playback, src["file"])))
     g["gid"] = "DEMO/sac-field"; g["id"] = "demo-sac-field"
     g["teams"]["home"] = {"abbr": "SAC", "name": team["team_city"] + " " + team["team_name"], "colors": [team["primary_hex"], team["secondary_hex"], team["tertiary_hex"]]}
+    g["demo_label"] = "Sacramento field demo \u2014 simulated matchup relabelled"
     g["identity_note"] = "DEMONSTRATION COPY: another game with its home club relabelled Sacramento to show the home field style. The score and plays are not a Sacramento result."
     body = canonical(g); name = "games/DEMO-sac-field.%s.json" % hashlib.sha256(body).hexdigest()[:10]
     open(os.path.join(data, name), "wb").write(body)

@@ -75,7 +75,16 @@ function drawField(home, away) {
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------- scene
-const canvas = $('gl'), renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+const canvas = $('gl');
+let renderer = null;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true }); } catch (e) { renderer = null; }
+if (!renderer || !renderer.getContext()) {                                     // no WebGL (or the context could not start): say so instead of showing a blank canvas, and stop here
+  canvas.style.display = 'none'; const fb = $('fallback'); fb.hidden = false;
+  fb.textContent = 'The 3D view could not start in this browser (WebGL is not available). Nothing is wrong with the league or the data. A short recording of the viewer is on the preview page, and the viewer works in a browser with WebGL turned on.';
+  $('controls').style.display = 'none'; $('ticker').style.display = 'none';
+  window.__v3d = { fallback: true };
+  throw new Error('webgl-unavailable');
+}
 renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
 const scene = new THREE.Scene(); scene.background = new THREE.Color('#0b0f0c');
 const camera = new THREE.PerspectiveCamera(42, 1, 0.5, 400);
@@ -205,24 +214,43 @@ function frame(now) {
   renderer.render(scene, camera); requestAnimationFrame(frame);
 }
 
-async function getJSON(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(url + ' ' + r.status); return r.json(); }
-function ticker() {
+async function getJSON(url) { const r = await fetch(url, { cache: 'no-store' }); if (!r.ok) throw new Error(url.split('/').pop() + ' ' + r.status); return r.json(); }
+function setPlaying(v) { S.playing = !!v; $('play').textContent = S.playing ? 'Pause' : 'Play'; }
+function ticker() {                                                              // a replay prototype, not a live-score ticker: matchups only; the selected game's score is on the scoreboard
   const el = $('ticker'); el.textContent = '';
   (S.index.games || []).forEach(e => { const b = document.createElement('button'); b.type = 'button'; b.dataset.gid = e.gid; b.className = e.gid === S.gid ? 'on' : '';
-    b.textContent = e.away + ' at ' + e.home; /* matchups only: a final score is never shown before the replay reaches it */ b.addEventListener('click', () => setGame(e.gid)); el.append(b); });
+    b.textContent = e.away + ' at ' + e.home; b.addEventListener('click', () => setGame(e.gid)); el.append(b); });
+  const on = el.querySelector('button.on'); if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'center' });
+}
+function clearScreen() {                                                         // nothing of the old game survives a switch: players, ball, scoreboard, banner, facts, demonstration label, errors
+  S.game = null; S.plays = []; S.segs = []; S.total = 0; S.t = 0; dressedFor = -1; cur = null; slots.forEach(sl => { sl.g.visible = false; }); ball.visible = false;
+  for (const id of ['banner', 'scoreboard', 'facts', 'demo', 'status']) $(id).textContent = '';
+  $('retry').hidden = true;
+}
+function disposeField() {                                                        // release the old field's geometry, material and texture
+  if (!fieldMesh) return;
+  scene.remove(fieldMesh); fieldMesh.geometry.dispose(); fieldMesh.material.dispose(); if (fieldMesh.material.map) fieldMesh.material.map.dispose(); fieldTex = null; fieldMesh = null;
 }
 async function setGame(gid) {
   const token = ++S.loadToken, e = (S.index.games || []).find(x => x.gid === gid); if (!e) return;
-  S.playing = false; S.game = null; dressedFor = -1; slots.forEach(sl => { sl.g.visible = false; }); ball.visible = false; $('banner').textContent = ''; $('scoreboard').textContent = '';   // no state of the old game survives
-  const g = await getJSON(BASE + e.file); if (token !== S.loadToken) return;
-  if (g.format !== 'dfl-public-playback' || g.format_version !== 1 || g.gid !== gid) { S.err = 'unreadable game file'; $('status').textContent = S.err; return; }
-  S.gid = gid; S.game = g; S.plays = prepare(g); buildSegments(); S.t = 0; S.playing = true; S.err = null;
-  if (fieldMesh) { scene.remove(fieldMesh); fieldTex.dispose(); }
+  setPlaying(false); S.gid = gid; clearScreen(); ticker(); S.pendingGid = gid;
+  $('status').textContent = 'loading ' + e.away + ' at ' + e.home + '…';
+  let g;
+  try { g = await getJSON(BASE + e.file); } catch (err) {
+    if (token !== S.loadToken) return;                                           // a failure of a game that is no longer wanted says nothing
+    S.err = 'could not load this game'; $('status').textContent = S.err + ' (' + err.message + ')'; $('retry').hidden = false; return;
+  }
+  if (token !== S.loadToken) return;
+  if (g.format !== 'dfl-public-playback' || g.format_version !== 1 || g.gid !== gid) { S.err = 'unreadable game file'; $('status').textContent = S.err; $('retry').hidden = false; return; }
+  S.game = g; S.plays = prepare(g); buildSegments(); S.t = 0; S.err = null; S.pendingGid = null; $('status').textContent = '';
+  $('demo').textContent = typeof g.demo_label === 'string' ? g.demo_label : '';
+  disposeField();
   fieldTex = drawField({ abbr: g.teams.home.abbr, colors: g.teams.home.colors }, g.teams.away);
   fieldMesh = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_L, FIELD_W), new THREE.MeshLambertMaterial({ map: fieldTex })); fieldMesh.rotation.x = -Math.PI / 2; scene.add(fieldMesh);
-  ticker();
+  setPlaying(true);
 }
-$('play').addEventListener('click', () => { S.playing = !S.playing; $('play').textContent = S.playing ? 'Pause' : 'Play'; });
+$('retry').addEventListener('click', () => { if (S.gid) setGame(S.gid); });
+$('play').addEventListener('click', () => setPlaying(!S.playing));
 $('slower').addEventListener('click', () => { S.speed = SPEEDS[Math.max(0, SPEEDS.indexOf(S.speed) - 1)]; $('speed').textContent = S.speed + 'x'; });
 $('faster').addEventListener('click', () => { S.speed = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; $('speed').textContent = S.speed + 'x'; });
 $('cam').addEventListener('click', () => { S.cam = (S.cam + 1) % 3; $('cam').textContent = 'Camera: ' + CAMS[S.cam]; });
@@ -231,7 +259,7 @@ addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); $('p
 
 (async () => {
   try {
-    S.index = await getJSON(BASE + 'index.json'); S.speed = 1; $('speed').textContent = '1x';
+    S.index = await getJSON(BASE + 'index.json'); S.speed = 1; $('speed').textContent = '1x'; ticker();
     const want = q.get('game'); const first = (S.index.games || []).find(x => x.gid === want) || (S.index.games || [])[0];
     if (first) await setGame(first.gid); else $('status').textContent = 'no replays published yet';
   } catch (e) { $('status').textContent = 'could not load: ' + e.message; }
@@ -241,12 +269,17 @@ addEventListener('keydown', e => { if (e.key === ' ') { e.preventDefault(); $('p
 // test hooks: read-only views of what is drawn, and a seek that never reads past the play shown
 window.__v3d = {
   state() {
-    const o = cur; if (!o) return null; const seg = o.seg, pl = o.pl;
+    const o = cur; if (!o) return { gid: S.gid, play: null, phase: null, players: [], loading: true, playing: S.playing, scoreText: $('scoreboard').textContent, banner: $('banner').textContent, facts: $('facts').textContent };
+    const seg = o.seg, pl = o.pl;
     return { gid: S.gid, play: pl.i, phase: seg.ph, off: pl.p.off, traced: !!pl.tr, t: S.t, total: S.total, playing: S.playing, cam: CAMS[S.cam], fullscreen: !!document.fullscreenElement, ball: o.ball,
       players: pl.tr ? slots.map((s, k) => ({ id: s.id, team: s.team, role: pl.tr.slots[k].role, x: s.x, z: s.z, look: s.look })) : [], scoreText: $('scoreboard').textContent, banner: $('banner').textContent, facts: $('facts').textContent,
       home: S.game && S.game.teams.home.abbr, away: S.game && S.game.teams.away.abbr, fieldHome: S.game && S.game.teams.home.abbr };
   },
-  seek(i, ph, u) { const s = S.segs.find(x => x.i === i && x.ph === ph); if (!s) return false; S.playing = false; S.t = s.t0 + (s.t1 - s.t0) * (u ?? 0) + 1e-6; return true; },
+  seek(i, ph, u) { const s = S.segs.find(x => x.i === i && x.ph === ph); if (!s) return false; setPlaying(false); S.t = s.t0 + (s.t1 - s.t0) * (u ?? 0) + 1e-6; return true; },
   playsInfo() { return S.plays.map(p => ({ i: p.i, off: p.p.off, traced: !!p.tr, period: p.p.period, kind: p.p.kind, los: p.tr ? p.tr.los : null })); },
-  setGame, pause() { S.playing = false; }, resume() { S.playing = true; }, requests() { return performance.getEntriesByType('resource').map(r => r.name); },
+  setGame, pause() { setPlaying(false); }, resume() { setPlaying(true); },
+  memory() { const m = renderer.info.memory; return { geometries: m.geometries, textures: m.textures, programs: renderer.info.programs.length, children: scene.children.length }; },
+  at(t) { setPlaying(false); S.t = Math.min(Math.max(t, 0), S.total - .001); if (S.game) { cur = pose(S.t); hud(cur, S.t); } renderer.render(scene, camera); return S.t; },        // for filming: one drawn frame at a chosen time
+  segTimes(i) { const a = S.segs.filter(x => x.i === i), nx = S.segs.filter(x => x.i === i + 1); return { start: a[0].t0, end: a[a.length - 1].t1, card_end: nx.length ? nx[nx.length - 1].t1 : a[a.length - 1].t1 }; },
+  retryVisible() { return !$('retry').hidden; }, demoLabel() { return $('demo').textContent; }, requests() { return performance.getEntriesByType('resource').map(r => r.name); },
 };

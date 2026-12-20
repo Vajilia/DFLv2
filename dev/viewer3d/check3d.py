@@ -131,6 +131,38 @@ def main():
         pg.evaluate("window.__v3d.seek(4,'huddle',0.5)"); time.sleep(.6); oth = a.shots + "/other_top.png"; pg.screenshot(path=oth)
         rs, ro = ruby_pixels(sac), ruby_pixels(oth); res["ruby_pixels"] = {"sacramento_field": rs, "other_field": ro}
         ck["ruby_marks_only_on_the_sacramento_field"] = rs > 600 and ro < rs / 5
+        pg.evaluate("document.querySelectorAll('#scoreboard,#ticker,#banner,#facts,#note,#controls,#demo').forEach(e=>e.style.visibility='')")
+        # the relabelled demonstration game says so persistently; other games do not
+        pg.evaluate("window.__v3d.setGame('DEMO/sac-field')"); time.sleep(1.5)
+        lab1 = pg.evaluate("window.__v3d.demoLabel()"); pg.evaluate("window.__v3d.seek(4,'huddle',0.5)"); time.sleep(.3); lab2 = pg.evaluate("window.__v3d.demoLabel()")
+        vis = pg.evaluate("(()=>{const e=document.getElementById('demo');const r=e.getBoundingClientRect();return getComputedStyle(e).display!=='none'&&r.width>0})()")
+        pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(g)); time.sleep(1.5)
+        ck["demo_label_persistent_on_the_relabelled_game_only"] = lab1 == lab2 == "Sacramento field demo \u2014 simulated matchup relabelled" and vis and pg.evaluate("window.__v3d.demoLabel()") == ""
+        # stale UI is cleared at once on a switch, a failed fetch is local and retryable, a stale failure says nothing, pause button stays in step
+        victim = others[0]; ent = next(e for e in full["games"] if e["gid"] == victim); fail = {"on": True}
+        def route(r):
+            if fail["on"] and ent["file"].split("/")[-1] in r.request.url: r.abort()
+            else: r.continue_()
+        pg.route("**/games/*", route)
+        pg.evaluate("window.__v3d.seek(10,'trace',0.5)"); time.sleep(.1)
+        pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(victim)); time.sleep(.5)
+        st = S(); ok = pg.inner_text("#facts") == "" and pg.inner_text("#scoreboard") == "" and pg.inner_text("#banner") == "" and st["players"] == [] and st["gid"] == victim
+        ok &= pg.evaluate("window.__v3d.retryVisible()") and "could not load" in pg.inner_text("#status") and pg.inner_text("#play") == "Play"
+        ck["failed_fetch_clears_the_old_game_and_offers_retry"] = bool(ok)
+        fail["on"] = False; pg.click("#retry"); time.sleep(2.0)
+        ck["retry_recovers"] = S()["gid"] == victim and S()["play"] == 0 and not pg.evaluate("window.__v3d.retryVisible()") and pg.inner_text("#play") == "Pause"
+        fail["on"] = True; pg.evaluate("window.__v3d.setGame('DEMO/sac-field')"); pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(victim)); pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(g)); time.sleep(2.5)
+        ck["a_stale_failure_does_not_override_the_last_choice"] = S()["gid"] == g and not pg.evaluate("window.__v3d.retryVisible()") and "could not" not in pg.inner_text("#status")
+        fail["on"] = False; pg.unroute("**/games/*")
+        # bounded GPU resources over many switches
+        gids = [e["gid"] for e in full["games"] if not e["gid"].startswith("DEMO")][:6]
+        pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(gids[0])); time.sleep(1.2); pg.evaluate("window.__v3d.seek(10,'trace',0.5)"); time.sleep(.2); m0 = pg.evaluate("window.__v3d.memory()")
+        for k in range(30):
+            pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(gids[k % 6])); time.sleep(.5)
+            pg.evaluate("window.__v3d.seek(%d,'trace',0.5)" % (6 + k % 5)); time.sleep(.05)
+        time.sleep(.5); m1 = pg.evaluate("window.__v3d.memory()"); res["gpu_memory"] = {"after_first": m0, "after_30_switches": m1}
+        ck["gpu_resources_bounded_over_30_switches"] = m1["geometries"] <= m0["geometries"] + 1 and m1["textures"] <= m0["textures"] + 4 and m1["children"] <= m0["children"] + 1
+        pg.evaluate("window.__v3d.setGame(%s)" % json.dumps(g)); time.sleep(1.5)
         # narrow screen
         pg.evaluate("document.querySelectorAll('#scoreboard,#ticker,#banner,#facts,#note,#controls').forEach(e=>e.style.visibility='')")
         pg.set_viewport_size({"width": 390, "height": 844}); time.sleep(1.0)
@@ -141,6 +173,11 @@ def main():
         from PIL import Image
         im = Image.open(a.shots + "/narrow.png").convert("L"); ck["narrow_canvas_not_blank"] = len(set(im.resize((40, 80)).getdata())) > 15
         br.close()
+        nb = p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox", "--disable-gpu", "--disable-3d-apis", "--disable-webgl", "--disable-software-rasterizer"])
+        np_ = nb.new_page(viewport={"width": 960, "height": 540}); np_.goto(a.url, wait_until="networkidle"); time.sleep(1.0)
+        fb = np_.evaluate("(()=>{const f=document.getElementById('fallback');const c=document.getElementById('gl');return {shown:!f.hidden&&f.getBoundingClientRect().width>0,text:f.textContent,canvas:getComputedStyle(c).display}})()")
+        ck["no_webgl_shows_a_message_not_a_blank_canvas"] = fb["shown"] and "WebGL" in fb["text"] and fb["canvas"] == "none"
+        nb.close()
     res["ok"] = all(ck.values()); print(json.dumps(res, indent=1))
     if a.report: json.dump(res, open(a.report, "w"), indent=1)
     return 0 if res["ok"] else 1
