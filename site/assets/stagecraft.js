@@ -98,9 +98,11 @@
     });
     return rows;
   }
-  // Facts about past seasons for two clubs, from the published history only (committed seasons). Returns at most `max` short strings.
-  function historyFacts(history, a, b, max) {
-    var seasons = (history && history.seasons) || [], out = [];
+  // Facts about COMMITTED PAST seasons for two clubs. `before` is the season of the game being watched: only seasons numbered below it count, because a season enters the published history the moment it
+  // closes, and a viewer who is still behind live inside that season must not meet its champion. With no provable `before`, nothing qualifies (the page then shows no facts row at all).
+  function historyFacts(history, a, b, max, before) {
+    if (!(isFinite(before) && before > 0)) return [];
+    var seasons = ((history && history.seasons) || []).filter(function (s) { return isFinite(s.season) && +s.season < before; }), out = [];
     [a, b].forEach(function (club) {
       var titles = seasons.filter(function (s) { return s.champion === club; });
       if (titles.length) out.push(club + ' has won the Diamond Coronation ' + titles.length + (titles.length === 1 ? ' time' : ' times') + ' in ' + seasons.length + (seasons.length === 1 ? ' season' : ' seasons') + '.');

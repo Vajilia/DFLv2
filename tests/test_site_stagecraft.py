@@ -93,12 +93,29 @@ class Stagecraft(unittest.TestCase):
         none = node("console.log(JSON.stringify(S.liveTicker(D.s, {}, {}, 120, null)))", {"s": schedule})
         self.assertTrue(all(r["away_score"] == "–" for r in none))
 
-    def test_history_facts_come_only_from_the_published_seasons(self):
-        h = {"seasons": [{"champion": "ATL"}, {"champion": "MON"}, {"champion": "ATL"}]}
-        f = node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4)))", h)
+    def test_history_facts_come_only_from_seasons_before_the_one_on_air(self):
+        h = {"seasons": [{"season": 1, "champion": "ATL"}, {"season": 2, "champion": "MON"}, {"season": 3, "champion": "ATL"}]}
+        f = node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,4)))", h)
         self.assertIn("ATL has won the Diamond Coronation 2 times in 3 seasons.", f)
         self.assertIn("MON has won the Diamond Coronation 1 time in 3 seasons.", f)
-        self.assertEqual(node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4)))", {"seasons": []}), [])
+        self.assertEqual(node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,4)))", {"seasons": []}), [])
+        # the season on air is excluded even when the history already holds it (a season is published the moment it closes)
+        f3 = node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,3)))", h)
+        self.assertIn("ATL has won the Diamond Coronation 1 time in 2 seasons.", f3)
+        self.assertEqual(f3[-1], "The most recent champion: MON.")
+        self.assertEqual(node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,1)))", h), [])
+        # no provable season on air: nothing qualifies
+        for bad in ("undefined", "NaN", "0", "null"):
+            self.assertEqual(node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,%s)))" % bad, h), [])
+        # entries without a numbered season never qualify
+        self.assertEqual(node("console.log(JSON.stringify(S.historyFacts(D,'ATL','MON',4,9)))", {"seasons": [{"champion": "ATL"}]}), [])
+
+
+    def test_the_page_hands_history_facts_the_season_on_air_and_does_not_wait_for_live(self):
+        src = open(os.path.join(ROOT, "site", "assets", "broadcast.js")).read()
+        self.assertIn("historyFacts(history, g0.away, g0.home, 4, seasonOf(selected))", src)
+        self.assertNotIn("atLive() && g0 && history", src)
+        self.assertIn("/^S(\\d+)\\//", src)
 
 
 if __name__ == "__main__":

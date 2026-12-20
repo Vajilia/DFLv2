@@ -44,9 +44,12 @@
     var offerBox = node('div', null, 'bc-offer card'), offerText = node('p', '', 'muted'), resumeBtn = node('button', 'Resume where I left off', 'pb-btn'), liveBtn = node('button', 'Jump to live', 'pb-btn');
     resumeBtn.type = liveBtn.type = 'button'; offerBox.append(offerText, resumeBtn, liveBtn); offerBox.hidden = true;
     var gapNote = node('p', '', 'notice'); gapNote.hidden = true;
+    // When the game being watched is final, the view STAYS on it (its replay, at this viewer's own pace). This box only OFFERS the games on the air at the viewed position; nothing here ever moves the view by itself.
+    var choiceBox = node('div', null, 'bc-choice card'), choiceHead = node('p', '', 'muted'), choiceList = node('div', null, 'bc-games'), choiceNext = node('p', '', 'muted'), choiceKey = '';
+    choiceBox.append(choiceHead, choiceList, choiceNext); choiceBox.hidden = true;
     var note3d = node('p', '', 'notice'); note3d.hidden = true;
     leaveYes.type = leaveNo.type = 'button'; leaveBox.setAttribute('role', 'alertdialog'); leaveBox.append(leaveText, leaveYes, leaveNo); leaveBox.hidden = true;
-    root.append(title, health, leaveBox, offerBox, node('h2', 'On now'), nowList, message, stage, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
+    root.append(title, health, leaveBox, offerBox, node('h2', 'On now'), nowList, message, stage, choiceBox, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
     var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
     var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null, lastShown = null, ownerBridge = null;
     var lastLists = '', error = '', ticks = 0, ac = new AbortController();
@@ -153,6 +156,23 @@
       if (!nowList.children.length) nowList.appendChild(node('p', 'No games are broadcasting right now.', 'muted'));
       if (!upcoming.children.length) upcoming.appendChild(node('p', 'No further kickoffs announced.', 'muted'));
       if (!doneList.children.length) doneList.appendChild(node('p', 'Completed games will appear here after their broadcast.', 'muted'));
+    }
+    // Games on the air AT THE VIEWED POSITION (never at live when the view is behind it): started, and not finished for this viewer. Team names only; a result is not shown for any of them.
+    function onAirAt(pos) {
+      var out = [];
+      schedule.windows.forEach(function (w) { if (w.start_s <= pos) w.games.forEach(function (g) { if (g.gid !== selected && !doneAt(g.gid, pos)) out.push(g); }); });
+      return out;
+    }
+    function offerChoices(pos) {
+      var list = onAirAt(pos), next = schedule.windows.find(function (w) { return w.start_s > pos; });
+      var key = selected + '|' + list.map(function (g) { return g.gid; }).join(',') + '|' + (next ? next.start_s : '');
+      if (key !== choiceKey) {
+        choiceKey = key; choiceList.textContent = ''; choiceNext.textContent = '';
+        choiceHead.textContent = list.length ? 'This game is final and you are staying on it. Other games on the air at this point in the broadcast:' : 'This game is final and you are staying on it. No other game is on the air at this point in the broadcast.';
+        list.forEach(function (g) { choiceList.appendChild(button(g)); });
+        if (next) { choiceNext.dataset.start = next.start_s; choiceNext.textContent = 'Kickoff in ' + duration(next.start_s - pos); }
+      }
+      choiceBox.hidden = false;
     }
     function destroyViewer() { if (viewer) viewer.destroy(); viewer = null; viewerGid = viewerMode = viewerKind = null; lastShown = null; stage.textContent = ''; }
     // The 3D view is opt-in and never required: any failure (no WebGL, the module cannot load, the renderer cannot start, a lost context) drops back to the standard view with a plain note.
@@ -295,7 +315,7 @@
         if (active) { selected = active.games[0].gid; lastLists = ''; }
       }
       var w = windowFor(selected), g = games[selected];
-      controls.hidden = true;
+      controls.hidden = true; choiceBox.hidden = true;
       if (!w) { message.textContent = 'Choose a game to watch.'; return; }
       if (pos < w.start_s) { if (viewer) destroyViewer(); message.textContent = 'Kickoff in ' + duration(w.start_s - pos); return; }
       if (!g || !g.man || !g.head) { if (viewer && viewerGid !== selected) destroyViewer(); message.textContent = 'Waiting for released broadcast data…'; return; }
@@ -314,6 +334,7 @@
           stage.appendChild(viewer.node);
         }
         lastShown = {gid: selected, play: null, pos: pos, mode: 'final', surface: '2d'};
+        offerChoices(pos);
         controls.hidden = false; view3d.hidden = true; rewind.max = liveTau; rewind.value = liveTau; pause.hidden = true; behind.textContent = atLive() ? 'At live' : duration(Math.max(0, live - pos)) + ' behind live';
         return;
       }
@@ -350,13 +371,14 @@
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }
     // Tickers inside the viewer: other games on now (clickable; each at its own broadcast time) and a rotating line of history for the two clubs on screen.
-    // Everything is evaluated at the VIEW position. The history facts have no provable as-of time, so they show only at live.
+    // Everything is evaluated at the VIEW position. History facts qualify at ANY position, but only from seasons before the one on air (see historyFacts): those never change while this season is being watched.
+    function seasonOf(gid) { var m = /^S(\d+)\//.exec(gid || ''); return m ? +m[1] : NaN; }
     function tickers(pos, w) {
       if (!viewer || !viewer.setTickers || !window.DFLStage) return;
       var done = {}; library.forEach(function (e) { if (doneAt(e.gid, pos)) done[e.gid] = true; });
       var scores = window.DFLStage.liveTicker(schedule, games, done, pos, selected);
       var g0 = w && w.games.find(function (x) { return x.gid === selected; });
-      viewer.setTickers({scores: scores, facts: atLive() && g0 && history ? window.DFLStage.historyFacts(history, g0.away, g0.home, 4) : [], onPick: choose});
+      viewer.setTickers({scores: scores, facts: g0 && history ? window.DFLStage.historyFacts(history, g0.away, g0.home, 4, seasonOf(selected)) : [], onPick: choose});
     }
     var history = null;
     if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});

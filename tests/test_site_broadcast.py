@@ -36,6 +36,7 @@ class BroadcastPage(unittest.TestCase):
 
     SAC_HOME = ('test_the_club_with_its_own_field_marks_has_them_in_3d_and_nobody_else_does',)
     DISTINCT_SCORES = ('runTest',)          # used by the private preview script only
+    SHORT_FIRST = ('test_a_final_game_is_kept_on_screen_and_the_games_on_the_air_there_are_only_offered',)
     TWO_WINDOWS = ('test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window',)
 
     def window_specs(self, path, path2, path3):
@@ -73,6 +74,10 @@ class BroadcastPage(unittest.TestCase):
             other['final'] = dict(other['plays'][-1]['score'])
         path = os.path.join(self.tmp.name, 'first.json')
         path2 = os.path.join(self.tmp.name, 'second.json')
+        if self._testMethodName in self.SHORT_FIRST:           # the first game is the shorter one, so the second is still on the air when it ends
+            self.game['plays'] = self.game['plays'][:4]
+            self.game['final'] = dict(self.game['plays'][-1]['score'])
+            self.game['traced_plays'] = sum(bool(p['trace']) for p in self.game['plays'])
         Path(path).write_text(json.dumps(self.game))
         Path(path2).write_text(json.dumps(other))
         third = copy.deepcopy(self.game)
@@ -917,6 +922,35 @@ class BroadcastPage(unittest.TestCase):
         self.assertIn('behind live',p.locator('.bc-controls').inner_text())
         p.get_by_role('button',name='Jump to live',exact=True).click()
         self.assertIn('At live',p.locator('.bc-controls').inner_text())
+        self.assertEqual(self.errors,[])
+
+    def test_a_final_game_is_kept_on_screen_and_the_games_on_the_air_there_are_only_offered(self):
+        self.move(10)
+        p=self.page(width=1000)
+        p.wait_for_selector('.pb-live .pb-canvas')
+        _,_,short=B.timeline(self.game,960)
+        self.move(short+B.DELAY_S+2)
+        p.wait_for_selector('.bc-stage .pb:not(.pb-live)',timeout=20000)
+        p.wait_for_selector('.bc-choice:not([hidden])')
+        gid=p.evaluate("DFL_VIEWER.broadcast().state().selected")
+        self.assertEqual(gid,'S901/reg:w01:g01')
+        text=p.locator('.bc-choice').inner_text()
+        self.assertIn('staying on it',text)
+        other=p.locator('.bc-choice .bc-game')
+        self.assertEqual(other.count(),1)
+        self.assertEqual(other.first.get_attribute('data-gid'),'S901/reg:w01:g02')
+        self.assertNotRegex(other.first.inner_text(),r'\d\s*[–-]\s*\d')          # a team-name button: no score for a game this view has not finished
+        # nothing moves the view by itself: wait through several ticks (the clock keeps going on)
+        p.wait_for_timeout(3500)
+        self.assertEqual(p.evaluate("DFL_VIEWER.broadcast().state().selected"),gid)
+        self.assertTrue(p.locator('.bc-choice').is_visible())
+        # choosing is the viewer's own act, and the offer goes away with the final
+        other.first.click()
+        p.wait_for_function("DFL_VIEWER.broadcast().state().selected === 'S901/reg:w01:g02'")
+        p.wait_for_selector('.bc-choice',state='hidden')
+        # a reload at the final of a game stays on it too
+        p.locator('.bc-game[data-gid="S901/reg:w01:g01"]').first.click()
+        p.wait_for_selector('.bc-choice:not([hidden])')
         self.assertEqual(self.errors,[])
 
     def test_switching_simultaneous_games_and_final_replay(self):
