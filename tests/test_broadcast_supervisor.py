@@ -230,6 +230,109 @@ class Rollover(Base):
             bc.tick(T0 + t + 100 + k)
         self.assertTrue(os.path.exists(os.path.join(h.public, r['dst'])), 'a part placed before the turn is still public after it')
 
+    def _season_at_the_turn(self):
+        """The test season on air with every reveal placed and the clock a few seconds before the end; its honors part carries a committed digest, as the real builder's does."""
+        import hashlib
+        h = self.h
+        bc = h.daemon(pos=h.y1.plan['total_s'] - 600)
+        self.run_until(h.sup(), 'ahead')
+        v = bc.view()
+        parts = [r for r in v.reveals if r['dst'].startswith('broadcast/honors/') and 'src' in r]
+        r = max(parts, key=lambda x: x['at_s'])
+        src = os.path.join(h.store, r['src'])
+        part = [k for k, f in B.get(os.path.join(h.store, S.BUILDS))['honors'].items() if r['src'].endswith(f)][0]
+        bpath = os.path.join(h.store, S.BUILDS)
+        b = B.get(bpath)
+        b['honors_digest'] = {part: hashlib.sha256(Path(src).read_bytes()).hexdigest()}
+        B.put(bpath, b)
+        bc = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)
+        v = bc.view()
+        r = max([x for x in v.reveals if x['dst'].startswith('broadcast/honors/') and 'src' in x], key=lambda x: x['at_s'])
+        t = 0
+        while bc.clock.position(T0 + t) < r['at_s'] + 5:
+            bc.tick(T0 + t)
+            t += 1
+        pub = os.path.join(h.public, r['dst'])
+        self.assertTrue(os.path.isfile(pub))
+        self.assertEqual(B.pending_reveals(h.store, h.public, v.reveals, bc.clock.position(T0 + t)), [])
+        return bc, v, r, src, pub, t
+
+    def test_a_part_altered_after_it_was_placed_is_not_complete_and_is_restored_before_the_turn(self):
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        good = Path(pub).read_bytes()
+        Path(pub + '.x').write_bytes(b'{"damaged": true}')
+        os.replace(pub + '.x', pub)
+        pos = bc.clock.position(T0 + t)
+        left = B.pending_reveals(h.store, h.public, v.reveals, pos)
+        self.assertIn(r['dst'], [d for d, _ in left], 'an altered public part is pending, not complete')
+        self.assertIn('digest', dict(left)[r['dst']])
+        carry = os.path.join(h.store, S.CARRY)
+        bc.tick(T0 + t)
+        self.assertEqual(Path(pub).read_bytes(), good, 'the verified source is restored over the altered public file')
+        # the same, with a directory where the file belongs
+        os.unlink(pub)
+        os.makedirs(pub)
+        left = B.pending_reveals(h.store, h.public, v.reveals, pos)
+        self.assertIn('not a file', dict(left)[r['dst']])
+        bc.tick(T0 + t + 1)
+        self.assertTrue(os.path.isfile(pub) and Path(pub).read_bytes() == good)
+        self.assertFalse(os.path.exists(carry), 'the turn has not been reached')
+
+    def test_dependents_of_a_part_are_held_while_its_public_bytes_are_not_the_committed_ones(self):
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        deps = [x for x in v.reveals if x.get('requires_sha256')]
+        self.assertTrue(deps, 'the honors index declares the committed digests of its parts')
+        d = deps[0]
+        self.assertIsNone(B._condition(h.store, h.public, d))
+        good = Path(pub).read_bytes()
+        Path(pub).write_bytes(b'{"damaged": true}')
+        self.assertIn('committed digest', B._condition(h.store, h.public, d))
+        Path(pub).write_bytes(good)
+        self.assertIsNone(B._condition(h.store, h.public, d))
+
+    def test_an_older_valid_version_never_stands_in_for_a_blocked_final_version_at_the_turn(self):
+        pub = os.path.join(self.tmpd.name, 'pub')
+        os.makedirs(os.path.join(pub, 'x'))
+        Path(pub, 'x', 'index.json').write_bytes(b'A')                                         # an older, valid, public version
+        reveals = [{'at_s': 10, 'dst': 'x/index.json', 'data': b'A', 'group': 'g', 'last': True},
+                   {'at_s': 20, 'dst': 'x/index.json', 'data': b'B', 'group': 'g', 'last': True, 'requires': ['x/part.json']}]       # the final version waits for a part that is not public
+        self.assertEqual(B.pending_reveals(self.tmpd.name, pub, reveals, 15), [], 'before the final version is due the older one is complete')
+        left = dict(B.pending_reveals(self.tmpd.name, pub, reveals, 30))
+        self.assertIn('newest due version', left.get('x/index.json', ''), 'the older version cannot certify completion once the final one is due')
+        Path(pub, 'x', 'part.json').write_bytes(b'P')
+        self.assertIn('not the newest due version', dict(B.pending_reveals(self.tmpd.name, pub, reveals, 30)).get('x/index.json', ''), 'placeable but not yet placed is still pending')
+        Path(pub, 'x', 'index.json').write_bytes(b'B')
+        self.assertEqual(B.pending_reveals(self.tmpd.name, pub, reveals, 30), [])
+
+    def test_a_held_hand_over_leaves_a_durable_record_for_the_operator_and_a_released_one_after(self):
+        import hashlib
+        h = self.h
+        bc, v, r, src, pub, t = self._season_at_the_turn()
+        carry = os.path.join(h.store, S.CARRY)
+        os.replace(src, src + '.aside')
+        Path(src).write_text('{"damaged": true}')                                  # the private source no longer has the committed bytes
+        os.unlink(pub)
+        t0 = t
+        while t < t0 + 900:
+            bc.tick(T0 + t)
+            t += 1
+        self.assertFalse(os.path.exists(carry))
+        hold = B.get(os.path.join(h.store, S.HOLD))
+        self.assertEqual(hold['season_on_air'], 1)
+        self.assertEqual(hold['pending'][0]['path'], r['dst'])
+        self.assertGreater(hold['held_s'], 100)
+        bc2 = S.SeasonBroadcaster(h.store, h.public, guard_publication=True)                     # a restart while held keeps the original start
+        bc2.tick(T0 + t)
+        self.assertAlmostEqual(B.get(os.path.join(h.store, S.HOLD))['since_wall'], hold['since_wall'], delta=1)
+        os.replace(src + '.aside', src)
+        for k in range(60):
+            bc2.tick(T0 + t + 10 + k)
+        self.assertTrue(os.path.exists(carry))
+        self.assertFalse(os.path.exists(os.path.join(h.store, S.HOLD)))
+        self.assertTrue(os.path.exists(os.path.join(h.store, 'handover_hold.s001.released.json')))
+
     def test_a_crash_between_the_two_files_next_season_writes_leaves_no_half_season(self):
         h = self.h
         h.set('crash_next_season')

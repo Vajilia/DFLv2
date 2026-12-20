@@ -44,6 +44,7 @@ PLAN = "plan.json"
 BUILDS = "builds.json"
 SEASONS = "seasons"                    # store/seasons/sNNN/{plan,builds}.json: the second and later seasons (the first stays at the root, as before)
 CARRY = "carry.json"
+HOLD = "handover_hold.json"
 HANDOVER_GRACE_S = 10                             # a hand-over this close to the end is on time (the daemon ticks every second and a prepared successor stops the clock at the end)
 CONTINUOUS = "continuous"                         # marker file in the store: the broadcast is a recurring league, so the clock holds at the end of a season until the next one is on air                   # written by the daemon at the end of a season: what the earlier seasons already made public, and where this season starts
 CARRY_FORMAT = "dfl-broadcast-carry"
@@ -129,6 +130,13 @@ def honors_unavailable():
 
 def _playback_index(builds, entries):
     return {"format": PB.FORMAT, "format_version": PB.VERSION, "kind": "index", "league_id": builds.get("league_id"), "games": sorted(entries, key=lambda e: e["gid"])}
+
+
+def _committed(builds, paths):
+    """{public path: committed sha256} for the honors documents among `paths` whose digest the builder recorded."""
+    dig = builds.get("honors_digest") or {}
+    by_file = {"broadcast/honors/" + f: dig[k] for k, f in (builds.get("honors") or {}).items() if k in dig}
+    return {p: by_file[p] for p in paths if p in by_file}
 
 
 def _honors_index(parts):
@@ -285,8 +293,9 @@ def materialize(plan, builds, carry=None, hold_at_end=False):
             digest = (builds.get("honors_digest") or {}).get(p["part"])
             add(at_s=pat, src="honors/" + rel, dst="broadcast/honors/" + rel, **({"expect_sha256": digest} if digest else {}))
             honors_parts.append({"part": p["part"], "season": plan["season"], "file": rel, "at_s": pat})
+            own = ["broadcast/honors/" + x["file"] for x in honors_parts if x["season"] == plan["season"]]
             add(at_s=pat, dst="broadcast/honors/index.json", data=_canonical(_honors_index(honors_parts)), group="honors-index", last=True,
-                requires=["broadcast/honors/" + x["file"] for x in honors_parts if x["season"] == plan["season"]])     # the index never names a document that is not public
+                requires=own, requires_sha256=_committed(builds, own))                  # the index never names a document that is not public, nor one whose bytes are not the committed ones
     else:                                                  # every item was reached: the season is fully built
         v.complete = True
         v.end_s = plan["items"][-1]["end_s"] + shift
@@ -426,6 +435,7 @@ class SeasonBroadcaster(B.Broadcaster):
         if not v.complete or self.clock.position(now) < v.end_s - 1e-6:
             return
         left = B.pending_reveals(self.store, self.public, v.reveals, self.clock.position(now))
+        self._hold_record(now, left, int(self.plan["season"]))
         if left:                                                                   # the season on air has not finished publishing itself: the next one must not start (it would never place what is missing)
             why = "%d due reveals of season %s are not public (%s: %s)" % (len(left), self.plan["season"], left[0][0], left[0][1])
             if why != self._blocked:
@@ -453,6 +463,30 @@ class SeasonBroadcaster(B.Broadcaster):
         self._load_current()
         self._view = None
         self._memo = {}
+
+    def _hold_record(self, now, left, season):
+        """The operator's durable account of a held hand-over (private, in the store; never public): which season, since when (kept across restarts), how long, and the first paths with the reason.
+        When the season finally hands over the record is kept as handover_hold.sNNN.released.json."""
+        path, rel = os.path.join(self.store, HOLD), None
+        try:
+            prev = B.get(path) if os.path.exists(path) else None
+            if not left:
+                if prev:
+                    prev["released_wall"], prev["held_s"] = now, round(now - float(prev["since_wall"]), 1)
+                    B.put(os.path.join(self.store, "handover_hold.s%03d.released.json" % season), prev)
+                    os.unlink(path)
+                return
+            pend = [{"path": d, "why": w} for d, w in left[:8]]
+            if prev and int(prev.get("season_on_air", -1)) == season:
+                since = float(prev["since_wall"])
+                if prev.get("pending") == pend and now - float(prev["updated_wall"]) < 10:
+                    return
+            else:
+                since = now
+            B.put(path, {"format": "dfl-handover-hold", "format_version": 1, "season_on_air": season, "since_wall": since, "updated_wall": now, "held_s": round(now - since, 1),
+                         "count": len(left), "pending": pend})
+        except (OSError, ValueError, KeyError):
+            pass                                                              # the record is for the operator: never a reason to fail a tick
 
     def schedule(self):
         v = self.view()
@@ -592,7 +626,7 @@ def _reveal_stories(v, add, plan, builds, done_s, event_at, tx_sched, honors_par
             extra = {}
             if e.get("needs_honors"):
                 dependent[e["id"]] = int(e["season"])
-                extra = {"requires": ["broadcast/honors/" + f for f in e["needs_honors"]],
+                extra = {"requires": ["broadcast/honors/" + f for f in e["needs_honors"]], "requires_sha256": _committed(builds, ["broadcast/honors/" + f for f in e["needs_honors"]]),
                          "requires_listed": [{"index": "broadcast/honors/index.json", "key": "parts", "file": f} for f in e["needs_honors"]]}
             add(at_s=t, src="stories/items/%s.json" % e["id"], dst="stories/items/%s.json" % e["id"], **extra)
         for path, data in sorted(lists.add(batch).items()):

@@ -423,10 +423,18 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _digest_ok(path, want):
+    try:
+        return os.path.isfile(path) and not os.path.islink(path) and _sha256_file(path) == want
+    except OSError:
+        return False
+
+
 def _condition(store, public, r):
     """None when the reveal may be placed, else why not. Conditions a reveal can carry (all optional):
       `expect_sha256`   the private source's bytes must hash to this (a document whose digest the builder committed: a changed or damaged file is never published)
       `requires`        public paths that must already exist as complete files (a dependent file is never public before what it depends on)
+      `requires_sha256` {public path: sha256}: the public file's bytes must hash to this (the builder's committed digest of a prerequisite; one altered after placement blocks its dependents)
       `requires_listed` [{"index": public path of a JSON index, "key": list name, "file": entry file}]: the index must be public AND list that entry (the index is what readers use
                         to find a document, so a story about it is not shown while the index does not name it)"""
     if r.get("expect_sha256") and "src" in r:
@@ -439,6 +447,12 @@ def _condition(store, public, r):
     for need in r.get("requires") or []:
         if not os.path.isfile(os.path.join(public, need)):
             return "required file %s is not public" % need
+    for need, want in sorted((r.get("requires_sha256") or {}).items()):          # a prerequisite that is public must also be the committed bytes (a file altered after placement does not count)
+        try:
+            if _sha256_file(os.path.join(public, need)) != want:
+                return "required file %s does not match its committed digest" % need
+        except OSError:
+            return "required file %s is not readable" % need
     for need in r.get("requires_listed") or []:
         try:
             with open(os.path.join(public, need["index"]), "rb") as f:
@@ -451,24 +465,43 @@ def _condition(store, public, r):
 
 
 def pending_reveals(store, public, reveals, pos):
-    """[(dst, why)] for every reveal that is due at `pos` and is NOT public as it should be. Read-only: the same rules `_reveals_pass` places by (a plain reveal's file must exist; of a group of
-    versions the newest due version whose conditions hold must be the bytes that are public). The season hand-over waits for an empty list: a season that moves on while one of its own
-    reveals is still missing would never place it (the next season's view does not hold it), leaving the carried honors index and stories pointing at nothing."""
+    """[(dst, why)] for every reveal that is due at `pos` and is NOT public as it should be. Read-only; the placement rules' own checks: a plain reveal's path must have the right shape (a file where a
+    file belongs, a directory where a directory does) and, where the builder committed a digest (or the planner supplied the bytes), the public bytes must be those; of a group of versions the NEWEST DUE
+    version must be public, so an older valid version never stands in for a final one whose conditions fail. The season hand-over waits for an empty list: a season that moves on while one of its own
+    reveals is missing or altered would never repair it (the next season's view does not hold it), leaving the carried honors index and stories pointing at nothing. Only files that carry a committed
+    digest are hashed (a handful per season), never the whole tree."""
     left, groups = [], {}
     for r in reveals:
         if pos < r["at_s"]:
             continue
         if r.get("group"):
             groups.setdefault((r["group"], r["dst"]), []).append(r)
-        elif not os.path.exists(os.path.join(public, r["dst"])):
+            continue
+        dst = os.path.join(public, r["dst"])
+        if not os.path.exists(dst):
             left.append((r["dst"], "not public"))
+        elif "src" in r and os.path.isdir(os.path.join(store, r["src"])):
+            if not os.path.isdir(dst):
+                left.append((r["dst"], "public path is not a directory"))
+        elif not os.path.isfile(dst) or os.path.islink(dst):
+            left.append((r["dst"], "public path is not a file"))
+        elif r.get("expect_sha256") and "src" in r and not _digest_ok(dst, r["expect_sha256"]):
+            left.append((r["dst"], "public bytes differ from the committed digest"))
+        elif "data" in r:
+            raw = r["data"] if isinstance(r["data"], bytes) else r["data"].encode()
+            try:
+                if _raw(dst) != raw:
+                    left.append((r["dst"], "public bytes differ from the planned bytes"))
+            except OSError:
+                left.append((r["dst"], "unreadable"))
     for (_g, dst), rs in groups.items():
-        pick = next((r for r in sorted(rs, key=lambda r: (r["at_s"], r.get("order", 0)), reverse=True) if _condition(store, public, r) is None), None)
-        if pick is None:
-            left.append((dst, "no due version's conditions hold"))
+        newest = max(rs, key=lambda r: (r["at_s"], r.get("order", 0)))
+        why = _condition(store, public, newest)
+        if why is not None:
+            left.append((dst, "the newest due version cannot be placed: " + why))
             continue
         try:
-            want = pick["data"] if isinstance(pick.get("data"), bytes) else pick["data"].encode() if "data" in pick else _raw(os.path.join(store, pick["src"]))
+            want = newest["data"] if isinstance(newest.get("data"), bytes) else newest["data"].encode() if "data" in newest else _raw(os.path.join(store, newest["src"]))
             if _raw(os.path.join(public, dst)) != want:
                 left.append((dst, "the public version is not the newest due version"))
         except OSError:
@@ -526,7 +559,12 @@ def _reveals_pass(store, public, reveals, pos):
             src = os.path.join(store, r["src"])
             same = lambda: os.path.exists(dst) and _raw(src) == _raw(dst)
         if due:
-            if not os.path.exists(dst) or (r.get("replace") and not same()):
+            if os.path.exists(dst) and r.get("expect_sha256") and "src" in r and not r.get("replace") and not _digest_ok(dst, r["expect_sha256"]):
+                REFUSED.append((r["dst"], "the public file differs from the committed digest: restored from the verified source"))
+                bad_public = True                                                # a committed-digest file that was altered, or a directory in its place, is restored from the verified source
+            else:
+                bad_public = False
+            if not os.path.exists(dst) or bad_public or (r.get("replace") and not same()):
                 if not r.get("group"):
                     why = _condition(store, public, r)
                     if why is not None:
@@ -546,6 +584,8 @@ def _reveals_pass(store, public, reveals, pos):
                     shutil.copytree(src, tmp)
                 else:
                     shutil.copyfile(src, tmp)
+                if bad_public and os.path.isdir(dst) and not os.path.islink(dst):
+                    shutil.rmtree(dst)
                 os.replace(tmp, dst)
                 placed += 1
         elif os.path.exists(dst) and not r.get("replace"):
