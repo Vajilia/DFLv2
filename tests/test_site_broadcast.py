@@ -34,6 +34,13 @@ class BroadcastPage(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
 
+    TWO_WINDOWS = ('test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window',)
+
+    def window_specs(self, path, path2, path3):
+        if self._testMethodName in self.TWO_WINDOWS:
+            return ['0:'+path+','+path2, '1500:'+path3]
+        return ['0:'+path+','+path2]
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store, self.public = [os.path.join(self.tmp.name, x) for x in ('private', 'public')]
@@ -58,7 +65,13 @@ class BroadcastPage(unittest.TestCase):
         path2 = os.path.join(self.tmp.name, 'second.json')
         Path(path).write_text(json.dumps(self.game))
         Path(path2).write_text(json.dumps(other))
-        D.prepare(self.store, self.public, ['0:'+path+','+path2], 960)
+        third = copy.deepcopy(self.game)
+        third.update(gid='S901/reg:w02:g01', id='reg:w02:g01')
+        for i,q in enumerate(third['plays']):
+            q['text'] = 'FRESH-UNRELEASED-LATER-%d' % i
+        path3 = os.path.join(self.tmp.name, 'third.json')
+        Path(path3).write_text(json.dumps(third))
+        D.prepare(self.store, self.public, self.window_specs(path, path2, path3), 960)
         self.bc = B.Broadcaster(self.store, self.public)
         self.bc.clock.start(time.time())
         self.move(0, 'paused')
@@ -448,6 +461,40 @@ class BroadcastPage(unittest.TestCase):
         for _ in range(4):
             p.wait_for_timeout(250); self.assertEqual(frame(),first,'the first held frame after a reload stays put')
         self.assertEqual(self.errors,[])
+
+    def test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[4]
+        for use3d in (False,True):
+            with self.subTest(renderer='3d' if use3d else '2d'):
+                self.errors.clear(); self.requests.clear()
+                self.move(a['t0']+.5+B.DELAY_S,'running',lease=600)
+                p=self.page(spy=True)
+                p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+                if use3d:
+                    self.three_d(p)
+                    p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+                p.get_by_role('button',name='Pause my view',exact=True).click()
+                held=p.evaluate('DFL_VIEWER.broadcast().state().view')
+                # the broadcast moves into the second window and its first play
+                self.move(1500+B.DELAY_S+3,'running',lease=600)
+                p.wait_for_timeout(2500)
+                st=p.evaluate('DFL_VIEWER.broadcast().state()')
+                self.assertTrue(st['held']); self.assertLessEqual(st['view'],held+.05)
+                self.assertEqual(st['selected'],self.game['gid'],'the held view stays on its own game')
+                self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),str(a['i']))
+                self.assertNotIn('FRESH-UNRELEASED-LATER',p.inner_text('.broadcast'))
+                self.assertFalse([u for u in self.requests if 'w02' in u or 'w02' in u.replace('%2F','/')],'nothing of the later window was fetched for a held view')
+                self.assertEqual(st['renderer'],'3d' if use3d else '2d')
+                # jumping to live follows the broadcast into the second window with the same renderer
+                p.get_by_role('button',name='Jump to live',exact=True).click()
+                p.wait_for_function("DFL_VIEWER.broadcast().state().follow",timeout=5000)
+                p.wait_for_function("document.querySelectorAll('.bc-games')[0].textContent.indexOf('OCO at GBP') !== -1 && document.querySelector('.broadcast').dataset.position > 1500",timeout=15000)
+                p.locator('.bc-games button').nth(2).click()          # the second window's game is on the air list; choosing it keeps the renderer
+                p.wait_for_function("document.querySelector('.broadcast').dataset.gid === 'S901/reg:w02:g01'",timeout=15000)
+                self.assertEqual(p.evaluate('DFL_VIEWER.broadcast().state().renderer'),'3d' if use3d else '2d')
+                self.assertEqual(self.errors,[])
+                p.close(); self.requests.clear()
 
     def test_a_view_running_behind_live_stays_behind_after_a_reload(self):
         plays,_,length=B.timeline(self.game,960)
