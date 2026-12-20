@@ -84,3 +84,9 @@ Every surface on Watch now (the field, scoreboard, play text, other games' score
 - A saved position is scoped to one run and season (league id and season from the feed manifest, plus the schedule's year, window count and first game id). A fresh run that reuses game ids never inherits it. Version 1 entries are ignored.
 - An explicit pause is restored at any lag, including zero, before anything newer is fetched or drawn; a view that was running behind live is restored as running behind; a view that was at live is offered a resume only after an absence of 15 s or more.
 - Limit: the saved position is a local, per-browser convenience. Leaving Watch Now destroys the view and saves it; the Home and Schedule pages show whatever the public feed has released and are not masked by a local hold.
+
+### Additions after the second review
+
+- The saved time is rounded down (to a thousandth), never to the nearest tenth, so a reload cannot land on a reveal. It is the pinned time of the whole broadcast and is independent of which game is selected: an address that names a game decides what is shown, the saved time decides when.
+- Leaving Watch Now for a page that shows released results (Home, Schedule, Standings, Honors) while the view is held or behind live asks first. Stay and browser Back put the address back; nothing else is rendered. Leave anyway remembers the held position for the way back.
+- The page tells the 3D renderer how fast the view is really moving (`ctx.rate`, 0 when held, paused, buffering or waiting for data). The renderer never assumes motion for a first frame.

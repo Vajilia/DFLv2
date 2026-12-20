@@ -674,6 +674,7 @@
     var app = document.getElementById('app'), r = parseRoute();
     if (CFG.broadcastOnly && !/^(watch|honors)$/.test(r.name)) r = {name: 'watch', arg: ''};
     S.route = r;
+    if (r.name === 'watch') S.watchHash = location.hash || '#/watch';
     if (S.honors && r.name !== 'honors') { S.honors.destroy(); S.honors = null; }
     if (S.broadcast && r.name !== 'watch') { S.broadcast.destroy(); S.broadcast = null; }
     if (S.returnScroll && S.returnScroll.hash !== (location.hash || '#/')) S.returnScroll = null;
@@ -762,7 +763,18 @@
       S.returnScroll = { hash: S.replayOrigin.hash, y: S.replayOrigin.y };
     }
   });
-  window.addEventListener('hashchange', function () { if (CFG.broadcastOnly || S.manifest || /^(watch|honors)$/.test(parseRoute().name)) { render(); window.scrollTo(0, 0); } });
+  // Leaving Watch Now while this view is held or behind live would show current results on Home or Schedule: ask first, and on Stay or Back put the address back with nothing re-rendered.
+  window.addEventListener('hashchange', function (ev) {
+    var r = parseRoute();
+    if (S.broadcast && S.route && S.route.name === 'watch' && r.name !== 'watch' && !S.leaveOk && S.broadcast.behind && S.broadcast.behind()) {
+      var target = location.hash, back = S.watchHash || '#/watch';
+      history.replaceState(null, '', back); S.navBlocked = true;
+      S.broadcast.askLeave(function () { S.leaveOk = true; location.hash = target; });
+      return;
+    }
+    S.leaveOk = false;
+  });
+  window.addEventListener('hashchange', function () { if (S.navBlocked) { S.navBlocked = false; return; } if (CFG.broadcastOnly || S.manifest || /^(watch|honors)$/.test(parseRoute().name)) { render(); window.scrollTo(0, 0); } });
   if (CFG.broadcastOnly) {
     // Isolated rollout mode: do not read the simulation's feed, status or full replay index.
     document.querySelectorAll('#tabs a').forEach(function (a) { a.hidden = !/^(watch|honors)$/.test(a.getAttribute('data-route')); });

@@ -341,6 +341,114 @@ class BroadcastPage(unittest.TestCase):
                 self.assertEqual(self.errors,[])
                 p.close()
 
+    def saved_entry(self,p):
+        return json.loads(p.evaluate("localStorage.getItem(Object.keys(localStorage).find(function (k) { return k.indexOf('dfl.watch.v1') === 0; }))"))
+
+    def test_a_saved_pause_never_rounds_forward_onto_a_reveal(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[3]
+        reveal=a['t0']+a['dur']+B.DELAY_S            # the moment the result of this play is reached
+        self.move(reveal-.0004,'paused')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play !== undefined && document.querySelector('.broadcast').dataset.play !== ''",timeout=15000)
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        view=p.evaluate('DFL_VIEWER.broadcast().state().view')
+        saved=self.saved_entry(p)
+        self.assertLessEqual(saved['pos'],view+1e-9,'the saved position is never later than the view')
+        self.assertLess(view-saved['pos'],.0011)
+        self.move(reveal+30,'running',lease=600)          # the clock moves well past it while the page reloads
+        p.reload()
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        p.wait_for_timeout(1000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertLessEqual(st['view'],reveal)
+        for k in range(a['i']+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+        self.assertEqual(self.errors,[])
+
+    def test_the_pinned_time_survives_a_game_switch_and_a_game_specific_address(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[4]
+        self.move(a['t0']+.5+B.DELAY_S,'running',lease=600)
+        ga,gb=self.game['gid'],'S901/reg:w01:g02'
+        p=self.browser.new_page(viewport={'width':1000,'height':900}); self.pages.append(p)
+        p.on('pageerror',lambda e:self.errors.append(str(e)))
+        p.goto(self.url+'#/watch/'+ga.replace('/','%2F'))
+        p.wait_for_function('window.DFL_VIEWER && DFL_VIEWER.broadcast() && DFL_VIEWER.broadcast().state().position !== null')
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        p.locator('.bc-games button').nth(1).click()
+        p.wait_for_function("DFL_VIEWER.broadcast().state().selected === %s" % json.dumps(gb),timeout=10000)
+        saved=self.saved_entry(p)
+        self.assertEqual(saved['gid'],gb); self.assertTrue(saved['held'])
+        self.move(a['t0']+.5+B.DELAY_S+20,'running',lease=600)
+        p.reload()                                        # the address still names game A
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['held'],'the pinned time is kept although the address names another game')
+        self.assertEqual(st['selected'],ga,'the address decides which game is shown')
+        self.assertLessEqual(st['view'],saved['pos']+.01)
+        p.goto(self.url+'#/watch/'+gb.replace('/','%2F')); p.reload()           # a direct link to the other game, same run
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['held']); self.assertEqual(st['selected'],gb)
+        for k in range(a['i']+1,10):
+            self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % k,p.inner_text('.broadcast'))
+        self.assertEqual(self.errors,[])
+
+    def test_leaving_watch_now_while_behind_asks_first_and_stay_changes_nothing(self):
+        plays,_,length=B.timeline(self.game,960)
+        a=plays[4]
+        self.move(a['t0']+.5+B.DELAY_S,'running',lease=600)
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        # at live nothing is asked
+        p.evaluate("location.hash = '#/honors'")
+        p.wait_for_function("location.hash === '#/honors'")
+        p.go_back(); p.wait_for_function("location.hash === '#/watch'")
+        p.wait_for_selector('.broadcast'); p.wait_for_function('DFL_VIEWER.broadcast().state().position !== null')
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        play0=p.locator('.broadcast').get_attribute('data-play')
+        p.evaluate("location.hash = '#/honors'")
+        p.wait_for_selector('.bc-leave:not([hidden])',timeout=5000)
+        self.assertEqual(p.evaluate('location.hash'),'#/watch','the address was put back')
+        self.assertTrue(p.locator('.broadcast').is_visible(),'the broadcast page stayed on screen')
+        p.get_by_role('button',name='Stay here',exact=True).click()
+        self.assertFalse(p.locator('.bc-leave:not([hidden])').count())
+        self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().held'))
+        self.assertEqual(p.locator('.broadcast').get_attribute('data-play'),play0)
+        # Back to leave is also caught
+        p.evaluate("location.hash = '#/honors'")
+        p.wait_for_selector('.bc-leave:not([hidden])',timeout=5000)
+        p.get_by_role('button',name='Leave anyway',exact=True).click()
+        p.wait_for_function("location.hash === '#/honors'",timeout=5000)
+        self.assertEqual(self.saved_entry(p)['held'],True,'what was held is remembered for the way back')
+        self.assertEqual(self.errors,[])
+
+    def test_a_held_first_frame_in_3d_does_not_move_after_a_reload_or_a_switch(self):
+        plays,_,length=B.timeline(self.game,960)
+        traced=plays[1]
+        self.move(traced['t0']+.6+B.DELAY_S,'running',lease=600)
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % traced['i'],timeout=15000)
+        self.three_d(p)
+        p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+        p.get_by_role('button',name='Pause my view',exact=True).click()
+        def frame():
+            d=p.evaluate('DFL_VIEWER.broadcast().inspect()')
+            return (tuple((q['id'],round(q['x'],3),round(q['z'],3)) for q in d['players']),d['ball'] and (round(d['ball']['x'],3),round(d['ball']['z'],3)))
+        p.wait_for_timeout(300); f0=frame()
+        for _ in range(3):
+            p.wait_for_timeout(250); self.assertEqual(frame(),f0,'a held view does not move')
+        self.move(traced['t0']+30+B.DELAY_S,'running',lease=600)
+        p.reload()
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        p.wait_for_function("DFL_VIEWER.broadcast().state().renderer === '3d' && DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=20000)
+        first=frame()
+        for _ in range(4):
+            p.wait_for_timeout(250); self.assertEqual(frame(),first,'the first held frame after a reload stays put')
+        self.assertEqual(self.errors,[])
+
     def test_a_view_running_behind_live_stays_behind_after_a_reload(self):
         plays,_,length=B.timeline(self.game,960)
         a=plays[2]

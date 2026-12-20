@@ -36,11 +36,13 @@
     rewind.setAttribute('aria-label', 'Broadcast position within this game');
     var controls = node('div', null, 'bc-controls'); controls.append(pause, rewind, jump, view3d);
     var behind = node('span', '', 'muted'); controls.appendChild(behind);
+    var leaveBox = node('div', null, 'bc-leave card'), leaveText = node('p', 'Other pages show the results released so far, which may be ahead of where you are watching. Leave anyway?', 'muted'), leaveYes = node('button', 'Leave anyway', 'pb-btn'), leaveNo = node('button', 'Stay here', 'pb-btn'), leaveGo = null;
     var offerBox = node('div', null, 'bc-offer card'), offerText = node('p', '', 'muted'), resumeBtn = node('button', 'Resume where I left off', 'pb-btn'), liveBtn = node('button', 'Jump to live', 'pb-btn');
     resumeBtn.type = liveBtn.type = 'button'; offerBox.append(offerText, resumeBtn, liveBtn); offerBox.hidden = true;
     var gapNote = node('p', '', 'notice'); gapNote.hidden = true;
     var note3d = node('p', '', 'notice'); note3d.hidden = true;
-    root.append(title, health, offerBox, node('h2', 'On now'), nowList, message, stage, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
+    leaveYes.type = leaveNo.type = 'button'; leaveBox.setAttribute('role', 'alertdialog'); leaveBox.append(leaveText, leaveYes, leaveNo); leaveBox.hidden = true;
+    root.append(title, health, leaveBox, offerBox, node('h2', 'On now'), nowList, message, stage, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
     var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
     var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null;
     var lastLists = '', error = '', ticks = 0, ac = new AbortController();
@@ -48,7 +50,7 @@
     //   follow: the view IS the shared broadcast position;
     //   held:   paused by the viewer at an absolute position (the league and the other viewers carry on);
     //   neither: running behind live from vp at normal speed (after Resume, a rewind, or a gap). Never faster than 1x, never skipping.
-    var follow = true, held = null, vp = null, lastMono = null, lastLive = null, gapSeen = false, offered = false, saveTimer = 0;
+    var follow = true, held = null, vp = null, lastMono = null, lastLive = null, gapSeen = false, offered = false, saveTimer = 0, viewRate = 0;
     var storeKey = 'dfl.watch.v1:' + base, key3d = 'dfl.watch.3d:' + base, want3d = false, mod3d = null, loading3d = false, viewerKind = null;
     try { want3d = !!opts.playback3d && localStorage.getItem(key3d) === '1'; } catch (e) { want3d = false; }
     function request(path) {
@@ -79,8 +81,9 @@
       if (l === null) return;
       var dt = lastMono === null ? 0 : (now - lastMono) / 1000, gap = dt > GAP_S, target;
       lastMono = now;
-      if (vp === null) { vp = l; lastLive = l; return; }
-      if (held !== null) { vp = Math.min(held, l); lastLive = l; return; }
+      if (vp === null) { vp = l; lastLive = l; viewRate = 0; return; }
+      if (held !== null) { vp = Math.min(held, l); lastLive = l; viewRate = 0; return; }
+      var from = vp;
       if (follow) {
         target = l;
         if (gap && lastLive !== null && l - lastLive > .5) { target = lastLive + .1; gapSeen = true; }
@@ -94,6 +97,7 @@
       var wasFollow = follow;
       follow = target >= l - .05;
       vp = target; lastLive = l;
+      if (dt > .001 && !gap) viewRate = Math.max(0, Math.min(1.2, (vp - from) / dt));      // how fast the view really moves now (0 when paused, stalled or waiting for data)
       if (wasFollow && !follow) storeSave();          // falling behind live (a gap, a stall) is remembered at once
     }
     function viewPos() { var l = livePos(); if (l === null) return null; return follow ? l : held !== null ? Math.min(held, l) : Math.min(vp === null ? l : vp, l); }
@@ -240,19 +244,20 @@
     function storeSave() {
       var v = viewPos(), rk = runKey();
       if (v === null || !selected || dead || rk === null) return;
-      try { localStorage.setItem(storeKey, JSON.stringify({v: 2, run: rk, gid: selected, pos: Math.round(v * 10) / 10, held: held !== null, behind: held === null && !follow})); } catch (e) { /* storage may be unavailable */ }
+      try { localStorage.setItem(storeKey, JSON.stringify({v: 2, run: rk, gid: selected, pos: Math.floor(v * 1000) / 1000, held: held !== null, behind: held === null && !follow})); } catch (e) { /* storage may be unavailable */ }
     }
     function considerOffer() {
       offered = true;
       var saved = null, l = livePos();
       try { saved = JSON.parse(localStorage.getItem(storeKey) || 'null'); } catch (e) { saved = null; }
-      if (!saved || saved.v !== 2 || saved.run !== runKey() || (opts.gid && opts.gid !== saved.gid) || !Number.isFinite(saved.pos) || !windowFor(saved.gid) || saved.pos > l + 3) return;      // a little ahead of the first clock sample is the same moment; far ahead is another run
+      if (!saved || saved.v !== 2 || saved.run !== runKey() || !Number.isFinite(saved.pos) || saved.pos < 0 || saved.pos > l + 3) return;      // a little ahead of the first clock sample is the same moment; far ahead is another run
       saved.pos = Math.min(saved.pos, l);
-      var w = windowFor(saved.gid), lag = l - saved.pos;
-      if (saved.pos < w.start_s) return;
+      var lag = l - saved.pos;
       // an explicit pause comes back at any lag, even zero; a view that was running behind keeps running behind; a view that was at live is offered only after a real absence
       if (!saved.held && !saved.behind && lag < OFFER_MIN_S) return;
-      selected = saved.gid; vp = saved.pos; follow = false; lastLists = '';
+      // the pinned time belongs to the whole broadcast, not to one game: a game named by the address wins, otherwise the one that was on screen
+      selected = opts.gid && windowFor(opts.gid) ? opts.gid : windowFor(saved.gid) ? saved.gid : selected;
+      vp = saved.pos; follow = false; lastLists = '';
       held = saved.behind ? null : saved.pos;
       offerText.textContent = saved.held ? 'You paused your view ' + (lag < 1 ? 'at live' : duration(lag) + ' before live') + '. Resume from exactly there, or jump to live.' :
         saved.behind ? 'You were watching ' + duration(lag) + ' behind live. It carries on from where you stopped; jump to live to skip ahead.' :
@@ -321,7 +326,7 @@
       var prev = idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0};
       var inProgress = !!(play.trace && elapsed < play.trace.t_end);
       var shown = inProgress ? Object.assign({}, play, {kind: 'snap', text: 'Play in progress.', score: prev}) : play;
-      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, {plays: g.plays.slice(0, idx).concat([shown]), idx: idx});
+      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, {plays: g.plays.slice(0, idx).concat([shown]), idx: idx, rate: viewRate, frozen: viewRate === 0});
       tickers(pos, w);
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }
@@ -337,6 +342,8 @@
     var history = null;
     if (opts.history) Promise.resolve().then(opts.history).then(function (h) { history = h; }).catch(function () {});
     view3d.onclick = function () { want3d = !want3d; note3d.hidden = true; try { localStorage.setItem(key3d, want3d ? '1' : '0'); } catch (e) { /* ignore */ } if (want3d && !mod3d) load3d(); destroyViewer(); render(); };
+    leaveYes.onclick = function () { var go = leaveGo; leaveGo = null; leaveBox.hidden = true; storeSave(); if (go) go(); };
+    leaveNo.onclick = function () { leaveGo = null; leaveBox.hidden = true; };
     jump.onclick = liveBtn.onclick = function () { held = null; follow = true; vp = null; gapSeen = false; offerBox.hidden = true; pollGame(); render(); storeSave(); };
     pause.onclick = function () { stepView(); if (held !== null) { held = null; follow = false; } else { held = viewPos(); vp = held; follow = false; } offerBox.hidden = true; render(); pollGame(); storeSave(); };
     resumeBtn.onclick = function () { held = null; follow = false; offerBox.hidden = true; render(); pollGame(); storeSave(); };
@@ -368,6 +375,9 @@
     window.addEventListener('pagehide', onHide); document.addEventListener('visibilitychange', onHide);
     poll();
     return {node: root, destroy: function () { storeSave(); dead = true; ac.abort(); clearInterval(timer); clearInterval(paint); clearInterval(saveTimer); window.removeEventListener('pagehide', onHide); document.removeEventListener('visibilitychange', onHide); destroyViewer(); },
+      // True while this view is held or behind live: other pages would show results this view has not reached.
+      behind: function () { return held !== null || !follow; },
+      askLeave: function (go) { leaveGo = go; leaveBox.hidden = false; leaveBox.scrollIntoView && leaveBox.scrollIntoView({block: 'nearest'}); },
       inspect: function () { return viewer && viewer.inspect ? viewer.inspect() : null; },
       state: function () { return {renderer: viewerKind, want3d: want3d, position: livePos(), view: viewPos(), selected: selected, play: root.dataset.play, held: held !== null, follow: follow,
         paused: !!clock && (clock.state === 'paused' || serverNow() >= clockLimit(clock))}; }};

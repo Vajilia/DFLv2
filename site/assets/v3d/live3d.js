@@ -181,8 +181,10 @@ export function create(opts) {
     present(play, seconds, previousScore, liveCtx) {
       if (S.dead || !S.ready) return;
       const now = performance.now();
-      if (S.prevPlayI === play.i && S.prevEl !== null && now > S.prevAt) S.rate = Math.max(0, Math.min(1.2, (seconds - S.prevEl) / ((now - S.prevAt) / 1000)));
-      else S.rate = 1;
+      // the page says how fast its view is moving (0 when held, paused, buffering or waiting); only without that is the rate inferred, and a first sample never assumes motion
+      if (liveCtx && Number.isFinite(liveCtx.rate)) S.rate = Math.max(0, Math.min(1.2, liveCtx.rate));
+      else if (S.prevPlayI === play.i && S.prevEl !== null && now > S.prevAt) S.rate = Math.max(0, Math.min(1.2, (seconds - S.prevEl) / ((now - S.prevAt) / 1000)));
+      else S.rate = 0;
       S.prevAt = now; S.prevEl = seconds; S.prevPlayI = play.i;
       S.play = play; S.el = seconds; S.at = now; S.prevScore = previousScore || S.prevScore; S.ctx = liveCtx || null;
     },
