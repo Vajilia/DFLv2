@@ -7,6 +7,9 @@ import * as THREE from './vendor/three.module.js';
 
 const LEN = 100, EZ = 10, WID = 160 / 3, MARGIN = 4, FIELD_L = LEN + 2 * EZ, FIELD_W = WID + 2 * MARGIN;
 const CAMS = ['sideline', 'end zone', 'top'];
+const HOLD_S = 1.2, CARD_S = 2.6;                                // the page's own durations after a traced play and for an event card
+const RUBY = '#9B111E';                                           // placeholder lettering colour for the one club with its own field marks; not an approved palette
+const ease = u => u * u * (3 - 2 * u);
 
 export function webglAvailable() {
   try { const c = document.createElement('canvas'); return !!(c.getContext('webgl2') || c.getContext('webgl')); } catch (e) { return false; }
@@ -46,7 +49,7 @@ function drawField(home) {
   const PPY = 16, W = FIELD_L * PPY, H = Math.round(FIELD_W * PPY);
   const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
   const X = yd => (yd + FIELD_L / 2) * PPY, Y = yd => (yd + FIELD_W / 2) * PPY;
-  const c0 = (home.colors && home.colors[0]) || '#28443A', c1 = (home.colors && home.colors[1]) || '#ffffff';
+  const c0 = (home.colors && home.colors[0]) || '#28443A', c1 = (home.colors && home.colors[1]) || '#ffffff', sac = home.abbr === 'SAC';
   x.fillStyle = '#1f4f2c'; x.fillRect(0, 0, W, H);
   for (let i = -LEN / 2; i < LEN / 2; i += 5) { x.fillStyle = ((i / 5) & 1) ? '#2b6a39' : '#31753f'; x.fillRect(X(i), Y(-WID / 2), 5 * PPY, WID * PPY); }
   x.globalAlpha = .9; x.fillStyle = c0; x.fillRect(X(-LEN / 2 - EZ), Y(-WID / 2), EZ * PPY, WID * PPY); x.fillRect(X(LEN / 2), Y(-WID / 2), EZ * PPY, WID * PPY); x.globalAlpha = 1;
@@ -57,7 +60,16 @@ function drawField(home) {
   x.font = (3 * PPY) + 'px system-ui, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
   for (let i = -40; i <= 40; i += 10) { if (i === 0) continue; const n = String(50 - Math.abs(i)); for (const s of [-1, 1]) { x.save(); x.translate(X(i), Y(s * (WID / 2 - 9))); x.rotate(s > 0 ? Math.PI : 0); x.fillText(n, 0, 0); x.restore(); } }
   x.font = 'bold ' + (5.2 * PPY) + 'px system-ui, sans-serif';
-  for (const s of [-1, 1]) { x.save(); x.translate(X(s * (LEN / 2 + EZ / 2)), Y(0)); x.rotate(s * -Math.PI / 2); x.fillStyle = c1; x.fillText(home.abbr || '', 0, 0); x.restore(); }
+  for (const s of [-1, 1]) { x.save(); x.translate(X(s * (LEN / 2 + EZ / 2)), Y(0)); x.rotate(s * -Math.PI / 2); x.fillStyle = sac ? RUBY : c1; if (sac) { x.strokeStyle = '#f4f4ef'; x.lineWidth = 4; x.strokeText('DFL', 0, 0); } x.fillText(sac ? 'DFL' : (home.abbr || ''), 0, 0); x.restore(); }
+  // midfield mark: the home club's own, or for the one club with its own marks a subdued ring, plus four corner hexagons
+  x.save(); x.translate(X(0), Y(0));
+  if (sac) { x.globalAlpha = .22; x.strokeStyle = '#f4f4ef'; x.lineWidth = 5; x.beginPath(); x.arc(0, 0, 6 * PPY, 0, 2 * Math.PI); x.stroke(); }
+  else { x.globalAlpha = .9; x.fillStyle = c0; x.beginPath(); x.arc(0, 0, 6 * PPY, 0, 2 * Math.PI); x.fill(); x.strokeStyle = c1; x.lineWidth = 5; x.stroke(); x.fillStyle = c1; x.font = 'bold ' + (3.2 * PPY) + 'px system-ui, sans-serif'; x.fillText(home.abbr || '', 0, 0); }
+  x.restore(); x.globalAlpha = 1;
+  if (sac) for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+    x.save(); x.translate(X(sx * (LEN / 2 + EZ - 4)), Y(sz * (WID / 2 - 4))); x.strokeStyle = RUBY; x.fillStyle = 'rgba(155,17,30,.35)'; x.lineWidth = 5; x.beginPath();
+    for (let k = 0; k < 6; k++) { const a = Math.PI / 6 + k * Math.PI / 3; x.lineTo(Math.cos(a) * 3 * PPY, Math.sin(a) * 3 * PPY); } x.closePath(); x.fill(); x.stroke(); x.restore();
+  }
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8; return tex;
 }
 function numberTexture(n, color) {
@@ -131,17 +143,40 @@ export function create(opts) {
     if (bx === null) ball.visible = false; else { ball.visible = true; ball.position.set(bx, .3 + Math.max(by, 0), bz); }
     return bx;
   }
+  // The time between plays (the hold after a traced play, the second half of an event card): players mill about where the last movement left them and, when the page
+  // has handed over the NEXT play's opening formation (nothing else of it), walk into it so the next snap starts where they already stand. `u` is 0..1 through the walk.
+  function settle(dq, q, u, t, form) {
+    const want = new Map(); if (form) form.slots.forEach(f => want.set(f.id + '|' + f.team, { x: f.X[0], z: f.Z[0] }));
+    dq.slots.forEach((s, k) => {
+      const sl = slots[k]; if (sl.id !== s.id || sl.team !== s.team) dress(sl, s);
+      const fx = s.X[dq.n - 1], fz = s.Z[dq.n - 1], w = want.get(s.id + '|' + s.team), e = ease(Math.min(Math.max(u, 0), 1)), mill = (1 - e) * .35;
+      const tx = w ? w.x : fx, tz = w ? w.z : fz;
+      const x = fx + (tx - fx) * e + Math.sin(t * 2.3 + k) * mill, z = fz + (tz - fz) * e + Math.cos(t * 1.9 + k * 1.7) * mill, vx = tx - fx, vz = tz - fz;
+      sl.g.position.set(x, 0, z); sl.g.visible = true;
+      const sp = Math.hypot(vx, vz) * (u > 0 && u < 1 ? 1 : 0), atk = (form ? form.off : q.off) === 'away' ? Math.PI / 2 : -Math.PI / 2;
+      sl.g.rotation.y = sp > .5 ? Math.atan2(vx, vz) : (s.team === (form ? form.off : q.off) ? atk : -atk); sl.g.rotation.x = 0; sl.g.position.y = 0;
+    });
+    const bx = dq.BX[dq.n - 1], bz = dq.BZ[dq.n - 1], by = dq.BY[dq.n - 1]; ball.visible = true; ball.position.set(bx, .3 + Math.max(by, 0), bz); return bx;
+  }
+  // the opening formation of the next play only: a one-frame trace the page cut for us (it never hands over the movement, the ball or the result)
+  function decodeFormation(next) { if (!next || !next.trace || next.trace.n !== 1) return null; const d = decode(next); return d ? { slots: d.slots, off: next.off } : null; }
   function lastTraced(ctx) { if (!ctx) return null; for (let i = ctx.plays.length - 1; i >= 0; i--) { const q = ctx.plays[i]; if (q.trace) return q; } return null; }
   let cur = null, curBallX = 0;
   function drawFrame(now) {
     if (!S.ready || !S.play) return;
     const p = S.play, d = decode(p);
     // between two hand-overs the moment moves at the rate the page itself is advancing (0 when the view is paused), never past the end of the movement
-    let e = S.el + Math.min(.25, Math.max(0, (now - S.at) / 1000)) * S.rate;
-    if (d) { e = Math.min(e, d.t_end); curBallX = placeAt(d, p.off, e, e >= d.t_end - 1e-6) ?? curBallX; }
-    else {                                                        // an event card: the players stay where the last movement left them
-      const q = lastTraced(S.ctx), dq = q && decode(q);
-      if (dq) curBallX = placeAt(dq, q.off, 0, true) ?? curBallX; else { slots.forEach(sl => { sl.g.visible = false; }); ball.visible = false; }
+    const adv = Math.min(.25, Math.max(0, (now - S.at) / 1000)) * S.rate;
+    let e = S.el + adv;
+    const form = S.ctx && S.ctx.next ? decodeFormation(S.ctx.next) : null;
+    if (d) {
+      const hold = e - d.t_end;                                   // the page hands over up to HOLD_S past the end of the movement: that time is the settle
+      if (hold > 1e-6) curBallX = settle(d, p, (hold - .15) / (HOLD_S - .3), now / 1000, form) ?? curBallX;
+      else { e = Math.min(e, d.t_end); curBallX = placeAt(d, p.off, e, e >= d.t_end - 1e-6) ?? curBallX; }
+      e = Math.min(e, d.t_end);
+    } else {                                                      // an event card: the players stay where the last movement left them and move on in its last HOLD_S
+      const q = lastTraced(S.ctx), dq = q && decode(q), age = S.ctx && Number.isFinite(S.ctx.age) ? S.ctx.age + adv : 0;
+      if (dq) curBallX = settle(dq, q, (age - (CARD_S - HOLD_S) - .15) / (HOLD_S - .3), now / 1000, form) ?? curBallX; else { slots.forEach(sl => { sl.g.visible = false; }); ball.visible = false; }
     }
     cur = { d, e };
     hud(p, d ? Math.min(e, d.t_end) : 0);
@@ -202,6 +237,7 @@ export function create(opts) {
     inspect() {                                                   // read-only view of what is drawn, for tests
       return { score: sb.textContent, banner: banner.textContent, facts: facts.textContent, ticker: Array.from(tick.querySelectorAll('button')).map(b => b.textContent), cam: CAMS[S.cam],
         players: slots.filter(s => s.g.visible).map(s => ({ id: s.id, team: s.team, x: s.g.position.x, z: s.g.position.z })), ball: ball.visible ? { x: ball.position.x, z: ball.position.z } : null,
+        ctx: S.ctx && { plays: S.ctx.plays.length, idx: S.ctx.idx, next: S.ctx.next ? { i: S.ctx.next.i, n: S.ctx.next.trace && S.ctx.next.trace.n, keys: Object.keys(S.ctx.next) } : null },
         memory: { geometries: renderer.info.memory.geometries, textures: renderer.info.memory.textures }, off: S.play && S.play.off, el: cur && cur.e };
     },
     destroy() {

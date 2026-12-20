@@ -90,3 +90,9 @@ Every surface on Watch now (the field, scoreboard, play text, other games' score
 - The saved time is rounded down (to a thousandth), never to the nearest tenth, so a reload cannot land on a reveal. It is the pinned time of the whole broadcast and is independent of which game is selected: an address that names a game decides what is shown, the saved time decides when.
 - Leaving Watch Now for a page that shows released results (Home, Schedule, Standings, Honors) while the view is held or behind live asks first. Stay and browser Back put the address back; nothing else is rendered. Leave anyway remembers the held position for the way back.
 - The page tells the 3D renderer how fast the view is really moving (`ctx.rate`, 0 when held, paused, buffering or waiting for data). The renderer never assumes motion for a first frame.
+
+### Between plays in the 3D view
+
+- After a play's result is on screen the page may hand the renderer `ctx.next`: the NEXT play's opening formation only (its index, which side has the ball, and a one-frame trace cut by the page: no movement, ball path, text, kind or result). It is never sent while a play is still in progress, and only when the next play is already released and loaded. The renderer uses it to walk the players into that formation during the hold after a traced play and the last 1.2 s of an event card; without it the players just mill where the movement left them.
+- `ctx.age` is how far into the current play the view is (used for event cards); `ctx.rate` and `ctx.frozen` are as above.
+- The one club with its own field marks (placeholder ruby lettering, a subdued midfield ring and four corner hexagons) has them when it is the home club; every other field uses only the home club's public colours and abbreviation. These are development placeholders, not approved identities.

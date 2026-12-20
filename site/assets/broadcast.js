@@ -236,6 +236,15 @@
       }).catch(function (e) { if (!dead && !which && e.name !== 'AbortError') { error = e.status === 404 ? 'Waiting for the next released broadcast data.' : e.message; render(); } }).finally(function () { g.loading = false; });
     }
     // A saved position belongs to one run and one season: the page's own run identity (league and season) plus the shape of the schedule it is looking at, so a fresh run that reuses game ids never inherits it.
+    // The first frame of a trace as a trace of its own (n = 1): the 44 player coordinates and the 3 ball values at the first instant.
+    function formationOf(t) {
+      try {
+        if (!t || !(t.n >= 1) || typeof t.pos !== 'string' || typeof t.ball !== 'string') return null;
+        var take = function (s, cols) { var bin = atob(s), u = new Uint8Array(bin.length), a, out = new Int16Array(cols); for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); a = new Int16Array(u.buffer); for (var c = 0; c < cols; c++) out[c] = a[c * t.n]; return out; };
+        var enc = function (a) { var u = new Uint8Array(a.buffer), s = ''; for (var i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s); };
+        return {n: 1, dt: t.dt, t_end: 0, ids: t.ids, pos: enc(take(t.pos, 44)), ball: enc(take(t.ball, 3)), ball_from: 0};
+      } catch (e) { return null; }
+    }
     function runKey() {
       if (!schedule) return null;
       var first = schedule.windows[0] && schedule.windows[0].games[0];
@@ -326,7 +335,11 @@
       var prev = idx > 0 ? g.plays[idx - 1].score : {away: 0, home: 0};
       var inProgress = !!(play.trace && elapsed < play.trace.t_end);
       var shown = inProgress ? Object.assign({}, play, {kind: 'snap', text: 'Play in progress.', score: prev}) : play;
-      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, {plays: g.plays.slice(0, idx).concat([shown]), idx: idx, rate: viewRate, frozen: viewRate === 0});
+      var ctx = {plays: g.plays.slice(0, idx).concat([shown]), idx: idx, rate: viewRate, frozen: viewRate === 0, age: Math.max(0, Math.min(elapsed, play.dur))};
+      // After a play's result is on screen the renderer may walk the players into the NEXT play's opening formation: only that one frame, never its movement, ball, text or result.
+      var nxt = g.plays[idx + 1];
+      if (!inProgress && nxt && nxt.trace) { var f = formationOf(nxt.trace); if (f) ctx.next = {i: nxt.i, off: nxt.off, trace: f}; }
+      viewer.present(shown, play.trace ? Math.min(elapsed, play.trace.t_end + 1.2) : 0, prev, ctx);
       tickers(pos, w);
       root.dataset.gid = selected; root.dataset.play = play.i; root.dataset.position = pos.toFixed(2);
     }

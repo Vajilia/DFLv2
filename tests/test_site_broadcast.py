@@ -34,6 +34,7 @@ class BroadcastPage(unittest.TestCase):
         cls.browser.close()
         cls.pw.stop()
 
+    SAC_HOME = ('test_the_club_with_its_own_field_marks_has_them_in_3d_and_nobody_else_does',)
     TWO_WINDOWS = ('test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window',)
 
     def window_specs(self, path, path2, path3):
@@ -54,6 +55,8 @@ class BroadcastPage(unittest.TestCase):
         for i,p in enumerate(self.game['plays']):
             p['text'] = 'FRESH-UNRELEASED-PLAY-%d' % i
             p['score'] = {'away':i, 'home':i+1}
+        if self._testMethodName in self.SAC_HOME:
+            self.game['teams']['home']['abbr'] = 'SAC'
         self.game['final'] = dict(self.game['plays'][-1]['score'])
         self.game['winner'] = 'home'
         self.game['tie'] = False
@@ -436,6 +439,95 @@ class BroadcastPage(unittest.TestCase):
         p.get_by_role('button',name='Leave anyway',exact=True).click()
         p.wait_for_function("location.hash === '#/honors'",timeout=5000)
         self.assertEqual(self.saved_entry(p)['held'],True,'what was held is remembered for the way back')
+        self.assertEqual(self.errors,[])
+
+    def decoded(self, tr, off):
+        import base64, struct
+        n=tr['n']; a=struct.unpack('<%dh' % (44*n),base64.b64decode(tr['pos']))
+        cols=[]
+        for c in range(44):
+            run=0; col=[]
+            for i in range(n):
+                run+=a[c*n+i]; col.append(run/100)
+            cols.append(col)
+        wid=160/3
+        def world(x,y): return (x-50,wid/2-y) if off=='away' else (50-x,y-wid/2)
+        return [[world(cols[2*k][i],cols[2*k+1][i]) for k in range(22)] for i in range(n)]
+
+    def test_between_plays_players_walk_into_the_next_formation_and_the_renderer_sees_only_that(self):
+        plays,_,length=B.timeline(self.game,960)
+        a,b=plays[6],plays[7]
+        end=self.decoded(a['trace'],a['off'])[-1]
+        first=self.decoded(b['trace'],b['off'])[0]
+        def at(el):
+            self.move(a['t0']+el+B.DELAY_S+.001,'paused')
+        self.move(a['t0']+a['trace']['t_end']*.5+B.DELAY_S,'paused')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % a['i'],timeout=15000)
+        self.three_d(p)
+        p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+        p.wait_for_timeout(300)
+        d=p.evaluate('DFL_VIEWER.broadcast().inspect()')
+        self.assertIsNone(d['ctx']['next'],'while the play is still moving the renderer is handed nothing of the next one')
+        # the result is on screen: the hold after the movement
+        def sample(el):
+            at(el); p.wait_for_function("DFL_VIEWER.broadcast().state().view > %f" % (a['t0']+el+B.DELAY_S-.02),timeout=10000); p.wait_for_timeout(500)
+            return p.evaluate('DFL_VIEWER.broadcast().inspect()')
+        te=a['trace']['t_end']
+        d=sample(te+.5)
+        self.assertEqual(d['ctx']['next'],{'i':b['i'],'n':1,'keys':['i','off','trace']},'one frame of formation, no movement, ball, text or result')
+        self.assertEqual(d['ctx']['idx'],a['i'])
+        d2=sample(te+1.18)
+        got={q['id']:(q['x'],q['z']) for q in d2['players']}
+        ids=a['trace']['ids']
+        # the players that the next play uses end where its first frame has them
+        nxt_ids=b['trace']['ids']
+        close=0
+        for k,pid in enumerate(nxt_ids):
+            if pid in got:
+                gx,gz=got[pid]; close+= abs(gx-first[k][0])<.5 and abs(gz-first[k][1])<.5
+        self.assertGreaterEqual(close,20,'at the end of the hold the players already stand in the next formation (%d of 22)' % close)
+        # mid-walk the players that move are between the two
+        mid={q['id']:(q['x'],q['z']) for q in d['players']}
+        moved=[k for k,pid in enumerate(ids) if abs(end[k][0]-first[k][0])>3 and pid in mid]
+        if moved:
+            between=sum(min(end[k][0],first[k][0])-.6<=mid[ids[k]][0]<=max(end[k][0],first[k][0])+.6 for k in moved)
+            self.assertGreaterEqual(between,len(moved)-1)
+        self.assertEqual(self.errors,[])
+
+    def ruby_pixels(self, p):
+        import io
+        from PIL import Image
+        img=Image.open(io.BytesIO(p.locator('.v3d canvas').screenshot())).convert('RGB')
+        w,h=img.size; px=img.load()
+        return sum(1 for x in range(w) for y in range(h) if (lambda r,g,b: abs(r-155)<30 and g<70 and b<80 and r>g+60)(*px[x,y]))
+
+    def top_view_3d(self):
+        plays,_,length=B.timeline(self.game,960)
+        self.move(plays[5]['t0']+.5+B.DELAY_S,'paused')
+        p=self.page(width=1200,spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % plays[5]['i'],timeout=15000)
+        self.three_d(p)
+        p.wait_for_function("DFL_VIEWER.broadcast().inspect() && DFL_VIEWER.broadcast().inspect().players.length === 22",timeout=15000)
+        for _ in range(2):
+            p.locator('.v3d button',has_text='Camera').click()
+        p.wait_for_timeout(1500)
+        return p
+
+    def test_the_club_with_its_own_field_marks_has_them_in_3d_and_nobody_else_does(self):
+        p=self.top_view_3d()
+        self.assertGreater(self.ruby_pixels(p),60,'ruby lettering and corner hexagons are on the field')
+        self.assertEqual(self.errors,[])
+
+    def test_the_field_of_another_club_carries_no_such_marks(self):
+        # same page, same camera, the home club is not the marked one: no ruby field marks at all
+        p=self.top_view_3d()
+        self.assertLess(self.ruby_pixels(p),30)
+        self.assertEqual(self.errors,[])
+
+    def test_the_field_of_another_club_carries_no_such_marks(self):
+        p=self.top_view_3d()          # the same page and camera with an ordinary home club
+        self.assertLess(self.ruby_pixels(p),10)
         self.assertEqual(self.errors,[])
 
     def test_a_held_first_frame_in_3d_does_not_move_after_a_reload_or_a_switch(self):
