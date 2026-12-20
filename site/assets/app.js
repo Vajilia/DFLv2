@@ -113,6 +113,21 @@
       return o && o.format === 'dfl-feed-status' && o.format_version === 1 ? o : null;
     }).catch(function () { return null; });
   }
+  // The one rule for the end of a season, used by the health line, the home headline and Watch Now: 'complete' or 'finishing' only for a broadcast whose
+  // heartbeat AND runner are both fresh (90 s) and not in error; otherwise null (then the ordinary line, or a warning, shows).
+  function seasonKind(st, now) {
+    if (!st || st.source !== 'broadcast' || !st.runner || st.runner.state === 'error') return null;
+    var chk = Date.parse(st.checked_at), rs = Date.parse(st.runner.updated_at);
+    if (st.season_state !== 'finishing' && st.season_state !== 'complete') return null;
+    return !isNaN(chk) && !isNaN(rs) && now - rs <= SEASON_FRESH_MS && now - chk <= SEASON_FRESH_MS && now - chk <= STALE_MS && (st.export || {}).ok !== false ? st.season_state : null;
+  }
+  // seasonLine(status, now) -> null for a feed that is not a broadcast, else {kind: 'complete'|'finishing'|'playing'|'unavailable', level, text}
+  function seasonLine(st, now) {
+    if (!st || st.source !== 'broadcast') return null;
+    var k = seasonKind(st, now), hl = health(st, now);
+    if (k) return { kind: k, level: hl.level, text: hl.text };
+    return { kind: hl.level === 'bad' || hl.level === 'warn' ? 'unavailable' : 'playing', level: hl.level, text: hl.text };
+  }
   // health(status, now) -> {level: 'ok'|'paused'|'warn'|'bad', text}. Pure, so it is tested on its own.
   function health(st, now) {
     if (!st) return null;
@@ -126,8 +141,8 @@
     if (!rn) return { level: 'warn', text: bc ? 'No broadcast status is available.' : 'No simulation runner status is available.' };
     if (!bc && rn.limit_reached) return { level: 'paused', text: 'Review limit reached: the league stopped by design at ' + (rn.until_events != null ? rn.until_events : rn.events) + ' events and is waiting for the owner\u2019s review. It is not advancing.' };
     // the season's own end (broadcast only): one coarse word the daemon computes from the public bytes; it comes before the paused line because the clock stands still at the end of a season
-    var se = bc && rn.state !== 'error' && (st.season_state === 'finishing' || st.season_state === 'complete') ? st.season_state : null, rs = Date.parse(rn.updated_at);
-    if (se && !isNaN(rs) && now - rs <= SEASON_FRESH_MS && now - chk <= SEASON_FRESH_MS) return se === 'finishing' ? { level: 'ok', text: 'Season finishing.' } : { level: 'paused', text: 'Season complete.' };
+    var se = seasonKind(st, now);
+    if (se) return se === 'finishing' ? { level: 'ok', text: 'Season finishing.' } : { level: 'paused', text: 'Season complete.' };
     if (rn.state === 'paused') return { level: 'paused', text: bc ? 'Broadcast paused.' : 'Simulation paused. The league is not advancing.' };
     if (rn.state === 'stopped') return { level: 'paused', text: bc ? 'Broadcast stopped.' : 'Simulation stopped. The league is not advancing.' };
     var ru = Date.parse(rn.updated_at);
@@ -235,6 +250,16 @@
   }
 
   // ---------------------------------------------------------------- pages
+  function broadcastFeed() { return !!(S.status && S.status.source === 'broadcast'); }
+  function seasonSettled() { var l = seasonLine(S.status, Date.now()); return !l || l.kind === 'complete'; }
+  // A broadcast release can already hold every event while the honors are still being verified: only a fresh, verified 'Season complete.' lets the page say the year is complete.
+  function homeHeadline(s) {
+    var l = seasonLine(S.status, Date.now());
+    S.seasonShown = l ? l.kind : '';
+    if (!l || s.phase !== 'complete' || l.kind === 'complete') return s.status_text;
+    if (l.kind === 'unavailable') return 'The ' + s.year + ' league year has played out. Its completion cannot be confirmed right now: ' + l.text;
+    return 'The ' + s.year + ' league year is finishing: the last results are still being published.';
+  }
   function pageHome() {
     return files('season.json', 'notices.json', 'teams.json', 'schedule.json', 'playoffs.json').then(function (a) {
       var s = a[0], n = a[1], T = teamIndex(a[2]), sch = a[3], po = a[4];
@@ -242,13 +267,13 @@
       var out = [];
       out.push(h('div', { class: 'stack', style: 'gap:8px;padding-top:0' },
         h('div', { class: 'eyebrow', text: 'SEASON ' + s.season + ' · LEAGUE YEAR ' + s.year }),
-        h('h1', { text: s.status_text }),
+        h('h1', { text: homeHeadline(s) }),
         h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': String(s.events_total), 'aria-valuenow': String(s.events_done), 'aria-label': 'League year progress' }, h('i', { style: 'width:' + pctDone + '%' })),
-        h('div', { class: 'sub', text: s.events_done + ' of ' + s.events_total + ' calendar events done (' + pctDone + '%).' })));
+        h('div', { class: 'sub', text: s.events_done + ' of ' + s.events_total + (broadcastFeed() ? ' calendar events processed (' : ' calendar events done (') + pctDone + '%).' })));
       var champ = s.champion || (po.status === 'complete' ? po.champion : null);
-      if (champ && T[champ]) out.push(h('div', { class: 'champ' }, badge(T[champ], 'lg'), h('div', null, h('div', { class: 'eyebrow', text: 'DIAMOND CORONATION CHAMPION · ' + s.year }), h('div', { class: 'big', text: T[champ].full_name }), s.complete ? h('div', { class: 'sub', text: 'Season ' + s.season + ' is complete.' }) : null)));
+      if (champ && T[champ]) out.push(h('div', { class: 'champ' }, badge(T[champ], 'lg'), h('div', null, h('div', { class: 'eyebrow', text: 'DIAMOND CORONATION CHAMPION · ' + s.year }), h('div', { class: 'big', text: T[champ].full_name }), s.complete ? h('div', { class: 'sub', text: seasonSettled() ? 'Season ' + s.season + ' is complete.' : 'Season ' + s.season + ' results are still being confirmed.' }) : null)));
       out.push(h('div', { class: 'kpis' },
-        kpi(s.phase, 'phase'),
+        kpi(s.phase === 'complete' && !seasonSettled() ? 'finishing' : s.phase, 'phase'),
         kpi(s.regular_weeks.total ? s.regular_weeks.played + ' / ' + s.regular_weeks.total : '–', 'regular-season weeks played'),
         kpi(s.simulation_date ? fmtDate(s.simulation_date) : '–', 'simulation date'),
         kpi(s.last_event ? s.last_event.label : 'none yet', 'last event'),
@@ -451,7 +476,7 @@
           h('td', { class: 'l', text: fmtDate(e.date) }), h('td', { class: 'l', text: e.label }), h('td', { class: 'l hide-sm', text: e.phase }),
           h('td', { class: 'l' }, h('span', { class: 'pill ' + (e.index === nextIdx ? 'live' : ''), text: e.status === 'done' ? 'done' : e.index === nextIdx ? 'next' : 'upcoming' }))));
       });
-      return [h('h1', { text: 'Calendar' }), h('div', { class: 'sub', text: 'League year ' + cal.year + ' · ' + s.events_done + ' of ' + s.events_total + ' events done.' }),
+      return [h('h1', { text: 'Calendar' }), h('div', { class: 'sub', text: 'League year ' + cal.year + ' · ' + s.events_done + ' of ' + s.events_total + (broadcastFeed() ? ' events processed.' : ' events done.') }),
         tableWrap(h('table', null, h('thead', null, h('tr', null, h('th', { class: 'l', text: 'Date' }), h('th', { class: 'l', text: 'Event' }), h('th', { class: 'l hide-sm', text: 'Phase' }), h('th', { class: 'l', text: 'Status' }))), tb))];
     });
   }
@@ -607,7 +632,7 @@
     return playbackReady().then(function (P) {
       return Promise.all([loadOnce('link', 'assets/broadcast.css'), loadOnce('script', 'assets/broadcast.js')]).then(function () {
         if (token !== render.token) return [];
-        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P, history: function () { return S.manifest && S.manifest.files['history.json'] ? file('history.json') : null; }});
+        S.broadcast = window.DFLBroadcast.create({base: CFG.broadcast || (BASE + 'broadcast/'), gid: gid, playback: P, season: function () { return seasonLine(S.status, Date.now()); }, history: function () { return S.manifest && S.manifest.files['history.json'] ? file('history.json') : null; }});
         return [S.broadcast.node];
       });
     });
@@ -721,8 +746,9 @@
     broadcastStatusBusy = true;
     loadStatus().then(function (st) {
       if (st && (!S.status || !Number.isFinite(Date.parse(S.status.checked_at)) || Date.parse(st.checked_at) >= Date.parse(S.status.checked_at))) S.status = st;
-      var shown = JSON.stringify(health(S.status, Date.now()));
+      var shown = JSON.stringify(health(S.status, Date.now())), sl = seasonLine(S.status, Date.now()), kind = sl ? sl.kind : '';
       if (shown !== broadcastHealthShown) { broadcastHealthShown = shown; chrome(); }
+      if (S.route && S.route.name === '' && S.seasonShown !== undefined && kind !== S.seasonShown) render();      // the open home page follows the season word without a reload
     }).finally(function () { broadcastStatusBusy = false; });
   }
   // Capture before hash navigation resets the scroll position. Explicit replay back links
@@ -747,5 +773,5 @@
     check();
     if (!window.DFL_EMBED) { setInterval(check, REFRESH_MS); setInterval(checkBroadcastStatus, 2000); }
   }
-  window.DFL_VIEWER = { render: render, state: S, health: health, chrome: chrome, replay: function () { return S.pb.viewer; }, broadcast: function () { return S.broadcast; } };
+  window.DFL_VIEWER = { render: render, state: S, health: health, seasonLine: seasonLine, chrome: chrome, replay: function () { return S.pb.viewer; }, broadcast: function () { return S.broadcast; } };
 })();

@@ -140,6 +140,26 @@ class BroadcastPage(unittest.TestCase):
         self.assertFalse(any('/feed/' in r for r in self.requests))
         self.assertEqual(self.errors,[])
 
+    def test_watch_now_says_the_same_season_word_as_the_rest_of_the_site(self):
+        self.move(0, 'running')
+        p=self.page()
+        def line(status):
+            p.evaluate("s => { DFL_VIEWER.state.status = s; }", status)
+            p.wait_for_timeout(350)
+            return p.inner_text('.broadcast p.notice[role=status]')
+        now=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        old=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time()-400))
+        def st(word, at=now, runner='paused'):
+            return {'format':'dfl-feed-status','format_version':1,'source':'broadcast','checked_at':at,'season_state':word,'export':{'ok':True},
+                    'runner':{'state':runner,'updated_at':at}}
+        self.assertTrue(line(None).startswith('Broadcast '))
+        self.assertTrue(line(st('finishing')).startswith('Season finishing'))
+        self.assertTrue(line(st('complete')).startswith('Season complete'))
+        self.assertTrue(line(st('complete', old)).startswith('Updates may be stalled'), 'a stale heartbeat is a warning, never a complete')
+        self.assertTrue(line(st('complete', runner='error')).startswith('The broadcast publisher stopped'))
+        self.assertTrue(line(st('complete')).startswith('Season complete'))
+        self.assertEqual(self.errors,[])
+
     def test_late_join_refresh_and_clock_skew_share_the_same_play(self):
         plays,_,_=B.timeline(self.game,960)
         traced=next(p for p in plays if p['trace'] and p['trace']['t_end']>=3)

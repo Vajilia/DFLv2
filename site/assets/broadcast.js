@@ -144,7 +144,9 @@
       var pos = position();
       if (pos === null || !schedule) { health.textContent = error || 'Connecting to the broadcast…'; return; }
       var frozen = clock.state === 'paused' || serverNow() >= clockLimit(clock);
-      health.textContent = (frozen ? 'Broadcast paused' : 'Broadcast running') + ' · season clock ' + duration(pos) + (error ? ' · ' + error : '');
+      var sl = opts.season && opts.season(), word = sl && (sl.kind === 'complete' ? 'Season complete' : sl.kind === 'finishing' ? 'Season finishing' : null);
+      health.textContent = sl && sl.kind === 'unavailable' ? sl.text + ' · season clock ' + duration(pos) + (error ? ' · ' + error : '') :
+        (word || (frozen ? 'Broadcast paused' : 'Broadcast running')) + ' · season clock ' + duration(pos) + (error ? ' · ' + error : '');
       lists(pos);
       root.querySelectorAll('[data-start]').forEach(function (e) { e.textContent = 'Kickoff in ' + duration(+e.dataset.start - pos); });
       if (!selected) {

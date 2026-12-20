@@ -100,6 +100,106 @@ class Health(unittest.TestCase):
         simulation = self.h(dict(doc(runner='paused'), season_state='complete'))
         self.assertIn('Simulation paused', simulation['text'], 'the word belongs to the broadcast only')
 
+    def test_one_rule_for_the_season_line_and_the_home_headline(self):
+        def line(word, **kw):
+            d = dict(doc(**kw), source='broadcast')
+            if word:
+                d['season_state'] = word
+            return self.page.evaluate("([d, now]) => window.DFL_VIEWER.seasonLine(d, now)", [d, NOW * 1000])
+        self.assertEqual(line('complete', runner='paused')['kind'], 'complete')
+        self.assertEqual(line('finishing', runner='paused')['kind'], 'finishing')
+        self.assertEqual(line(None, runner='running')['kind'], 'playing')
+        self.assertEqual(line('complete', runner='paused', checked=-120)['kind'], 'playing', 'a word older than 90 s is not trusted')
+        self.assertEqual(line('complete', runner='paused', checked=-6 * 60)['kind'], 'unavailable')
+        self.assertEqual(line('complete', runner='error', err='IOError')['kind'], 'unavailable')
+        self.assertEqual(line('complete', runner='paused', ok=False)['kind'], 'unavailable', 'a failed export is a warning, never a complete')
+        self.assertEqual(line('complete', runner=None)['kind'], 'unavailable')
+        self.assertIsNone(self.page.evaluate("d => window.DFL_VIEWER.seasonLine(d, 0)", dict(doc(), season_state='complete')), 'only a broadcast has a season line')
+
+    def test_an_open_home_page_never_says_the_year_is_complete_until_verified(self):
+        import time
+        import preview_site
+        tmp = tempfile.mkdtemp()
+        old = preview_site.Handler.feed_root
+        p = None
+        try:
+            root = os.path.join(tmp, 'feed')
+            shutil.copytree(FIXTURE, root)
+            preview_site.Handler.feed_root = root
+            def write(word, checked=0, runner='paused', err=None):
+                d = dict(doc(runner=runner, err=err), source='broadcast')
+                d['checked_at'] = ST.now_iso(time.time() + checked)
+                d['runner']['updated_at'] = d['checked_at']
+                if word:
+                    d['season_state'] = word
+                ST.write_atomic(os.path.join(root, 'status.json'), d)
+            def headline():
+                return p.evaluate("document.querySelector('#app h1').textContent")
+            def sub():
+                return p.evaluate("document.querySelector('#app .sub').textContent")
+            def health():
+                return p.evaluate("document.querySelector('.health').textContent")
+            write('finishing')
+            p = self.browser.new_page()
+            p.goto(f'http://127.0.0.1:{self.port}/')
+            p.wait_for_function("document.querySelector('.health') && document.querySelector('#app h1')")
+            self.assertEqual(health(), 'Season finishing.')
+            self.assertIn('finishing', headline())
+            self.assertNotIn('complete', headline().lower())
+            self.assertIn('events processed', sub())
+            self.assertNotIn('done', sub())
+            self.assertNotIn('is complete', p.inner_text('#app'), 'no older completion text anywhere on the page')
+            for step, word, kw, want_h, want_line in [
+                ('verified', 'complete', {}, 'is complete', 'Season complete.'),
+                ('damage', 'finishing', {}, 'finishing', 'Season finishing.'),
+                ('repair', 'complete', {}, 'is complete', 'Season complete.'),
+                ('next season starts', None, {'runner': 'running'}, 'finishing', 'Broadcast running.'),
+                ('publisher error', 'complete', {'runner': 'error', 'err': 'IOError'}, 'cannot be confirmed', None)]:
+                write(word, **kw)
+                # the page is not reloaded: the poll (every 2 s) must update the headline, the health line and the counts together
+                try:
+                    p.wait_for_function("t => document.querySelector('#app h1').textContent.includes(t)", arg=want_h, timeout=9000)
+                except Exception:
+                    self.fail('%s: headline %r, health %r' % (step, headline(), health()))
+                if want_line:
+                    self.assertEqual(health(), want_line, step)
+                if 'complete' in want_h:
+                    self.assertIn('is complete', headline().lower(), step)
+                else:
+                    self.assertNotIn('is complete', p.inner_text('#app'), step)
+            write('complete')
+            p.wait_for_function("document.querySelector('#app h1').textContent.includes('is complete')", timeout=9000)
+            # a heartbeat that stops: the page keeps the last status it read, which ages out by itself (90 s: no longer trusted; 5 min: a warning)
+            p.close()
+            p = self.browser.new_page()
+            p.clock.install()
+            p.goto(f'http://127.0.0.1:{self.port}/')
+            p.wait_for_function("document.querySelector('.health') && document.querySelector('#app h1')")
+            self.assertEqual(health(), 'Season complete.')
+            p.clock.fast_forward(100000)
+            p.wait_for_function("t => document.querySelector('#app h1').textContent.includes(t)", arg='finishing', timeout=9000)
+            self.assertNotIn('is complete', p.inner_text('#app'), 'a word older than 90 s no longer says complete anywhere')
+            p.clock.fast_forward(6 * 60000)
+            p.wait_for_function("t => document.querySelector('#app h1').textContent.includes(t)", arg='cannot be confirmed', timeout=9000)
+            self.assertIn('stalled', health())
+            self.assertNotIn('is complete', p.inner_text('#app'))
+            # and a page that opens on an already stale heartbeat
+            write('complete', checked=-6 * 60)
+            p.close()
+            p = self.browser.new_page()
+            p.goto(f'http://127.0.0.1:{self.port}/')
+            p.wait_for_function("document.querySelector('.health') && document.querySelector('#app h1')")
+            self.assertIn('stalled', health())
+            self.assertIn('cannot be confirmed', headline())
+            write('complete')
+            p.reload()
+            p.wait_for_function("document.querySelector('.health') && document.querySelector('#app h1')")
+            self.assertEqual(health(), 'Season complete.', 'a normal reload (browser caching) shows the same thing')
+        finally:
+            if p: p.close()
+            preview_site.Handler.feed_root = old
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_broadcast_preparation_time_is_not_labelled_as_publication_age(self):
         saved = self.page.evaluate("({status: DFL_VIEWER.state.status, at: DFL_VIEWER.state.manifest.generated_at})")
         try:
