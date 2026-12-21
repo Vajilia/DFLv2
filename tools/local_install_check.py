@@ -107,13 +107,13 @@ class Host:
         self.procs = {}
         self.n = 0
 
-    def _cmd(self, tool, args):
+    def _cmd(self, tool, args, env_extra=None):
         self.n += 1
-        env = dict(self.env, DFL_AUDIT_LOG=str(self.audit / ("%03d-%s.log" % (self.n, tool))))
+        env = dict(self.env, DFL_AUDIT_LOG=str(self.audit / ("%03d-%s.log" % (self.n, tool))), **(env_extra or {}))
         return [sys.executable, "-I", "-B", str(self.launcher), str(self.repo / "tools" / tool)] + [str(a) for a in args], env
 
-    def call(self, tool, args, timeout=300):
-        cmd, env = self._cmd(tool, args)
+    def call(self, tool, args, timeout=300, env_extra=None):
+        cmd, env = self._cmd(tool, args, env_extra)
         return subprocess.run(cmd, cwd=str(self.run), env=env, capture_output=True, text=True, timeout=timeout)
 
     def spawn(self, name, tool, args):
@@ -330,11 +330,14 @@ def main(argv=None):
             d.mkdir(mode=0o700)
         rep.step("the installed plan is the package's plan", sha256(srv / "store" / "plan.json") == pm["store"]["plan_sha256"], "")
         repo = opt / "repo"
-        stray = subprocess.run(["grep", "-rIl", str(ROOT), str(repo)], capture_output=True, text=True).stdout.split()
-        rep.step("the installed tree never names the checkout's path", not stray, stray[:3])
+        allm = subprocess.run(["grep", "-rIl", str(ROOT), str(repo)], capture_output=True, text=True).stdout.split()
+        records = [m for m in allm if m.startswith((str(repo / "docs") + os.sep, str(repo / "tools" / "recovery_run") + os.sep))]
+        stray = [m for m in allm if m not in records]
+        rep.facts["checkout_path_named_only_in_committed_records"] = {"files": len(records), "where": "docs/ and tools/recovery_run/ (text records of earlier runs)"}
+        rep.step("no CODE in the installed tree names the checkout's path (%d committed records under docs/ and tools/recovery_run/ quote it as text)" % len(records), not stray, stray[:3])
 
         # ---------------------------------------------------------------- dependencies
-        local = {"dflsite"} | {p.stem for p in (repo / "tools").glob("*.py")} | {p.stem for p in (repo / "src" / "dflsite").glob("*.py")}
+        local = {p.name for p in (repo / "src").iterdir() if p.is_dir()} | {p.stem for p in (repo / "tools").glob("*.py")} | {p.stem for p in (repo / "src" / "dflsite").glob("*.py")}
         rt = [str(repo / "tools" / t) for t in RUNTIME_TOOLS]
         deps_rt = third_party_imports(rt + list((repo / "src" / "dflsite").glob("*.py")), local)
         req = [l.split("#")[0].strip() for l in (repo / "requirements.txt").read_text().splitlines() if l.split("#")[0].strip()]
@@ -388,8 +391,12 @@ def main(argv=None):
             pass
         gids = [gm["gid"] for w in (sched or {}).get("windows", []) for gm in w["games"]]
         rep.step("the public schedule is there and lists the games", bool(gids), "%d games" % len(gids))
-        early = [n for n in tree_hashes(str(pub)) if re.search(r"/(games|replays)/", n)]
-        rep.step("nothing from a game is public before its time (paused at the start)", not early, early[:3])
+        early = [n for n in tree_hashes(str(pub)) if re.search(r"(^|/)(games|replays)/", n) and n != os.path.join("broadcast", "replays", "index.json")]
+        try:
+            lib = json.loads((pub / "broadcast" / "replays" / "index.json").read_text())
+        except (OSError, ValueError):
+            lib = {"games": ["unreadable"]}
+        rep.step("nothing from a game is public before its time (paused at the start; the replay library is empty)", not early and lib.get("games") == [], early[:3])
 
         # ---------------------------------------------------------------- viewer
         (run / "config.js").write_text('window.DFL_CONFIG={broadcastOnly:true,broadcast:"/broadcast/"};')
@@ -472,8 +479,10 @@ def main(argv=None):
         before = status()
         pos_before = before.get("position_now")
         code = host.stop("daemon")
+        still_open = (guard / "RUN_OPEN").exists()
+        inc = host.call("broadcast_run.py", ["incident", "--root", srv, "--public", pub, "--guard", guard], env_extra={"SERVICE_RESULT": "success"})     # what the unit's ExecStopPost= runs
         marker_closed = not (guard / "RUN_OPEN").exists()
-        rep.step("clean stop (SIGTERM): the daemon exits 0 and its run marker is closed", code == 0 and marker_closed, "exit=%s RUN_OPEN present=%s" % (code, not marker_closed))
+        rep.step("clean stop (SIGTERM): the daemon exits 0; the stop hook (ExecStopPost) closes the run marker and makes no latch", code == 0 and inc.returncode == 0 and still_open and marker_closed and not (guard / "TRIPPED").exists(), "exit=%s marker open after daemon=%s closed after hook=%s latch=%s" % (code, still_open, marker_closed, (guard / "TRIPPED").exists()))
         g = host.call("broadcast_run.py", ["gate", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev])
         host.spawn("daemon", "broadcast_run.py", ["run", "--root", srv, "--public", pub, "--deadline", str(time.time() + 40 * 60), "--max-public-gb", "1", "--guard", guard])
         time.sleep(8)
@@ -481,8 +490,8 @@ def main(argv=None):
         pos_after = after.get("position_now")
         time.sleep(5)
         after2 = status()
-        rep.step("restart: the gate passes, the daemon comes back PAUSED at the position it stopped at, and stays there",
-                 g.returncode == 0 and after.get("paused_file") and pos_before is not None and abs((pos_after or 0) - pos_before) < 1.5 and abs((after2.get("position_now") or 0) - (pos_after or 0)) < 0.05,
+        rep.step("restart: the gate passes with no latch, the daemon comes back PAUSED at the position it stopped at, and stays there",
+                 g.returncode == 0 and not (guard / "TRIPPED").exists() and after.get("paused_file") and pos_before is not None and abs((pos_after or 0) - pos_before) < 1.5 and abs((after2.get("position_now") or 0) - (pos_after or 0)) < 0.05,
                  "before %.2f after %.2f then %.2f" % (pos_before or -1, pos_after or -1, after2.get("position_now") or -1))
         notes_file = srv / "store" / "owner_control" / "review" / "notes.jsonl"
         rep.step("the owner's note is still there after the restart", notes_file.exists() and len(notes_file.read_text().splitlines()) == 1)
@@ -490,7 +499,7 @@ def main(argv=None):
         # ---------------------------------------------------------------- hard kill
         host.call("broadcast_run.py", ["resume", "--root", srv, "--guard", guard])
         time.sleep(4)
-        code = host.stop("daemon", signal.SIGKILL)
+        code = host.stop("daemon", signal.SIGKILL)       # the host died: the stop hook never ran, so the run marker stays open
         g = host.call("broadcast_run.py", ["gate", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev])
         trip = guard / "TRIPPED"
         kind = None
@@ -498,7 +507,7 @@ def main(argv=None):
             kind = json.loads(trip.read_text()).get("kind")
         except (OSError, ValueError):
             pass
-        rep.step("hard kill (SIGKILL): the next gate turns the unaccounted stop into a latch and the broadcast is held", trip.exists() and kind and (srv / "store" / "PAUSE").exists(), "gate exit %s latch kind %s" % (g.returncode, kind))
+        rep.step("host loss (SIGKILL, stop hook never ran): the next gate turns the unaccounted stop into a latch and the broadcast is held", trip.exists() and kind and (srv / "store" / "PAUSE").exists(), "gate exit %s latch kind %s" % (g.returncode, kind))
         res = host.call("broadcast_run.py", ["resume", "--root", srv, "--guard", guard])
         rep.step("resume is refused while the latch exists", res.returncode == 3 and (srv / "store" / "PAUSE").exists(), "exit %s" % res.returncode)
         g2 = host.call("broadcast_run.py", ["gate", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev])
@@ -528,9 +537,10 @@ def main(argv=None):
         from test_recovery_set import publish
         R2 = run / "league_root"
         R2.mkdir()
-        b1 = host.call("broadcast_build.py", ["init", "--root", R2 / "root", "--seed", "970101"], timeout=600)
-        b2 = host.call("broadcast_build.py", ["step", "--root", R2 / "root", "--events", "13"], timeout=1500)
-        rep.step("installed builder makes a disposable 13-event league (seed 970101, not the viewing league)", b1.returncode == 0 and b2.returncode == 0, (b1.stderr + b2.stderr)[-200:])
+        # the package has no league data (data/) by design, so the installed tree cannot BUILD: the league is made on the build side, and the installed tools take the set from it
+        b1 = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "init", "--root", str(R2 / "root"), "--seed", "970101"], capture_output=True, text=True, cwd=str(ROOT))
+        b2 = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "step", "--root", str(R2 / "root"), "--events", "13"], capture_output=True, text=True, cwd=str(ROOT), timeout=1500)
+        rep.step("a disposable 13-event league is built on the build side (seed 970101; the package carries no league data, so the installed tree cannot build)", b1.returncode == 0 and b2.returncode == 0, (b1.stderr + b2.stderr)[-200:])
         publish(str(R2 / "root"), str(R2 / "public"), 4000)        # virtual-time publication of what is built (test helper from the build side)
         sset = run / "set"
         rs = host.call("recovery_set.py", ["create", "--root", R2 / "root", "--public", R2 / "public", "--out", sset, "--no-preflight"], timeout=900)
@@ -593,6 +603,8 @@ def main(argv=None):
         opened = set()
         for f in host.audit.glob("*.log"):
             opened.update(l.strip() for l in f.read_text().splitlines() if l.strip())
+        third = sorted({re.sub(r".*/(site|dist)-packages/([^/]+).*", r"\2", p) for p in opened if "-packages/" in p})
+        rep.facts["third_party_packages_actually_opened_by_installed_tools"] = third
         in_checkout = sorted(p for p in opened if p.startswith(str(ROOT) + os.sep))
         in_repo = [p for p in opened if p.startswith(str(repo) + os.sep)]
         rep.facts["python_files_opened"] = {"installed_repo": len(in_repo), "stdlib_or_other": len(opened) - len(in_repo) - len(in_checkout), "checkout": len(in_checkout)}
