@@ -223,6 +223,51 @@ class WithTheModel(unittest.TestCase):
         gone = HM.HetznerListing(Api({'servers': [], 'ssh_keys': []}), 'proj', ['server', 'ssh_key'], per_page=2, marker=('ssh_key', 500), allow_unverified=True)
         self.assertFalse(T.source_removed(plan, gone), 'absent only because the token reads another project: unknown, not gone')
 
+    def _prov(self, api):
+        return HM.HetznerListing(api, 'proj', ['server', 'ssh_key'], per_page=2, marker=('ssh_key', 500), allow_unverified=True)
+
+    def test_a_missing_marker_leaves_cleanup_pending_and_never_finishes_the_job(self):
+        """Recorded resources are already gone and the project reads empty, but only because the marker is not in the listing (a token of another project, or the marker removed): cleanup stays
+        pending (manual confirmation needed), an alert says so, and nothing is deleted. A listing that holds the marker reports it as an unexpected remainder (see below)."""
+        p = T.Plan(DEADLINE, hourly_cost=0.05, project='proj', source=('proj', 'server', '1'), resources={('proj', 'server', '1')})
+        st = T.State(None)
+        st.recorded_gone = True
+        api = Api({'servers': [], 'ssh_keys': []})
+        for t in (DEADLINE, DEADLINE + T.HOUR):
+            T.step(p, st, None, self._prov(api), t)
+        self.assertFalse(st.done)
+        self.assertTrue(any('cleanup is NOT declared complete' in a[1] for a in st.alerts), st.alerts)
+        self.assertEqual([c for c in api.log if c[0] != 'GET'], [], 'only reads')
+        good = Api({'servers': [], 'ssh_keys': [item(500, 'dfl-plan-marker')]})
+        T.step(p, st, None, self._prov(good), DEADLINE + 2 * T.HOUR)
+        # With the marker present the listing is complete, but the marker itself is a resource the model does not know: it is reported as an unexpected remainder and kept. The model has no step that
+        # deletes the marker last and then expects a 404 on it (documented in hetzner_map.py, not modelled): so cleanup stays pending a manual confirmation, never declared complete on its own.
+        self.assertFalse(st.done)
+        self.assertTrue(any('unexpected resources remain and are kept: ssh_key:500' in a[1] for a in st.alerts), st.alerts)
+
+    def test_a_marker_that_disappears_between_the_two_passes_is_not_a_settled_listing(self):
+        api = Api({'servers': [], 'ssh_keys': [item(500, 'dfl-plan-marker')]})
+        state = {'calls': 0}
+        real = api.__call__
+
+        def flaky(method, path, params):
+            if path.endswith('ssh_keys') and state['calls'] >= 1:
+                state['calls'] += 1
+                return 200, {}, {'ssh_keys': [], 'meta': {'pagination': {'page': 1, 'per_page': 2, 'previous_page': None, 'next_page': None, 'last_page': 1, 'total_entries': 0}}}
+            if path.endswith('ssh_keys'):
+                state['calls'] += 1
+            return real(method, path, params)
+        ls = self._prov(flaky).list_project('proj')
+        self.assertFalse(ls['complete'], ls)
+
+    def test_a_finished_job_that_can_no_longer_read_the_marker_alerts_and_stays_unconfirmed(self):
+        p = T.Plan(DEADLINE, hourly_cost=0.05, project='proj', source=('proj', 'server', '1'), resources={('proj', 'server', '1')})
+        st = T.State(None)
+        st.done = True
+        T.step(p, st, None, self._prov(Api({'servers': [], 'ssh_keys': []})), DEADLINE)
+        self.assertTrue(st.done, 'a finished job stays finished, but it says it can no longer confirm')
+        self.assertTrue(any('cannot confirm that the project is still clean' in a[1] for a in st.alerts), st.alerts)
+
 
 if __name__ == '__main__':
     unittest.main()
