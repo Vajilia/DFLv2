@@ -318,11 +318,12 @@ def main(argv=None):
     t_wall = time.time()
     try:
         # ------------------------------------------------------------------ space: allocated bytes and inodes per phase, before anything is committed
-        STORE_B, STORE_I, PUB_BOUND, PKG_B = 1.95e9, 271_000, 0.25e9, 0.4e9      # measured: the package store is 1.90 GB allocated, 268,598 files, 824 directories
+        STORE_B, STORE_I, PUB_BOUND, PKG_B = 1.95e9, 271_000, 0.15e9, 0.4e9      # measured: the package store is 1.90 GB allocated, 268,598 files, 824 directories; a cut (public backup + delta) was 13 MB at 243 s and 65 MB at 7,909 s, so 0.15 GB per retained copy is about 2x the largest measured (disclosed change from 0.25 GB)
+        STRACE_B = 1.5e9                                                       # the opened-file log of the traced assembly (measured: more than 1 GB, 801,037 distinct paths); kept in RAM
         if RAMROOT:
             est = [("install the host (RAM)", 0, 5_000, STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000),
                    ("cut, export, pull, one refused variant at a time (disk) and the cut's working copy (RAM)", 4 * PUB_BOUND + PKG_B, 4_000, 2 * PUB_BOUND, 2_000),
-                   ("assembly: work area (RAM) and the set (disk)", STORE_B + 2 * PUB_BOUND + 0.2e9 + 3 * PUB_BOUND, STORE_I + 20_000, STORE_B + PKG_B, STORE_I + 5_000),
+                   ("assembly: work area and the opened-file log (RAM) and the set (disk)", STORE_B + 2 * PUB_BOUND + 0.2e9 + 3 * PUB_BOUND, STORE_I + 20_000, STORE_B + PKG_B + STRACE_B, STORE_I + 5_000),
                    ("guarded host-only restore and clean installation (RAM), the set kept (disk)", STORE_B + 2 * PUB_BOUND + 0.2e9, STORE_I + 20_000, STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000)]
         else:
             est = [("install the host (disk)", STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000, 0, 0),
@@ -653,7 +654,7 @@ def main(argv=None):
         rep.step("REFUSED (a package file that is not the baseline's)", p.returncode != 0 and "digest differs" in p.stdout and not (off / "set_wp").exists(), p.stdout[-200:])
         # ------------------------------------------------------------------ the real assembly: normal pre-flight, deep verification
         t_as0 = time.time()
-        strace_log = run / "assembly_opens.strace"
+        strace_log = (RAMROOT or run) / "assembly_opens.strace"      # in RAM when the disk is tight (the log is large)
         tracer = ["strace", "-f", "-qq", "-e", "trace=openat,open,execve", "-o", str(strace_log)] if shutil.which("strace") else []
         p = subprocess.run(tracer + [sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(good_cut), "--work", str(workroot / "work"), "--out", str(off / "set")],
                            capture_output=True, text=True, cwd=str(ROOT), timeout=7200)
