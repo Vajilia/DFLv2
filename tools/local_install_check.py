@@ -103,7 +103,7 @@ class Host:
         self.audit.mkdir(exist_ok=True)
         self.home = self.run / "home"
         self.home.mkdir(exist_ok=True)
-        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LANG": "C.UTF-8"}
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}      # the unit has ReadOnlyPaths= for the code; children of a tool are not started with -B
         self.procs = {}
         self.n = 0
 
@@ -249,6 +249,7 @@ def main(argv=None):
     ap.add_argument("--cleanup", action="store_true", help="remove the directory this run made (only that one) when it ends")
     ap.add_argument("--skip-browser", action="store_true")
     ap.add_argument("--reuse-build", help="a complete season root made EARLIER BY THIS TOOL (its build step is slow); it is moved into the new run directory, not copied")
+    ap.add_argument("--reuse-package", help="a package file built EARLIER BY THIS TOOL (it is only read); the build and the package steps are skipped")
     ap.add_argument("--keep-build", action="store_true", help="do not remove the season root after the package is built")
     a = ap.parse_args(argv)
     rep = Report()
@@ -268,32 +269,39 @@ def main(argv=None):
         build_root = run / "build"
         (run / "pkgout").mkdir()
         t0 = time.time()
-        if a.reuse_build:
-            os.rename(a.reuse_build, build_root)
-            rep.facts["season_root_reused_from_an_earlier_run_of_this_tool"] = True
-        if a.reuse_build:
-            bi = bs = subprocess.CompletedProcess([], 0, "", "")
+        if a.reuse_package:
+            tarp = Path(a.reuse_package).resolve()
+            meta = {"package": str(tarp), "bytes": tarp.stat().st_size, "sha256": sha256(tarp)}
+            rep.facts["package_reused_from_an_earlier_run_of_this_tool"] = True
+            sums = Path(str(tarp) + ".sha256").read_text().split()[0]
+            rep.facts.update({"package_file": tarp.name, "package_bytes": meta["bytes"], "package_sha256": meta["sha256"]})
+            rep.step("package reused (built by an earlier run of this tool from the commit named below); digest file matches", sums == meta["sha256"], "%s %d bytes" % (meta["sha256"][:16], meta["bytes"]))
         else:
-            bi = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "init", "--root", str(build_root), "--seed", "970201"], capture_output=True, text=True, cwd=str(ROOT))
-            bs = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "step", "--root", str(build_root)], capture_output=True, text=True, cwd=str(ROOT))
-        bst = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "status", "--root", str(build_root)], capture_output=True, text=True, cwd=str(ROOT))
-        stj = jload(bst.stdout)
-        rep.facts["build_seconds"] = round(time.time() - t0)
-        rep.step("a complete disposable season is built (seed 970201, never the viewing league)", bi.returncode == 0 and bs.returncode == 0 and stj.get("events_built") == 47, "%s; %.0f s" % (bst.stdout.strip()[:150], time.time() - t0))
-        if not (bi.returncode == 0 and bs.returncode == 0):
-            return finish(rep, run, a)
-        pk = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/build_rehearsal_package.py"), "--commit", commit, "--root", str(build_root), "--out", str(run / "pkgout"),
-                             "--note", "local install rehearsal"], capture_output=True, text=True, cwd=str(ROOT))
-        if pk.returncode:
-            rep.step("package built", False, (pk.stdout + pk.stderr)[-500:])
-            return finish(rep, run, a)
-        meta = json.loads(pk.stdout)
-        if not a.keep_build:
-            shutil.rmtree(build_root)           # made by this tool; the package holds what is needed and the disk is small
-        tarp = Path(meta["package"])
-        rep.facts.update({"package_file": tarp.name, "package_bytes": meta["bytes"], "package_sha256": meta["sha256"]})
-        sums = (Path(str(tarp) + ".sha256")).read_text().split()[0]
-        rep.step("package built from the commit; digest file matches", sums == meta["sha256"] == sha256(tarp), "%s %d bytes" % (meta["sha256"][:16], meta["bytes"]))
+            if a.reuse_build:
+                os.rename(a.reuse_build, build_root)
+                rep.facts["season_root_reused_from_an_earlier_run_of_this_tool"] = True
+                bi = bs = subprocess.CompletedProcess([], 0, "", "")
+            else:
+                bi = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "init", "--root", str(build_root), "--seed", "970201"], capture_output=True, text=True, cwd=str(ROOT))
+                bs = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "step", "--root", str(build_root)], capture_output=True, text=True, cwd=str(ROOT))
+            bst = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "status", "--root", str(build_root)], capture_output=True, text=True, cwd=str(ROOT))
+            stj = jload(bst.stdout)
+            rep.facts["build_seconds"] = round(time.time() - t0)
+            rep.step("a complete disposable season is built (seed 970201, never the viewing league)", bi.returncode == 0 and bs.returncode == 0 and stj.get("events_built") == 47, "%s; %.0f s" % (bst.stdout.strip()[:150], time.time() - t0))
+            if not (bi.returncode == 0 and bs.returncode == 0):
+                return finish(rep, run, a)
+            pk = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/build_rehearsal_package.py"), "--commit", commit, "--root", str(build_root), "--out", str(run / "pkgout"),
+                                 "--note", "local install rehearsal"], capture_output=True, text=True, cwd=str(ROOT))
+            if pk.returncode:
+                rep.step("package built", False, (pk.stdout + pk.stderr)[-500:])
+                return finish(rep, run, a)
+            meta = json.loads(pk.stdout)
+            if not a.keep_build:
+                shutil.rmtree(build_root)           # made by this tool; the package holds what is needed and the disk is small
+            tarp = Path(meta["package"])
+            rep.facts.update({"package_file": tarp.name, "package_bytes": meta["bytes"], "package_sha256": meta["sha256"]})
+            sums = (Path(str(tarp) + ".sha256")).read_text().split()[0]
+            rep.step("package built from the commit; digest file matches", sums == meta["sha256"] == sha256(tarp), "%s %d bytes" % (meta["sha256"][:16], meta["bytes"]))
 
         # ---------------------------------------------------------------- unpack OUTSIDE the checkout
         hostdir = run / "host"
@@ -533,53 +541,63 @@ def main(argv=None):
         host.stop("daemon")
         host.stop("monitor")
 
-        # ---------------------------------------------------------------- export and restore with the INSTALLED tools
+        # ---------------------------------------------------------------- export and restore
+        # Roles. HOST = the installed tree (no league data by design: it can serve and run, it cannot build or deep-verify a league). OFF-HOST JOB = a machine with the full checkout (this checkout's tools).
+        # The disposable league and its recovery set are made on the build side; the installed tools serve the set, and then run the restored copy.
         from test_recovery_set import publish
         R2 = run / "league_root"
         R2.mkdir()
-        # the package has no league data (data/) by design, so the installed tree cannot BUILD: the league is made on the build side, and the installed tools take the set from it
         b1 = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "init", "--root", str(R2 / "root"), "--seed", "970101"], capture_output=True, text=True, cwd=str(ROOT))
         b2 = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/broadcast_build.py"), "step", "--root", str(R2 / "root"), "--events", "13"], capture_output=True, text=True, cwd=str(ROOT), timeout=1500)
-        rep.step("a disposable 13-event league is built on the build side (seed 970101; the package carries no league data, so the installed tree cannot build)", b1.returncode == 0 and b2.returncode == 0, (b1.stderr + b2.stderr)[-200:])
+        rep.step("a disposable 13-event league is built on the build side (seed 970101)", b1.returncode == 0 and b2.returncode == 0, (b1.stderr + b2.stderr)[-200:])
         publish(str(R2 / "root"), str(R2 / "public"), 4000)        # virtual-time publication of what is built (test helper from the build side)
         sset = run / "set"
-        rs = host.call("recovery_set.py", ["create", "--root", R2 / "root", "--public", R2 / "public", "--out", sset, "--no-preflight"], timeout=900)
-        rep.step("installed recovery_set creates a set", rs.returncode == 0 and (sset / "RECOVERY_SET.json").exists(), rs.stderr[-200:])
-        rv = host.call("recovery_set.py", ["verify", sset, "--deep"], timeout=900)
-        rep.step("installed recovery_set verifies it deeply", rv.returncode == 0, rv.stdout[-150:])
+        rs = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "create", "--root", str(R2 / "root"), "--public", str(R2 / "public"), "--out", str(sset), "--no-preflight"], capture_output=True, text=True, cwd=str(ROOT), timeout=900)
+        rv = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "verify", str(sset), "--deep"], capture_output=True, text=True, cwd=str(ROOT), timeout=900)
+        rep.step("build side: a recovery set is created and deep-verified", rs.returncode == 0 and rv.returncode == 0 and (sset / "RECOVERY_SET.json").exists(), (rs.stdout + rs.stderr + rv.stdout)[-200:])
+        # what the HOST cannot do (a finding, not a failure): create or deep-verify a set needs data/ (engine parameters), which the package does not carry
+        hs = host.call("recovery_set.py", ["create", "--root", R2 / "root", "--public", R2 / "public", "--out", run / "set_on_host", "--no-preflight"], timeout=300)
+        rep.facts["host_side_recovery_set_create"] = {"exit": hs.returncode, "reason": ("data/engine/PARAMS.csv missing: the package carries no league data" if "PARAMS.csv" in (hs.stdout + hs.stderr) else (hs.stdout + hs.stderr)[-200:])}
+        rep.step("FINDING (expected from the package's contents): the installed tree cannot create a recovery set because it has no league data; the set is made off the host", hs.returncode != 0 and "PARAMS.csv" in (hs.stdout + hs.stderr))
+        for stale in (run / "set_on_host", run / "set_on_host.partial"):
+            if stale.exists():
+                shutil.rmtree(stale)            # made by the refused call just above
         etoken = run / "export.token"
         etoken.write_text(secrets.token_hex(32) + "\n")
         os.chmod(etoken, 0o600)
-        host.spawn("export", "export_readonly.py", ["serve", "--set", sset, "--token-file", etoken, "--port", "0"])
-        eport = None
-        for _ in range(60):
-            m = re.search(r"127\.0\.0\.1:(\d+)", (run / "export.log").read_text())
-            if m:
-                eport = int(m.group(1))
-                break
-            time.sleep(0.5)
+
+        def serve_export(args):
+            host.spawn("export", "export_readonly.py", ["serve"] + args + ["--token-file", etoken, "--port", "0"])
+            for _ in range(60):
+                m = re.search(r"127\.0\.0\.1:(\d+)", (run / "export.log").read_text())
+                if m:
+                    return int(m.group(1))
+                time.sleep(0.5)
+            return None
+
+        def offhost_tool(args):
+            return subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/export_readonly.py")] + [str(x) for x in args], capture_output=True, text=True, cwd=str(ROOT), timeout=900)
+        # (1) the host serves a finished set (installed route); the off-host job pulls and deep-verifies it
+        eport = serve_export(["--set", str(sset)])
         offhost = run / "offhost"
-        pl = host.call("export_readonly.py", ["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", offhost, "--set"], timeout=900)
+        pl = offhost_tool(["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", offhost, "--set"])
         pj = jload(pl.stdout)
-        rep.step("installed export route and pull: a new generation, verified, promoted", pl.returncode == 0 and pj.get("ok") is True, json.dumps(pj)[:200])
+        rep.step("installed export route serves the set; the off-host job pulls it: new generation, deep-verified, promoted", pl.returncode == 0 and pj.get("ok") is True, json.dumps(pj)[:200] + pl.stderr[-100:])
         host.stop("export")
-        gen = None
+        pulled = None
         try:
             gen = Path(os.path.realpath(offhost / "CURRENT"))
+            pulled = next((p.parent for p in gen.rglob("RECOVERY_SET.json")), None) or (gen if (gen / "RECOVERY_SET.json").exists() else None)
         except OSError:
             pass
-        pulled = None
-        if gen and gen.exists():
-            cand = [p for p in [gen] + list(gen.rglob("RECOVERY_SET.json"))]
-            pulled = next((p.parent for p in gen.rglob("RECOVERY_SET.json")), None) or (gen if (gen / "RECOVERY_SET.json").exists() else None)
-        same = pulled is not None and tree_hashes(str(pulled)) == tree_hashes(str(sset))
-        rep.step("the pulled copy is byte-identical to the served set", same, str(pulled)[-60:] if pulled else "no CURRENT generation")
+        rep.step("the pulled copy is byte-identical to the served set", pulled is not None and tree_hashes(str(pulled)) == tree_hashes(str(sset)), str(pulled)[-60:] if pulled else "no CURRENT generation")
         guard2 = run / "guard2"
         guard2.mkdir(mode=0o700)
         dest = run / "restored"
-        gr = host.call("guarded_restore.py", ["restore", "--set", pulled, "--dest", dest, "--guard", guard2, "--review-reason", "install rehearsal: disposable set reviewed"], timeout=900)
+        gr = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/guarded_restore.py"), "restore", "--set", str(pulled), "--dest", str(dest), "--guard", str(guard2), "--review-reason", "install rehearsal: disposable set reviewed"],
+                            capture_output=True, text=True, cwd=str(ROOT), timeout=900)
         gj = jload(gr.stdout)
-        rep.step("installed guarded restore: verified, restored paused, bound to the new monitor folder", gr.returncode == 0 and gj.get("ok") is True and (dest / "root" / "store" / "PAUSE").exists(), json.dumps(gj)[:200] + gr.stderr[-150:])
+        rep.step("off-host guarded restore: verified, restored paused, bound to the new monitor folder", gr.returncode == 0 and gj.get("ok") is True and (dest / "root" / "store" / "PAUSE").exists(), json.dumps(gj)[:200] + gr.stderr[-150:])
         if gr.returncode == 0:
             rroot, rpub = dest / "root", dest / "public"
             host.call("owner_control.py", ["init", "--root", rroot])
@@ -590,13 +608,21 @@ def main(argv=None):
             g3 = host.call("broadcast_run.py", ["gate", "--root", rroot, "--public", rpub, "--guard", guard2, "--evidence", run / "evidence2"])
             host.spawn("daemon2", "broadcast_run.py", ["run", "--root", rroot, "--public", rpub, "--deadline", str(time.time() + 20 * 60), "--max-public-gb", "1", "--guard", guard2])
             time.sleep(8)
-            s_a = host.call("broadcast_run.py", ["status", "--root", rroot])
-            ja = jload(s_a.stdout)
+            ja = jload(host.call("broadcast_run.py", ["status", "--root", rroot]).stdout)
             time.sleep(5)
             jb = jload(host.call("broadcast_run.py", ["status", "--root", rroot]).stdout)
-            rep.step("the restored run starts PAUSED under its own monitor and does not move", g3.returncode == 0 and ja.get("paused_file") and abs((jb.get("position_now") or 0) - (ja.get("position_now") or -9)) < 0.05, "position %s -> %s" % (ja.get("position_now"), jb.get("position_now")))
+            rep.step("the INSTALLED daemon and monitor run the restored copy: it starts PAUSED and does not move", g3.returncode == 0 and ja.get("paused_file") and abs((jb.get("position_now") or 0) - (ja.get("position_now") or -9)) < 0.05, "position %s -> %s" % (ja.get("position_now"), jb.get("position_now")))
             host.stop("daemon2")
             host.stop("monitor2")
+        # (2) the host's own live folders, daemon stopped: private store and public folder over the same route; what the route refuses
+        eport = serve_export(["--folder", str(srv / "store"), "--folder", str(pub)])
+        off2 = run / "offhost2"
+        p2 = offhost_tool(["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", off2])
+        j2 = jload(p2.stdout)
+        gen2 = Path(os.path.realpath(off2 / "CURRENT")) if (off2 / "CURRENT").exists() else None
+        names2 = list(tree_hashes(str(gen2))) if gen2 and gen2.exists() else []
+        rep.step("the host's store and public folder are pulled over the installed route: verified against the manifest, and no credential, lock or hidden file comes across", p2.returncode == 0 and j2.get("ok") is True and names2 and not [n for n in names2 if re.search(r"(owner_control\.token|\.lock$|(^|/)\.[^/]+)", n)] and any(n.endswith("plan.json") for n in names2), "%d files; %s" % (len(names2), json.dumps(j2)[:120]))
+        host.stop("export")
         host.stop_all()
 
         # ---------------------------------------------------------------- the audit of what python opened
