@@ -179,6 +179,63 @@ def plan_facts(store, cut_position):
             "next_event_position": nxt_t, "total_s": plan["total_s"]}
 
 
+def alloc_tree(path):
+    """Allocated bytes (st_blocks) and inode count of a tree, as the filesystem counts them. -> (bytes, inodes)"""
+    b = n = 0
+    for dp, dns, fns in os.walk(str(path)):
+        for x in dns + fns:
+            try:
+                st = os.lstat(os.path.join(dp, x))
+            except OSError:
+                continue
+            b += st.st_blocks * 512
+            n += 1
+    return b, n
+
+
+class SpaceSampler(threading.Thread):
+    """Samples free bytes and inodes of the run's filesystem and of the RAM-backed folder every few seconds; keeps the minimum of each (observed peak use)."""
+
+    def __init__(self, run, ram, every=5.0):
+        super().__init__(daemon=True)
+        self.run_, self.ram, self.every = str(run), (str(ram) if ram else None), every
+        self.min = {}
+        self.stop_ = threading.Event()
+
+    def sample(self):
+        for tag, path in (("disk", self.run_), ("ram", self.ram)):
+            if not path or not os.path.exists(path):
+                continue
+            v = os.statvfs(path)
+            cur = self.min.setdefault(tag, {"free_bytes": 1 << 62, "free_inodes": 1 << 62})
+            cur["free_bytes"] = min(cur["free_bytes"], v.f_bavail * v.f_frsize)
+            cur["free_inodes"] = min(cur["free_inodes"], v.f_favail)
+
+    def run(self):
+        while not self.stop_.is_set():
+            try:
+                self.sample()
+            except OSError:
+                pass
+            self.stop_.wait(self.every)
+
+
+SAMPLER = None
+STORE_B_, STORE_I_, PKG_B_ = 1.95e9, 271_000, 0.4e9
+
+
+def space_recheck(rep, name, run, ram, disk_b, disk_i, ram_b, ram_i, actual):
+    """A preflight with ACTUAL sizes at a phase boundary: allocated bytes and inodes needed against what the disk and the RAM-backed folder have now (hosts, partials and logs already there are counted by
+    what is free now). -> ok. `actual` is recorded with the step."""
+    d = os.statvfs(str(run))
+    r = os.statvfs(str(ram)) if ram else None
+    good = disk_b <= d.f_bavail * d.f_frsize and disk_i <= d.f_favail and (not ram_b or (r and ram_b <= r.f_bavail * r.f_frsize and ram_i <= r.f_favail))
+    rep.step("SPACE RECHECK before %s (actual sizes): allocated bytes and inodes fit the disk and the RAM-backed folder now" % name, bool(good),
+             json.dumps({"need": {"disk_bytes": int(disk_b), "disk_inodes": int(disk_i), "ram_bytes": int(ram_b), "ram_inodes": int(ram_i)}, "free_now": {"disk_bytes": d.f_bavail * d.f_frsize, "disk_inodes": d.f_favail,
+                         "ram_bytes": (r.f_bavail * r.f_frsize if r else None), "ram_inodes": (r.f_favail if r else None)}, "actual": actual}))
+    return bool(good)
+
+
 def preflight_space(run, ram, est):
     """Allocated bytes and inodes per phase against what each filesystem has now. -> (ok, report). ram: the RAM-backed folder or None."""
     def fs(path):
@@ -330,6 +387,9 @@ def main(argv=None):
                    ("cut, export, pull (disk)", 4 * PUB_BOUND + PKG_B + STORE_B, STORE_I, 0, 0),
                    ("assembly: work area and the set (disk)", 2 * STORE_B + 2 * PUB_BOUND + 0.2e9, 2 * STORE_I, 0, 0),
                    ("guarded restore and clean installation (disk)", 2 * STORE_B + 3 * PUB_BOUND + PKG_B, 2 * STORE_I, 0, 0)]
+        global SAMPLER
+        SAMPLER = SpaceSampler(run, RAMROOT)
+        SAMPLER.start()
         pf_ok, pf = preflight_space(run, RAMROOT, est)
         rep.facts["preflight"] = pf
         rep.step("PREFLIGHT: allocated bytes and inodes of every phase fit the free space now (disk %.2f GB, %d inodes%s)" % (pf["disk_now"]["free_bytes"] / 1e9, pf["disk_now"]["free_inodes"],
@@ -410,6 +470,11 @@ def main(argv=None):
             rep.step("at the cut position the public playback index is NOT empty (real entries exist) and the next event release is still ahead", len(ids_pre) >= 1 and (status().get("position_now") or 0) >= a.cut_position
                      and public_release(pub) is not None, "%d playback entries; position %s; release %s" % (len(ids_pre), status().get("position_now"), public_release(pub)))
             rel1 = public_release(pub)
+        # the space recheck with the ACTUAL public size, before anything is copied (retry and partials counted: four retained copies on disk, two in RAM)
+        P_b, P_n = alloc_tree(pub)
+        est_copy = 1.5 * P_b + 0.1e9
+        if not space_recheck(rep, "the cut", run, RAMROOT, 4 * est_copy + 0.1e9, 4 * (2 * P_n + 100) + 1_000, (2 * P_b) if RAMROOT else 0, (2 * P_n + 100) if RAMROOT else 0, {"public_allocated_bytes": P_b, "public_inodes": P_n}):
+            return finish(rep, run, a, A, B, OFF)
         # the FREEZE: the operator's pause
         t_pause = time.time()
         A.call("broadcast_run.py", ["pause", "--root", srv])
@@ -652,6 +717,10 @@ def main(argv=None):
                            capture_output=True, text=True, cwd=str(ROOT))
         os.unlink(wrong_pkg)
         rep.step("REFUSED (a package file that is not the baseline's)", p.returncode != 0 and "digest differs" in p.stdout and not (off / "set_wp").exists(), p.stdout[-200:])
+        C_b, C_n = alloc_tree(gen1)
+        if not space_recheck(rep, "the assembly", run, RAMROOT, (STORE_B + 5 * C_b + 0.2e9) if RAMROOT else 2 * STORE_B + 2 * C_b + 0.2e9, (STORE_I + 20_000) if RAMROOT else 2 * STORE_I,
+                             (STORE_B + PKG_B + STRACE_B) if RAMROOT else 0, (STORE_I + 5_000) if RAMROOT else 0, {"pulled_cut_allocated_bytes": C_b, "pulled_cut_inodes": C_n, "hosts_and_logs_present_are_counted_by_free_now": True}):
+            return finish(rep, run, a, A, B, OFF)
         # ------------------------------------------------------------------ the real assembly: normal pre-flight, deep verification
         t_as0 = time.time()
         strace_log = (RAMROOT or run) / "assembly_opens.strace"      # in RAM when the disk is tight (the log is large)
@@ -702,6 +771,9 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
     B = None
     try:
         # ------------------------------------------------------------------ guarded restore and the CLEAN installation
+        S_b, S_n = alloc_tree(sset)
+        if not space_recheck(rep, "the guarded restore and the clean installation", run, RAMROOT, 0.3e9, 20_000, (STORE_B_ + PKG_B_ + 0.3e9) if RAMROOT else 0, (STORE_I_ + 5_000) if RAMROOT else 0, {"set_allocated_bytes": S_b, "set_inodes": S_n}):
+            return None
         guard2 = run / "hostB_guard"
         guard2.mkdir(mode=0o700)
         dest = (RAMROOT or off) / "restored"
@@ -833,6 +905,9 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
 
 
 def finish(rep, run, a, A, B, OFF):
+    if SAMPLER:
+        SAMPLER.sample()
+        rep.facts["observed_minimum_free_space"] = SAMPLER.min
     ok = all(s["ok"] for s in rep.steps)
     doc = {"ok": ok, "facts": rep.facts, "steps": rep.steps, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     Path(run, "report.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
