@@ -10,7 +10,7 @@ This is Decision 1 of `docs/OWNER_DECISION_HOSTING_TEST.md`, nothing more. It is
 1. Can the cheap server type be ordered today in that region? (Write the type's name exactly as the page shows it; "sold out" or "not available" is an answer.)
 2. The price the order page shows: per hour, per month, extra for a public address, and whether tax is shown.
 3. Does a new account ask for a card check, a prepayment (how much) or an identity document?
-4. Does the price match the stored list in the sheet? (Cheap type about EUR 9 to 10 for a 30-day season; waiting costs about EUR 0.34 a day.) Just say "matches", "higher", "lower" or "cannot tell".
+4. Does the price match the stored list in the sheet? (The sheet's figures: cheap type about EUR 9 to 10 for a 30-day BUDGET window, which is a cost bound for the review, not the season: one season is 48 hours of broadcast plus pauses; waiting costs about EUR 0.34 a day.) Just say "matches", "higher", "lower" or "cannot tell".
 
 ## Stop points (stop and tell the assistant; do not go on)
 - Any page that wants a card number, bank details, a prepayment, an identity document, a phone number or a one-time code: you decide whether to go on; the check is complete without it.
@@ -38,4 +38,5 @@ Nobody is established. The jobs (pull a cut, verify, assemble a recovery set, gu
 - Jeph by hand: he can always delete the server in his own console; he cannot be assumed to run the Python tools (whether the Chromebook can run them is unknown).
 - A scheduler (the sheet names a private GitHub workflow holding the deletion token): unverified whether free-plan minutes cover it; holding the project token there is an open owner decision (sheet, item 4); a non-interactive pull through the sign-in layer would need its own credential, which is not designed.
 - Where the independent copy lives (Jeph's own drive) and whether it is reachable when the jobs run is unresolved; so is who receives the watchdog's alert.
+The local machine-credential prototype exists, but issuing, storing, rotating and using a credential by an independent runner is unproven. Neither chat is an unattended operator. Before the 48-hour hosted rehearsal (T2) we need four things named: an accountable runner, an independent backup destination, an alert recipient and a shutdown plan.
 Until this is settled, with no operator the season stays stopped and the last copies are kept, as the sheet already says. No account, spending or hosting is requested by this note.
