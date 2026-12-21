@@ -80,11 +80,22 @@ class FakeProvider:
     def list(self):
         return [dict(r) for r in self.res]
 
+    def list_project(self, project):
+        """A project-scoped listing that says whether it is complete (a real adapter pages through everything and fails rather than return a part)."""
+        self.project_calls = getattr(self, 'project_calls', 0) + 1
+        res = [dict(r) for r in self.res if r['project'] == project]
+        if getattr(self, 'omit', None):
+            res = [r for r in res if r['id'] not in self.omit]
+        return {'project': getattr(self, 'scope', project), 'complete': getattr(self, 'complete', True), 'resources': res}
+
     def delete(self, project, kind, rid):
         self.delete_calls.append((project, kind, rid))
         if rid in self.undeletable:
             raise OSError('provider refused')
         self.res = [r for r in self.res if (r['project'], r['kind'], r['id']) != (project, kind, rid)]
+
+
+_LIST_PROJECT = FakeProvider.list_project
 
 
 def plan(**kw):
@@ -407,9 +418,9 @@ class Teardown(unittest.TestCase):
         prov.undeletable = set()
         def boom():
             raise OSError('provider listing failed')
-        good, prov.list = prov.list, boom
+        good, prov.list_project = prov.list_project, lambda project: boom()
         self.assertFalse(T.source_removed(p, prov), 'a failed listing is not a confirmation')
-        prov.list = good
+        prov.list_project = good
         self.assertTrue(T.source_removed(p, prov))
         self.assertFalse(T.source_removed(plan(source=None), prov), 'no source named: never a confirmation')
         p2 = plan(source=None)
@@ -422,6 +433,35 @@ class Teardown(unittest.TestCase):
         before = len(prov2.delete_calls)
         run(p2, st2, host2, prov2, [DEADLINE + H])
         self.assertEqual(len(prov2.delete_calls), before, 'without a named source there is no bypass')
+
+    def test_the_source_is_confirmed_gone_only_by_a_complete_listing_of_the_plans_own_project(self):
+        p, st, host, prov = self._verified_and_quiet()
+        prov.res = [r for r in prov.res if r['id'] != 's1']                         # the server really is gone
+        self.assertTrue(T.source_removed(p, prov))
+        prov.complete = False                                                       # a page or a filter was left out
+        self.assertFalse(T.source_removed(p, prov), 'an incomplete listing is not confirmation')
+        prov.complete = 'yes'
+        self.assertFalse(T.source_removed(p, prov), 'only a literal True counts')
+        prov.complete = True
+        prov.scope = 'jeph-main'                                                    # a listing of some other project
+        self.assertFalse(T.source_removed(p, prov), "another project's listing says nothing about this one")
+        prov.scope = 'proj'
+        self.assertTrue(T.source_removed(p, prov))
+        del FakeProvider.list_project                                               # an adapter with only an unscoped list() can never confirm
+        try:
+            self.assertFalse(T.source_removed(p, prov))
+        finally:
+            FakeProvider.list_project = _LIST_PROJECT
+
+    def test_an_incomplete_listing_keeps_the_retry_on_the_source_check(self):
+        p, st, host, prov = self._verified_and_quiet()
+        host.restart()
+        host.late_write('notes.jsonl', b'one\na late note\n')
+        prov.res = [r for r in prov.res if r['id'] != 's1']                         # the server is gone, but the listing cannot say it is complete
+        prov.complete = False
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [], 'unknown holds: the address is not deleted')
+        self.assertFalse(st.verified_final)
 
     def test_attached_resources_are_not_touched_while_the_source_host_is_still_there(self):
         p, st, host, prov = self._verified_and_quiet()

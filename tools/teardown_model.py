@@ -134,11 +134,16 @@ def source_unchanged(st, host):
 
 
 def source_removed(plan, provider):
-    """True only on POSITIVE confirmation that the specific source host is gone: the plan names it, the listing succeeds, and it is not in it. No source named, a failed listing, or a source still listed is NOT confirmation (unknown holds)."""
-    if plan.source is None:
+    """True only on POSITIVE confirmation that the specific source host is gone. Required, all of it: the plan names the source; the provider adapter offers a PROJECT-SCOPED listing
+    (`list_project(project)` -> {"project", "complete", "resources"}); that listing is for the plan's own project and says it is COMPLETE (no page, filter, region or permission left out); and the
+    source is not in it. A missing method, a failed call, another project's listing, an incomplete listing or a source still listed is NOT confirmation: unknown holds."""
+    if plan.source is None or not plan.project:
         return False
     try:
-        return plan.source not in {key(r) for r in provider.list()}
+        listing = provider.list_project(plan.project)
+        if not isinstance(listing, dict) or listing.get("project") != plan.project or listing.get("complete") is not True:
+            return False
+        return plan.source not in {key(r) for r in listing["resources"]}
     except Exception:  # noqa: BLE001
         return False
 
