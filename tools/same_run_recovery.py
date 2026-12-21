@@ -158,7 +158,8 @@ def new_ids_in_order(hist):
 
 
 def plan_facts(store, cut_position):
-    """From the installed plan: event times, window starts, and whether the chosen cut position has playback behind it and more playback and an event ahead. Positions and counts only."""
+    """From the installed plan: event times, window starts, and whether the chosen cut position has released playback behind it and unreleased games and an event ahead of it. Playback entries become public only
+    with the event release that ends a block of games (season.py), so 'playback ahead' means the games of the windows between the last event release before the cut and the next one. Positions and counts only."""
     plan = json.loads((Path(store) / "plan.json").read_text())
     ev, win = [], []
     for it in plan["items"]:
@@ -167,8 +168,15 @@ def plan_facts(store, cut_position):
         else:
             win.append(it["start_s"])
     nxt = [t for t in ev if t > cut_position]
-    return {"events": len(ev), "windows": len(win), "windows_before_cut": sum(1 for t in win if t < cut_position), "windows_after_cut_before_next_event": sum(1 for t in win if cut_position < t < (min(nxt) if nxt else 1e18)),
-            "next_event_position": min(nxt) if nxt else None, "total_s": plan["total_s"]}
+    prv = [t for t in ev if t <= cut_position]
+    nxt_t = min(nxt) if nxt else None
+    prv_t = max(prv) if prv else 0
+    first_game = min(win) if win else None
+    return {"events": len(ev), "windows": len(win), "windows_before_cut": sum(1 for t in win if t < cut_position),
+            "windows_after_cut_before_next_event": sum(1 for t in win if cut_position < t < (nxt_t if nxt_t is not None else 1e18)),
+            "last_event_release_before_cut": prv_t, "playback_released_before_cut": bool(first_game is not None and prv_t > first_game),
+            "windows_unreleased_at_cut": sum(1 for t in win if prv_t < t < (nxt_t if nxt_t is not None else 1e18)),
+            "next_event_position": nxt_t, "total_s": plan["total_s"]}
 
 
 def preflight_space(run, ram, est):
@@ -394,7 +402,7 @@ def main(argv=None):
         if a.cut_position:
             pfacts = plan_facts(srv / "store", a.cut_position)
             rep.facts["plan"] = pfacts
-            rep.step("the plan has playback behind the chosen cut position (%.0f s) and more playback and an event ahead of it" % a.cut_position, pfacts["windows_before_cut"] >= 1 and pfacts["windows_after_cut_before_next_event"] >= 1
+            rep.step("the plan has released playback behind the chosen cut position (%.0f s), games whose playback is not yet released, and an event release ahead of it" % a.cut_position, pfacts["windows_before_cut"] >= 1 and pfacts["playback_released_before_cut"] and pfacts["windows_unreleased_at_cut"] >= 1
                      and pfacts["next_event_position"] is not None and pfacts["next_event_position"] - a.cut_position >= 300, json.dumps(pfacts))
             wait_for(lambda: (status().get("position_now") or 0) >= a.cut_position, a.cut_position + 900, 20)
             ids_pre = playback_ids(pub)
@@ -505,9 +513,9 @@ def main(argv=None):
         rep.step("the off-host job pulls the cut over the read-only route: a new generation, manifest-exact, promoted", pl.returncode == 0 and pj.get("ok") is True, json.dumps(pj)[:200] + pl.stderr[-100:])
         cur = (into / "CURRENT").read_text().strip()
         gen1 = into / "generations" / cur
-        rep.step("the pulled cut verifies by itself against the baseline's PACKAGE.json", HC.verify(str(gen1 / "cut1"), str(base / "PACKAGE.json"))["ok"], str(gen1))
+        rep.step("the pulled cut verifies by itself against the baseline's PACKAGE.json", HC.verify(str(gen1 / cutdir.name), str(base / "PACKAGE.json"))["ok"], str(gen1))
         # an interrupted pull must not replace the last good copy
-        newer = off / "pull_target" / "cut1"                    # a cut whose cut.tar differs from the pulled one, so the puller must fetch it (an identical file is linked, not fetched)
+        newer = off / "pull_target" / cutdir.name                    # a cut whose cut.tar differs from the pulled one, so the puller must fetch it (an identical file is linked, not fetched)
         shutil.copytree(cutdir, newer)
         with open(newer / "cut.tar", "ab") as f:
             f.write(b"\0" * 4096)
@@ -519,7 +527,7 @@ def main(argv=None):
         cur2 = (into / "CURRENT").read_text().strip()
         gens = sorted(p.name for p in (into / "generations").iterdir())
         rep.step("INTERRUPTED PULL (the connection drops mid-file): the pull fails, CURRENT still names the last good generation, which is untouched, and the failed one is kept aside as .staging or .rejected",
-                 fp.returncode != 0 and cur2 == cur and HC.verify(str(gen1 / "cut1"), str(base / "PACKAGE.json"))["ok"] and any(g.endswith((".staging", ".rejected")) for g in gens), "exit %s; CURRENT %s; %s" % (fp.returncode, cur2 == cur, gens))
+                 fp.returncode != 0 and cur2 == cur and HC.verify(str(gen1 / cutdir.name), str(base / "PACKAGE.json"))["ok"] and any(g.endswith((".staging", ".rejected")) for g in gens), "exit %s; CURRENT %s; %s" % (fp.returncode, cur2 == cur, gens))
         A.stop("export")
         rep.facts["freeze"].update({"pull_seconds_after_resume": round(t_pull1 - t_pull0, 1)})
         # ------------------------------------------------------------------ a distinct post-cut note (lost with the host: the rollback stays observable), then the next real release
@@ -579,7 +587,7 @@ def main(argv=None):
             p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(cutpath), "--work", str(workroot / ("work_" + name)),
                                 "--out", str(off / ("set_" + name))], capture_output=True, text=True, cwd=str(ROOT), timeout=1800)
             return p.returncode, jload(p.stdout), (off / ("set_" + name))
-        good_cut = gen1 / "cut1"
+        good_cut = gen1 / cutdir.name
         variants = off / "variants"
         variants.mkdir()
 
