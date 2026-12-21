@@ -266,6 +266,35 @@ def restore(setdir, dest, fsync=True):
         return {"ok": False, "stage": "lock", "problems": [str(e)]}
 
 
+def restore_league(lbackup, dest):
+    """Restore one league backup folder (tools/league_backup.py) into DEST (a new folder) in the LIVE layout: league.db, league.db.archive (re-pointed), ctl/{events.jsonl,runner_status.json}.
+    -> None, or the problem text. Used by `restore` and by tools/cut_assemble.py (the off-host job that pairs a retained league with a host's cut)."""
+    os.makedirs(os.path.join(dest, "ctl"))
+    tmp = dest + "._league"
+    p = py([os.path.join(ROOT, "tools", "league_backup.py"), "restore", lbackup, tmp], check=False)
+    if p.returncode != 0:
+        return (p.stdout or p.stderr)[-400:]
+    os.replace(os.path.join(tmp, "league.db"), os.path.join(dest, "league.db"))
+    if os.path.exists(os.path.join(tmp, "archive.db")):
+        # league_backup restores the pair as league.db + archive.db and the league records "archive.db". The live layout (and the builder, the runner status and the
+        # export tools) use league.db.archive, so rename it and re-point the league's own record, exactly as persist.restore does for an archive_path.
+        os.replace(os.path.join(tmp, "archive.db"), os.path.join(dest, "league.db.archive"))
+        sys.path.insert(0, os.path.join(ROOT, "src"))
+        from dfl import persist  # noqa: E402
+        db = persist.connect(os.path.join(dest, "league.db"))
+        try:
+            with db:
+                db.execute("UPDATE meta SET value = ? WHERE key = 'archive'", (json.dumps({"file": "league.db.archive"}, sort_keys=True),))
+        finally:
+            db.close()
+    for n in CTL_FILES:
+        q = os.path.join(lbackup, "config", n)             # (league_backup keeps these under config/ and lists them, with SHA-256, in its manifest)
+        if os.path.exists(q):
+            shutil.copyfile(q, os.path.join(dest, "ctl", n))
+    shutil.rmtree(tmp)
+    return None
+
+
 def _restore(setdir, dest, fsync):
     v = verify(setdir)
     if not v["ok"]:
@@ -275,29 +304,10 @@ def _restore(setdir, dest, fsync):
     stage = dest + ".restoring"
     if os.path.exists(stage):
         return {"ok": False, "stage": "destination", "problems": ["%s exists (an earlier restore did not finish)" % stage]}
-    os.makedirs(os.path.join(stage, "league", "ctl"))
-    tmp = os.path.join(stage, "_league")
-    p = py([os.path.join(ROOT, "tools", "league_backup.py"), "restore", os.path.join(setdir, "league"), tmp], check=False)
-    if p.returncode != 0:
-        return {"ok": False, "stage": "restore league", "problems": [(p.stdout or p.stderr)[-400:]]}
-    os.replace(os.path.join(tmp, "league.db"), os.path.join(stage, "league", "league.db"))
-    if os.path.exists(os.path.join(tmp, "archive.db")):
-        # league_backup restores the pair as league.db + archive.db and the league records "archive.db". The live layout (and the builder, the runner status and the
-        # export tools) use league.db.archive, so rename it and re-point the league's own record, exactly as persist.restore does for an archive_path.
-        os.replace(os.path.join(tmp, "archive.db"), os.path.join(stage, "league", "league.db.archive"))
-        sys.path.insert(0, os.path.join(ROOT, "src"))
-        from dfl import persist  # noqa: E402
-        db = persist.connect(os.path.join(stage, "league", "league.db"))
-        try:
-            with db:
-                db.execute("UPDATE meta SET value = ? WHERE key = 'archive'", (json.dumps({"file": "league.db.archive"}, sort_keys=True),))
-        finally:
-            db.close()
-    for n in CTL_FILES:
-        q = os.path.join(setdir, "league", "config", n)             # (league_backup keeps these under config/ and lists them, with SHA-256, in its manifest)
-        if os.path.exists(q):
-            shutil.copyfile(q, os.path.join(stage, "league", "ctl", n))
-    shutil.rmtree(tmp)
+    os.makedirs(stage)
+    problem = restore_league(os.path.join(setdir, "league"), os.path.join(stage, "league"))
+    if problem:
+        return {"ok": False, "stage": "restore league", "problems": [problem]}
     for comp in ("store", "public"):
         r = PBK.restore(os.path.join(setdir, comp), os.path.join(stage, comp), fsync=fsync, lock=False)
         if not r["ok"]:
