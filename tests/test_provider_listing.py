@@ -23,6 +23,46 @@ def plan(**kw):
     return T.Plan(DEADLINE, hourly_cost=0.05, project='proj', source=SERVER, resources={SERVER, ('proj', 'primary_ip', 'ip1'), ('proj', 'volume', 'vol1')}, **kw)
 
 
+class CollectChange(unittest.TestCase):
+    """The optional page keys `kind` and `total` (a provider whose pages are numbered can move while it is read)."""
+    def pages(self, specs):
+        it = iter(specs)
+
+        def fetch(cursor):
+            kind, total, ids, nxt = next(it)
+            return {'project': 'proj', 'scope': {'kinds': list(KINDS)}, 'kind': kind, 'total': total, 'resources': res(*[(kind, i) for i in ids]), 'next': nxt}
+        return fetch
+
+    def test_the_count_seen_must_equal_the_providers_total_and_the_total_must_not_change(self):
+        ok = PL.collect(self.pages([('server', 3, ['a', 'b'], '2'), ('server', 3, ['c'], None)]), 'proj', ['server'])
+        self.assertTrue(ok['complete'], ok)
+        short = PL.collect(self.pages([('server', 4, ['a', 'b'], '2'), ('server', 4, ['c'], None)]), 'proj', ['server'])
+        self.assertFalse(short['complete'])
+        self.assertTrue(short['retryable'], short)
+        moved = PL.collect(self.pages([('server', 3, ['a', 'b'], '2'), ('server', 2, ['c'], None)]), 'proj', ['server'])
+        self.assertFalse(moved['complete'])
+        self.assertTrue(moved['retryable'], moved)
+
+    def test_a_resource_on_two_pages_means_the_listing_moved_only_when_the_adapter_says_which_kind_it_is(self):
+        dup = PL.collect(self.pages([('server', 3, ['a', 'b'], '2'), ('server', 3, ['b'], None)]), 'proj', ['server'])
+        self.assertFalse(dup['complete'])
+        self.assertTrue(dup['retryable'], dup)
+        plain = PL.PagedProvider(res(('server', 's1'), ('server', 's1')), 'proj', page_size=1)        # the old fixture names no kind on its pages: unchanged behaviour
+        self.assertTrue(PL.collect(plain.fetch_page, 'proj', KINDS)['complete'])
+
+    def test_a_hard_problem_is_never_retried_and_a_settled_listing_needs_two_identical_passes(self):
+        calls = []
+
+        def failing(cursor):
+            calls.append(cursor)
+            raise OSError('down')
+        r = PL.collect_stable(failing, 'proj', ['server'])
+        self.assertFalse(r['complete'])
+        self.assertEqual(len(calls), 1, 'a failed page is not retried inside the rule')
+        pp = PL.PagedProvider(res(('server', 's1')), 'proj')
+        self.assertEqual(PL.collect_stable(pp.fetch_page, 'proj', KINDS)['passes'], 2)
+
+
 class Collect(unittest.TestCase):
     def test_a_source_on_the_last_page_is_found(self):
         pp = PL.PagedProvider(res(('primary_ip', 'ip1'), ('volume', 'vol1'), ('server', 's1')), 'proj', page_size=1)
