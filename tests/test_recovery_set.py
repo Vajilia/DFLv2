@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'src'))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
@@ -382,6 +383,111 @@ class Rules(unittest.TestCase):
                             ({'store_quiet': False}, 'S4'), ({'pub_ok': False}, 'S4')):
             r = RS.rules(**dict(ok, **change))
             self.assertTrue(r and r[0].startswith(tag), (change, r))
+
+    def test_s5_the_three_parts_are_of_one_league(self):
+        L = 'a' * 8
+        ok = dict(league_id=L, store_ids={'builds.json': L}, pub_release=None, pub_id=None)
+        self.assertEqual(RS.identity_rules(**ok), [])
+        self.assertEqual(RS.identity_rules(**dict(ok, store_ids={'builds.json': L, 'seasons/2/builds.json': L}, pub_release='e00001-x', pub_id=L)), [])
+        self.assertEqual(RS.identity_rules(**dict(ok, store_ids={'builds.json': L, 'seasons/2/builds.json': None})), [], 'a season file that records no id is not an identity claim')
+        for change, what in (({'league_id': None}, 'league backup records no league id'), ({'league_id': ''}, 'league backup records no league id'),
+                             ({'league_id': 'b' * 8}, 'parts of different leagues'),
+                             ({'store_ids': {}}, 'builds.json records no league id'), ({'store_ids': {'builds.json': None}}, 'builds.json records no league id'),
+                             ({'store_ids': {'builds.json': L, 'seasons/2/builds.json': 'c' * 8}}, 'seasons/2/builds.json'),
+                             ({'pub_release': 'e00001-x', 'pub_id': None}, 'records no league id'), ({'pub_release': 'e00001-x', 'pub_id': 'd' * 8}, 'public release on air')):
+            r = RS.identity_rules(**dict(ok, **change))
+            self.assertTrue(r and all(x.startswith('S5') for x in r) and any(what in x for x in r), (change, r))
+
+
+def tree_digest(base):
+    h = hashlib.sha256()
+    for k, v in sorted(PBK_tree(base).items()):
+        h.update(('%s %s\n' % (k, v)).encode())
+    return h.hexdigest()
+
+
+class Identity(Fixture):
+    """S5 end to end, with the event counts EQUAL: only the identity differs."""
+
+    def tamper(self, value, rel='builds.json'):
+        p = os.path.join(self.root, 'store', rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        d = PBK_json(p) if os.path.exists(p) else {'format': 'dfl-broadcast-builds', 'format_version': 1, 'events': {}, 'games': {}, 'honors': {}}
+        if value == 'MISSING':
+            d.pop('league_id', None)
+        else:
+            d['league_id'] = value
+        with open(p, 'w') as f:
+            json.dump(d, f)
+
+    def test_a_good_set_records_s5_and_the_real_ids_agree(self):
+        res = RS.create(self.root, self.public, self.set_path(), fsync=False)
+        self.assertTrue(res['ok'])
+        self.assertIn('S5', PBK_json(os.path.join(self.set_path(), RS.DESCRIPTOR))['rules_checked'])
+        lid = PBK_json(os.path.join(self.set_path(), 'league', 'BACKUP_MANIFEST.json'))['league_id']
+        self.assertTrue(lid)
+        self.assertEqual(RS.store_league_ids(os.path.join(self.root, 'store')), {'builds.json': lid})
+        self.assertEqual(RS.public_league_id(self.public)[1], lid)
+
+    def test_create_refuses_a_store_of_another_league_or_with_no_id_and_writes_no_set(self):
+        for what, rel, want in (('f' * 32, 'builds.json', 'parts of different leagues'), ('MISSING', 'builds.json', 'builds.json records no league id'),
+                                (None, 'builds.json', 'builds.json records no league id'), ('e' * 32, 'seasons/2/builds.json', 'seasons/2/builds.json')):
+            with self.subTest(what=what, rel=rel):
+                shutil.rmtree(self.root)
+                shutil.copytree(os.path.join(self.template, 'root'), self.root)
+                self.tamper(what, rel)
+                out = self.set_path('set_' + str(abs(hash((what, rel)))))
+                with self.assertRaises(RS.Failed) as c:
+                    RS.create(self.root, self.public, out, fsync=False)
+                self.assertIn('S5', str(c.exception))
+                self.assertIn(want, str(c.exception))
+                self.assertFalse(os.path.exists(out), 'no set is committed')
+                self.assertEqual(digest(os.path.join(self.root, 'league/league.db'))['events'], 13)
+
+    def test_a_refused_create_leaves_an_existing_good_set_untouched(self):
+        good = self.set_path('good')
+        self.assertTrue(RS.create(self.root, self.public, good, fsync=False)['ok'])
+        before = (tree_digest(good), PBK_tree(good))
+        self.tamper('f' * 32)
+        with self.assertRaises(RS.Failed):
+            RS.create(self.root, self.public, good, fsync=False)                 # the same name: a set is never overwritten
+        with self.assertRaises(RS.Failed) as c:
+            RS.create(self.root, self.public, self.set_path('other'), fsync=False)   # a different name: refused by S5
+        self.assertIn('S5', str(c.exception))
+        self.assertEqual((tree_digest(good), PBK_tree(good)), before, 'manifest and bytes of the good set are unchanged')
+        self.assertTrue(RS.verify(good, deep=True)['ok'])
+
+    def test_verify_and_restore_refuse_a_set_made_without_the_rule(self):
+        for what, want in (('f' * 32, 'parts of different leagues'), ('MISSING', 'builds.json records no league id')):
+            with self.subTest(what=what):
+                shutil.rmtree(self.root)
+                shutil.copytree(os.path.join(self.template, 'root'), self.root)
+                self.tamper(what)
+                out = self.set_path('bypassed_' + ('x' if what == 'MISSING' else 'y'))
+                with mock.patch.object(RS, 'identity_rules', lambda *a, **k: []):
+                    self.assertTrue(RS.create(self.root, self.public, out, fsync=False)['ok'])
+                for deep in (False, True):
+                    v = RS.verify(out, deep=deep)
+                    self.assertFalse(v['ok'])
+                    self.assertTrue(any(x.startswith('S5') and want in x for x in v['problems']), v['problems'])
+                dest = os.path.join(self.w, 'dest_' + os.path.basename(out))
+                for host_only in (False, True):
+                    r = RS.restore(out, dest, fsync=False, host_only=host_only)
+                    self.assertFalse(r['ok'])
+                    self.assertEqual(r['stage'], 'verify set')
+                    self.assertFalse(os.path.exists(dest))
+
+    def test_host_only_restore_has_no_league_and_the_same_store_and_public_as_a_full_restore(self):
+        self.assertTrue(RS.create(self.root, self.public, self.set_path(), fsync=False)['ok'])
+        full, host = os.path.join(self.w, 'full'), os.path.join(self.w, 'host')
+        self.assertTrue(RS.restore(self.set_path(), full, fsync=False)['ok'])
+        r = RS.restore(self.set_path(), host, fsync=False, host_only=True)
+        self.assertTrue(r['ok'], r)
+        self.assertEqual((r['league'], r['host_only']), (None, True))
+        self.assertEqual(sorted(os.listdir(host)), ['public', 'store'])
+        self.assertFalse(os.path.exists(os.path.join(host, 'league')))
+        for part in ('store', 'public'):
+            self.assertEqual(tree_digest(os.path.join(host, part)), tree_digest(os.path.join(full, part)), part)
 
 
 if __name__ == '__main__':

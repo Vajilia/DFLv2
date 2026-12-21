@@ -18,6 +18,8 @@ Rules a set must satisfy (recomputed from the component manifests by `verify`, n
   S2 no event is public that is not built
   S3 no public playback, replay-library or Honors entry belongs to a later season than the season on air in the store (a public folder newer than its store cannot be continued)
   S4 the store backup and the public backup are each consistent (reference closure, tools/public_backup.py) and the store backup was quiet
+  S5 the league, the store and the public folder belong to ONE league: the league backup's league id equals the id in the store's builds.json (and in every season's
+     builds.json that records one) and in the manifest of the public release on air; a MISSING id is refused like a different one, whatever the event counts are
 The set is committed like a public backup: written under SET.partial, RECOVERY_SET.json last, renamed.
 """
 import argparse
@@ -117,6 +119,52 @@ def rules(league_ev, built, season_on_air, pub_ev, pub_season, store_quiet, pub_
     return out
 
 
+def store_league_ids(store):
+    """-> {path relative to the store: league id or None} for the store's builds.json and every season's builds.json."""
+    out = {}
+    files = [("builds.json", os.path.join(store, "builds.json"))]
+    sd = os.path.join(store, "seasons")
+    if os.path.isdir(sd):
+        files += [("seasons/%s/builds.json" % n, os.path.join(sd, n, "builds.json")) for n in sorted(os.listdir(sd))]
+    for rel, f in files:
+        if os.path.exists(f):
+            v = _jload(f).get("league_id")
+            out[rel] = v if isinstance(v, str) and v else None
+    return out
+
+
+def public_league_id(pub_files):
+    """-> (release on air or None, its league id or None) from a public folder or the `files` folder of its backup."""
+    p = os.path.join(pub_files, "latest.json")
+    if not os.path.exists(p):
+        return None, None
+    rel = _jload(p).get("release")
+    m = os.path.join(pub_files, "releases", str(rel), "manifest.json")
+    if not rel or not os.path.exists(m):
+        return rel, None
+    v = (_jload(m).get("league") or {}).get("id")
+    return rel, (v if isinstance(v, str) and v else None)
+
+
+def identity_rules(league_id, store_ids, pub_release, pub_id):
+    """S5: the three parts are of one league. The league id is the league backup's; a missing id anywhere is a problem, not a pass."""
+    out = []
+    if not (isinstance(league_id, str) and league_id):
+        out.append("S5: the league backup records no league id")
+    root = store_ids.get("builds.json")
+    if "builds.json" not in store_ids or root is None:
+        out.append("S5: the store's builds.json records no league id")
+    for rel, v in sorted(store_ids.items()):
+        if v is not None and isinstance(league_id, str) and league_id and v != league_id:
+            out.append("S5: the league is %s but the store's %s is %s (parts of different leagues)" % (league_id, rel, v))
+    if pub_release is not None:
+        if pub_id is None:
+            out.append("S5: the public release on air (%s) records no league id" % pub_release)
+        elif isinstance(league_id, str) and league_id and pub_id != league_id:
+            out.append("S5: the league is %s but the public release on air (%s) is of league %s" % (league_id, pub_release, pub_id))
+    return out
+
+
 def create(root, public, out, note=None, fsync=True, hook=None, pub_hook=None, max_passes=8):
     """Take a recovery set. The builder is EXCLUDED, not merely checked: the root's exclusive lock (tools/rootlock.py, the one every changing `broadcast_build.py` command
     takes) is held from before the first event count is read until the set is committed or has failed, and a league runner that is running (`league/ctl/runner.lock`) is
@@ -193,6 +241,7 @@ def _create(root, public, out, note, fsync, hook, pub_hook, max_passes):
     built, season = built_events(os.path.join(part, "store", PBK.FILES))
     pev, pseason = public_state(os.path.join(part, "public", PBK.FILES))
     problems = rules(league_ev, built, season, pev, pseason, sto["quiescent"], True, True)
+    problems += identity_rules(mf.get("league_id"), store_league_ids(os.path.join(part, "store", PBK.FILES)), *public_league_id(os.path.join(part, "public", PBK.FILES)))
     if problems:
         raise Failed("; ".join(problems))
     desc = {"format": FORMAT, "format_version": 1, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "note": note, "order": ["public", "store", "league"],
@@ -200,7 +249,7 @@ def _create(root, public, out, note, fsync, hook, pub_hook, max_passes):
                 "league": {"dir": "league", "manifest_sha256": sha(os.path.join(part, "league", "BACKUP_MANIFEST.json")), "events": league_ev, "journal_head": mf["journal_head"]},
                 "store": {"dir": "store", "manifest_digest": sto["manifest_digest"], "built_events": built, "season_on_air": season, "quiescent": sto["quiescent"]},
                 "public": {"dir": "public", "manifest_digest": pub["manifest_digest"], "public_events": pev, "highest_public_season": pseason, "quiescent": pub["quiescent"]}},
-            "rules_checked": ["S1", "S2", "S3", "S4"], "seconds": round(time.time() - t0, 1)}
+            "rules_checked": ["S1", "S2", "S3", "S4", "S5"], "seconds": round(time.time() - t0, 1)}
     hook("before_commit")
     p = os.path.join(part, DESCRIPTOR)
     with open(p + ".tmp", "w") as f:
@@ -254,14 +303,16 @@ def verify(setdir, deep=False):
         pev, pseason = public_state(os.path.join(setdir, "public", PBK.FILES))
         sm, pm = PBK.load_manifest(os.path.join(setdir, "store")), PBK.load_manifest(os.path.join(setdir, "public"))
         problems += rules(mf["journal_head"]["seq"], built, season, pev, pseason, sm["snapshot"]["quiescent"], True, True)
+        problems += identity_rules(mf.get("league_id"), store_league_ids(os.path.join(setdir, "store", PBK.FILES)), *public_league_id(os.path.join(setdir, "public", PBK.FILES)))
     return {"ok": not problems, "problems": problems[:30], "set": setdir, "components": c}
 
 
-def restore(setdir, dest, fsync=True):
+def restore(setdir, dest, fsync=True, host_only=False):
+    """host_only: restore the store and the public folder only (no league): what a host needs. The set is verified as always (the league backup is checked, not restored)."""
     setdir, dest = os.path.abspath(setdir), os.path.abspath(dest)
     try:
         with PBK.name_lock(dest, "recovery set restore"):
-            return _restore(setdir, dest, fsync)
+            return _restore(setdir, dest, fsync, host_only)
     except PBK.Busy as e:
         return {"ok": False, "stage": "lock", "problems": [str(e)]}
 
@@ -295,7 +346,7 @@ def restore_league(lbackup, dest):
     return None
 
 
-def _restore(setdir, dest, fsync):
+def _restore(setdir, dest, fsync, host_only=False):
     v = verify(setdir)
     if not v["ok"]:
         return {"ok": False, "stage": "verify set", "problems": v["problems"]}
@@ -305,9 +356,10 @@ def _restore(setdir, dest, fsync):
     if os.path.exists(stage):
         return {"ok": False, "stage": "destination", "problems": ["%s exists (an earlier restore did not finish)" % stage]}
     os.makedirs(stage)
-    problem = restore_league(os.path.join(setdir, "league"), os.path.join(stage, "league"))
-    if problem:
-        return {"ok": False, "stage": "restore league", "problems": [problem]}
+    if not host_only:
+        problem = restore_league(os.path.join(setdir, "league"), os.path.join(stage, "league"))
+        if problem:
+            return {"ok": False, "stage": "restore league", "problems": [problem]}
     for comp in ("store", "public"):
         r = PBK.restore(os.path.join(setdir, comp), os.path.join(stage, comp), fsync=fsync, lock=False)
         if not r["ok"]:
@@ -315,7 +367,7 @@ def _restore(setdir, dest, fsync):
     if os.path.isdir(dest):
         os.rmdir(dest)
     os.replace(stage, dest)
-    return {"ok": True, "dest": dest, "root": dest, "public": os.path.join(dest, "public"), "league": os.path.join(dest, "league", "league.db")}
+    return {"ok": True, "dest": dest, "root": dest, "public": os.path.join(dest, "public"), "league": None if host_only else os.path.join(dest, "league", "league.db"), "host_only": bool(host_only)}
 
 
 def main(argv=None):
@@ -334,6 +386,7 @@ def main(argv=None):
     r = sub.add_parser("restore")
     r.add_argument("set")
     r.add_argument("dest")
+    r.add_argument("--host-only", action="store_true", help="restore the store and the public folder only: no league is written")
     q = sub.add_parser("quarantine")
     q.add_argument("partial")
     q.add_argument("--to")
@@ -353,7 +406,7 @@ def main(argv=None):
         elif a.cmd == "quarantine":
             res = quarantine(a.partial, a.to)
         else:
-            res = restore(a.set, a.dest)
+            res = restore(a.set, a.dest, host_only=a.host_only)
     except (Failed, PBK.Failed) as e:
         res = {"ok": False, "problems": [str(e)]}
     print(json.dumps(res, sort_keys=True))

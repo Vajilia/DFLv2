@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -80,6 +81,38 @@ class Guarded(Fixture):
         clock = json.loads(Path(root, 'store', 'clock.json').read_text())
         self.assertEqual(clock['state'], 'paused')
         self.assertTrue(os.path.exists(os.path.join(root, 'store', 'PAUSE')), 'the pause is still there')
+
+    def test_host_only_restore_keeps_the_pause_the_guard_binding_and_the_review_and_transfers_no_league(self):
+        r = self.restore(host_only=True)
+        self.assertTrue(r['ok'], r)
+        root, public = os.path.join(self.dest, 'root'), os.path.join(self.dest, 'public')
+        self.assertEqual(sorted(os.listdir(root)), ['store'], 'no league in the host tree')
+        self.assertFalse([rel for rel, _ in CP.walk(self.dest) if 'league' in rel.split('/')[0] or rel.endswith(('league.db', 'league.db.archive', 'events.jsonl'))])
+        self.assertTrue(os.path.isfile(os.path.join(root, 'store', 'PAUSE')))
+        b = json.loads(Path(root, 'store', 'guard_binding.json').read_text())
+        self.assertEqual((b['guard'], b['root'], b['public']), (os.path.realpath(self.guard), os.path.realpath(root), os.path.realpath(public)))
+        rec = json.loads(Path(self.dest, 'RESTORE_RECORD.json').read_text())
+        self.assertEqual(rec['review_reason'], 'reviewed: midseason host-loss rehearsal')
+        self.assertTrue(rec['paused'] and rec['deep_verified'] and rec['host_only'])
+        self.assertEqual([rel for rel, _ in CP.walk(self.dest) if CP.SECRET.search(rel)], [])
+        # the first launch is as for a full restore: unguarded or another guard is refused (78), the reviewed guard starts it, paused, with no league on the host
+        before = Path(root, 'store', 'guard_binding.json').read_text()
+        code, lines = self.launch([])
+        self.assertEqual(code, 78, lines)
+        code, lines = self.launch(['--guard', tempfile.mkdtemp(dir=self.w)])
+        self.assertEqual(code, 78, lines)
+        self.assertEqual(Path(root, 'store', 'guard_binding.json').read_text(), before)
+        code, lines = self.launch(['--guard', self.guard])
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(json.loads(Path(root, 'store', 'clock.json').read_text())['state'], 'paused')
+        self.assertTrue(os.path.exists(os.path.join(root, 'store', 'PAUSE')))
+        self.assertEqual(sorted(os.listdir(root)), ['store'], 'the daemon created no league')
+        # the operator review and the new guard are still required, and nothing is created otherwise
+        shutil.rmtree(self.dest)
+        listing = sorted(os.listdir(self.w))
+        for kw, stage in (({'reason': ' '}, 'review'), ({'guard': os.path.join(self.w, 'nowhere')}, 'guard')):
+            self.assertEqual(self.restore(host_only=True, **kw)['stage'], stage)
+        self.nothing_new(listing)
 
     def test_a_review_reason_and_a_usable_new_guard_are_required_and_nothing_is_created_otherwise(self):
         before = sorted(os.listdir(self.w))

@@ -13,6 +13,7 @@ What it does, in this order, and what it refuses:
      start the restored run unwatched: the daemon (tools/broadcast_run.py, binding_conflict) now refuses it with exit 78 unless an operator passes --rebind-reason.
   5. Credentials are never inherited: no token file is created or copied, the tree is scanned and a credential-looking file refuses the restore. The owner issues a fresh token with
      `owner_control.py init --root NEW/root`. The owner page cannot lift the restored pause (it did not make it); only an operator can resume.
+     --host-only: the league backup is still verified (deep) but not restored: NEW/root holds the store only, the league is never transferred to a host.
   6. Renames NEW.restoring to NEW as the last step and writes NEW/RESTORE_RECORD.json. A restore that is interrupted leaves NEW.restoring (kept as evidence, never cleaned up by this tool, and
      the next restore refuses until it is quarantined); NEW itself exists only when everything above succeeded.
 Nothing is started: no daemon, no monitor, no owner page.
@@ -53,7 +54,7 @@ def guard_problems(guard, dest):
     return out
 
 
-def restore(setdir, dest, guard, reason, scratch=None, allow_ram=False, free=None, free_inodes=None):
+def restore(setdir, dest, guard, reason, scratch=None, allow_ram=False, free=None, free_inodes=None, host_only=False):
     setdir, dest = os.path.abspath(setdir), os.path.abspath(dest)
     if not reason or not str(reason).strip():
         return _fail("review", ["--review-reason is required: a person reviewed this restore and says why"])
@@ -80,12 +81,13 @@ def restore(setdir, dest, guard, reason, scratch=None, allow_ram=False, free=Non
     if not v["ok"]:
         return _fail("verify set", v["problems"])
     stage = dest + ".rs"
-    r = RS.restore(setdir, stage)
+    r = RS.restore(setdir, stage, host_only=host_only)
     if not r.get("ok"):
         return _fail("restore", r.get("problems", [str(r)]))
     arr = dest + ".arranging"
     os.makedirs(os.path.join(arr, "root"))
-    shutil.move(os.path.join(stage, "league"), os.path.join(arr, "root", "league"))
+    if not host_only:
+        shutil.move(os.path.join(stage, "league"), os.path.join(arr, "root", "league"))
     shutil.move(os.path.join(stage, "store"), os.path.join(arr, "root", "store"))
     shutil.move(os.path.join(stage, "public"), os.path.join(arr, "public"))
     os.rmdir(stage)
@@ -106,7 +108,7 @@ def restore(setdir, dest, guard, reason, scratch=None, allow_ram=False, free=Non
     os.replace(tmp, os.path.join(store, "guard_binding.json"))
     record = {"format": "dfl-guarded-restore", "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "set": setdir, "set_descriptor_sha256": CP.sha(os.path.join(setdir, RS.DESCRIPTOR)),
               "guard": rec["guard"], "review_reason": rec["reason"], "paused": True, "credentials": "none inherited; run owner_control.py init for a fresh token",
-              "deep_verified": True, "preflight": {"inodes": pre.get("inodes"), "filesystems": pre.get("filesystems")}}
+              "deep_verified": True, "host_only": bool(host_only), "league": "not restored here (host only)" if host_only else "restored beside the store", "preflight": {"inodes": pre.get("inodes"), "filesystems": pre.get("filesystems")}}
     with open(os.path.join(arr, "RESTORE_RECORD.json"), "w") as f:
         json.dump(record, f, indent=1, sort_keys=True, default=str)
         f.flush()
@@ -125,8 +127,9 @@ def main(argv=None):
     c.add_argument("--guard", required=True)
     c.add_argument("--review-reason", required=True)
     c.add_argument("--allow-ram", action="store_true")
+    c.add_argument("--host-only", action="store_true", help="for a host: restore store and public folder only, no league (the set is still deep-verified, league backup included)")
     a = ap.parse_args(argv)
-    res = restore(a.set, a.dest, a.guard, a.review_reason, allow_ram=a.allow_ram)
+    res = restore(a.set, a.dest, a.guard, a.review_reason, allow_ram=a.allow_ram, host_only=a.host_only)
     print(json.dumps(res, sort_keys=True, default=str))
     return 0 if res.get("ok") else 1
 
