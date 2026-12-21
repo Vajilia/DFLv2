@@ -112,7 +112,7 @@ class MarkBrowser(TB.BroadcastPage):
         self.assertEqual((n['gid'], n['play'], n['mode'], n['surface'], n['run'], n['v']), (self.game['gid'], a['i'], 'held', '2d', '', 1))
         self.assertAlmostEqual(n['pos'], st['view'], delta=.06, msg='the viewed position, not the live clock')
         self.assertLess(n['pos'], st['position'] + 30)
-        v.wait_for_selector('.bc-mark span:has-text("Saved.")', timeout=10000)
+        v.wait_for_selector('.bc-mark span:text-is("Saved.")', timeout=10000)
         self.assertFalse(v.locator('.bc-mark-code input').is_visible(), 'a saved mark leaves no stale code box')
         # resumed from here: running behind live
         v.get_by_role('button', name='Resume from here', exact=True).click()

@@ -85,7 +85,7 @@ class GatedOwner(TM.MarkBrowser):
             o.click('#signin')
         pop.value.wait_for_event('close', timeout=15000)                   # renewed from the sign-in service's own session: no new code, and the tab closes itself
         self.assertTrue(self.until(lambda: len(self.notes()) == 1, 15))
-        v.wait_for_selector('.bc-mark span:has-text("Saved.")', timeout=10000)
+        v.wait_for_selector('.bc-mark span:text-is("Saved.")', timeout=10000)
         o.wait_for_selector('#signinrow', state='hidden', timeout=10000)
         o.wait_for_timeout(2500)
         self.assertEqual(len(self.notes()), 1, 'saved exactly once')
@@ -107,10 +107,29 @@ class GatedOwner(TM.MarkBrowser):
         self.code_form(pp)
         pp.wait_for_event('close', timeout=15000)
         self.assertTrue(self.until(lambda: len(self.notes()) == 1, 15))
-        v.wait_for_selector('.bc-mark span:has-text("Saved.")', timeout=10000)                # a late "saved" still reaches the viewer
-        self.assertFalse(v.locator('.bc-mark-code input').is_visible(), 'the fallback code box goes away')
+        v.wait_for_selector('.bc-mark span:text-is("Saved.")', timeout=10000)                # a late "saved" still reaches the viewer
+        self.assertFalse(v.locator('.bc-mark-code input').is_visible(), 'the fallback code box goes away: ' + v.locator('.bc-mark').first.evaluate('e => e.outerHTML')[:600])
         o.wait_for_timeout(2500)
         self.assertEqual(len(self.notes()), 1)
+        self.assertEqual(self.errors, [])
+
+    def test_a_lost_reply_is_retried_with_the_same_mark_and_the_note_is_saved_once(self):
+        self.show(); self.start_owner()
+        o, v = self.paired()
+        o.evaluate("""() => { const real = window.fetch.bind(window); window.__posts = 0;
+            window.fetch = (u, init) => { const post = init && init.method === 'POST' && String(u).indexOf('/api/notes') >= 0;
+              if (!post) return real(u, init);
+              window.__posts++;
+              if (window.__posts > 1) return real(u, init);
+              return real(u, init).then(() => { throw new TypeError('Failed to fetch'); }); }; }""")   # the first save reaches the server; its reply never reaches the page
+        v.get_by_role('button', name='Mark this moment', exact=True).click()
+        o.wait_for_selector('#markinfo:has-text("Not confirmed yet")', timeout=10000)
+        self.assertEqual(len(self.notes()), 1, 'the server already has it')
+        o.wait_for_selector('#markinfo:has-text("Saved as note")', timeout=15000)      # the repeat is answered with the first note's number
+        v.wait_for_selector('.bc-mark span:text-is("Saved.")', timeout=10000)
+        o.wait_for_timeout(2500)
+        self.assertEqual(len(self.notes()), 1, 'saved once, however many times the page asked')
+        self.assertGreaterEqual(o.evaluate('window.__posts'), 2)
         self.assertEqual(self.errors, [])
 
     def test_a_reload_while_signed_out_loses_the_unsaved_mark_and_the_page_says_how_to_recover(self):

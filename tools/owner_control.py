@@ -87,7 +87,7 @@ JS = r"""(function () {
       if (r.status === 200) { $('msg').textContent = ''; $('signinrow').hidden = true; show(r.body); flushPending(); }
     }).catch(function (e) { if (e && e.signin) needSignin(); else $('msg').textContent = 'The control cannot be reached right now.'; });
   }
-  var pending = {};
+  var pending = {}, lost = {};
   function needSignin() { $('msg').textContent = 'Your sign-in has expired. Nothing is lost: marks made now are kept on this page.'; $('signinrow').hidden = false; }
   function flushPending() { var ids = Object.keys(pending), i, p; for (i = 0; i < ids.length; i++) { p = pending[ids[i]]; delete pending[ids[i]]; saveMark(p.m, p.fromViewer); } }
   function stop(m) { clearInterval(timer); timer = 0; token = ''; $('panel').hidden = true; $('msg').textContent = m; }
@@ -121,7 +121,9 @@ JS = r"""(function () {
       }
     }).catch(function (e) {
       if (e && e.signin) { pending[m.id] = {m: m, fromViewer: fromViewer}; needSignin(); $('markinfo').textContent = 'Kept here, not yet saved (your sign-in expired): ' + describe(m) + '. It is saved as soon as you sign in again.'; return; }
-      $('markinfo').textContent = 'Not saved (the control cannot be reached): ' + describe(m); if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id}); });
+      lost[m.id] = (lost[m.id] || 0) + 1;                      // the reply may be what was lost: the same mark id is sent again (the answer to a repeat is the first note's number, never a second note)
+      if (lost[m.id] <= 4) { $('markinfo').textContent = 'Not confirmed yet (the control did not answer): ' + describe(m) + '. Trying again…'; setTimeout(function () { saveMark(m, fromViewer); }, 2500); return; }
+      $('markinfo').textContent = 'Not confirmed (the control cannot be reached): ' + describe(m) + '. It may have been saved: look at the notes before marking again.'; if (fromViewer) sendViewer({dfl: 'owner', v: 1, type: 'refused', nonce: nonce, id: m.id}); });
   }
   $('openviewer').addEventListener('click', function () {
     if (!vUrl) { $('pairing').textContent = 'No viewer address is configured for this page.'; return; }
