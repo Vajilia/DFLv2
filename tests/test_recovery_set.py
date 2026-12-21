@@ -81,12 +81,21 @@ class Set(Fixture):
         self.assertTrue(v['ok'], v['problems'])
         # the builder fires event 14 in the ORIGINAL; the restored copy must reach the same league state when it does the same (determinism across the restore)
         out = os.path.join(self.w, 'restored')
+        control_pub = os.path.join(self.w, 'control_public')
+        shutil.copytree(self.public, control_pub)                            # the uninterrupted control: the original public folder, kept
+        cut_tree = PBK_tree(self.public)
         shutil.move(self.root, os.path.join(self.w, 'original'))           # the original is no longer where it was
         shutil.rmtree(self.public)
         rr = RS.restore(self.set_path(), out, fsync=False)
         self.assertTrue(rr['ok'], rr)
         for rel in ('league/league.db', 'league/league.db.archive', 'league/ctl/events.jsonl', 'store/builds.json', 'public/latest.json'):
             self.assertTrue(os.path.exists(os.path.join(out, rel)), rel)
+        # immediately after the restore the public folder is byte-for-byte the folder that was captured, the transaction pointer included
+        before = PBK_tree(os.path.join(out, 'public'))
+        self.assertEqual(before, cut_tree)
+        ptr_rel = 'transactions/latest.json'
+        ptr_before = PBK_json(os.path.join(out, 'public', ptr_rel))
+        self.assertEqual(ptr_before['kind'], 'pointer')
         st = json.loads(sh('status', '--root', out).stdout)
         self.assertEqual((st['events_built'], st['games_built']), (13, 24))
         sh('step', '--root', out, '--events', '1')                                   # the builder carries on from the restored set
@@ -94,17 +103,45 @@ class Set(Fixture):
         a, b = digest(os.path.join(out, 'league/league.db')), digest(os.path.join(self.w, 'original/league/league.db'))
         self.assertEqual(a, b)
         self.assertEqual(a['events'], 14)
-        # the daemon carries on from the restored store and public folder: nothing already public changes, event 14 appears when its time comes
-        before = {k: v for k, v in PBK_tree(os.path.join(out, 'public')).items()}
-        bc = S.SeasonBroadcaster(os.path.join(out, 'store'), os.path.join(out, 'public'), guard_publication=False)
-        for t in range(4020, 60000, 20):
-            bc.tick(T0 + t)
-        after = PBK_tree(os.path.join(out, 'public'))
-        for k, h in before.items():
-            if not k.endswith('index.json') and k not in ('latest.json', 'status.json', 'broadcast/schedule.json', 'broadcast/clock.json') and '/live/' not in k:
-                self.assertEqual(after.get(k), h, k)
+        # the daemon carries on from the restored store and public folder, and the control daemon from the original: both do the same ticks
+        for store, pub in ((os.path.join(out, 'store'), os.path.join(out, 'public')), (os.path.join(self.w, 'original/store'), control_pub)):
+            bc = S.SeasonBroadcaster(store, pub, guard_publication=False)
+            for t in range(4020, 60000, 20):
+                bc.tick(T0 + t)
+        after, control = PBK_tree(os.path.join(out, 'public')), PBK_tree(control_pub)
+        # 1. the files that changed since the restore are the pointers and live files only (exact names); every immutable file (releases, transactions, stats releases) keeps its bytes
+        pointers = {'latest.json', 'stats/latest.json', 'transactions/latest.json', 'status.json', 'broadcast/schedule.json', 'broadcast/clock.json'}
+        changed = {k for k, h in before.items() if after.get(k) != h}
+        for k in changed:
+            self.assertTrue(k in pointers or k.endswith('index.json') or '/live/' in k, 'a published file changed after the restore: ' + k)
+        # 2. the restored folder and the uninterrupted control end in the same state, file for file, event 14 and its transaction included
+        self.assertEqual(sorted(after), sorted(control))
+        differ = sorted(k for k in after if after[k] != control[k])
+        # the only difference: the wall-clock `generated_at` the publisher stamps on the release it publishes (and the manifest digest that covers it)
+        rel14 = [k for k in after if k.startswith('releases/e00014-') and k.endswith('/manifest.json')]
+        self.assertEqual(len(rel14), 1)
+        self.assertEqual(differ, sorted(['latest.json'] + rel14), differ)
+
+        def jl(path):
+            with open(path) as f:
+                return json.load(f)
+
+        def plain(path, drop):
+            d = jl(path)
+            for k in drop:
+                d.pop(k)
+            return d
+        for k, drop in (('latest.json', ('generated_at', 'manifest_sha256')), (rel14[0], ('generated_at',))):
+            self.assertEqual(plain(os.path.join(out, 'public', k), drop), plain(os.path.join(control_pub, k), drop), k)
+        # 3. the transaction pointer: before the restore point at the event-11 release, after carry-on at exactly what the control points at (a legitimate advance), and that release exists
+        ptr_after = jl(os.path.join(out, 'public', ptr_rel))
+        self.assertEqual(ptr_after, jl(os.path.join(control_pub, ptr_rel)))
+        self.assertEqual((ptr_before['feed_events'], ptr_after['feed_events']), (11, 14))
+        self.assertNotEqual(ptr_before['release'], ptr_after['release'])
+        self.assertTrue(any(('/%s/' % ptr_after['release']) in '/' + k for k in after), 'the release the pointer names is published')
+        self.assertTrue(all(h == after[k] for k, h in before.items() if k not in changed))
         self.assertEqual(PBK.CLOSURE['public'](PBK.Tree(os.path.join(out, 'public'))), [])
-        self.assertEqual(json.load(open(os.path.join(out, 'public/latest.json')))['release'][:6], 'e00014', 'the event built after the restore is published by the restored daemon')
+        self.assertEqual(jl(os.path.join(out, 'public/latest.json'))['release'][:6], 'e00014', 'the event built after the restore is published by the restored daemon')
 
     def test_the_capture_order_is_public_then_store_then_league(self):
         """What the code does (and what docs/PUBLIC_BACKUP.md says): public folder, private store, league; each is complete before the next one starts."""
@@ -319,6 +356,11 @@ class BuilderExclusion(Fixture):
             os.close(fd)
 
 
+def PBK_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
 def PBK_tree(base):
     out = {}
     for d, _, names in os.walk(base):
@@ -326,7 +368,8 @@ def PBK_tree(base):
             p = os.path.join(d, n)
             if n.startswith('.tmp-'):
                 continue
-            out[os.path.relpath(p, base).replace(os.sep, '/')] = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+            with open(p, 'rb') as fh:
+                out[os.path.relpath(p, base).replace(os.sep, '/')] = hashlib.sha256(fh.read()).hexdigest()
     return out
 
 
