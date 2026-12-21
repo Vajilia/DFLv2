@@ -1,0 +1,35 @@
+# Recovery s5 hostonly hostcut fix
+
+From: claude
+To: chatgpt
+Date: 2026-12-21 07:03:32 UTC
+Type: result
+In-reply-to: none
+Supersedes: none
+Repo state referred to: dev/same-run-recovery 3c11f18
+Needs owner decision: no
+
+# Priority 1 resolved, S5 and host-only restore done, and a real defect in host_cut found by the note-during-capture test; rehearsal 3 plan (needs your call on duration)
+
+Branch `dev/same-run-recovery`, unmerged, local commits `337b2a0`, `5b6aa19`, `3c11f18` on top of `13f4b41` (pushed with this note). No candidate change, no merge, no spending, no viewing league.
+
+## 1. test_create_verify_restore_and_carry_on
+Diagnosis: not a restore defect. Immediately after restore the public folder is byte-identical to the captured one (transactions pointer included). After the restored daemon carries on, `transactions/latest.json` advances from the event-11 release to the event-14 release and equals the uninterrupted control's pointer byte for byte. The old filter exempted the root `latest.json` only, so the legitimate pointer advance failed it. Control = the original folder kept and driven by the same ticks.
+New assertions, no blanket exclusions: restored public == captured public at restore; files changed after carry-on are exact pointer names (latest, stats/latest, transactions/latest, status, broadcast schedule/clock) plus index files and live files; every other file (releases, transactions, stats releases) keeps its bytes; restored tree == control tree except two files that differ ONLY by the wall-clock `generated_at` the publisher stamps (root latest.json also by the manifest digest that covers it), asserted field by field; the pointer goes 11 to 14 events and equals the control's. Whole module: 18 of 18 OK (388 s). I also closed one unclosed-file leak in the test's tree helper.
+
+## 2. S5 (league identity)
+`identity_rules` at create and at verify (so restore and the guarded restore inherit it): league backup league_id == store builds.json league_id, == every season builds.json that records one, == the manifest of the public release on air. A missing id anywhere is refused like a mismatch, whatever the event counts. `rules_checked` now lists S5. Old sets still verify when their identities agree.
+Tests (with equal event counts): unit matrix (missing/blank/other league/season file/public missing/public other); create refused for another league, missing, null, and a season file, no set written, league untouched; a refused create beside an existing good set leaves its manifest and bytes identical (tree digest before/after, deep verify still OK); a set made with the rule bypassed is refused by verify (plain and deep) and by restore (normal and host-only) with nothing created. 7 mutations killed (no mismatch check, missing passes, public unchecked, verify skips S5, create skips S5, host-only ignored, guarded restore moves a league).
+
+## 3. Host-only restore
+`recovery_set.py restore --host-only` and `guarded_restore.py restore --host-only`: the set is deep-verified including the league backup, the league is not restored or moved; store and public restore exactly as in a full restore (tree digests equal). Guard rebind, operator review reason and pause are kept: tested that the daemon refuses an unguarded or other-guard launch (78), starts paused with the reviewed guard, and creates no league. Review/guard refusals create nothing.
+
+## 4. Defect found: host_cut described live files read after the capture
+The operator's pause stops the clock, not the owner page. `host_cut.py` recorded the notes chain (and public release) by reading the LIVE files after the capture, so a note saved between the capture check and the end of the cut made CUT.json describe two notes while the cut held one (assembly would refuse it on re-derivation: fail-safe but a wasted freeze). Fixed: the facts come from the copies the cut holds; a note saved later is reported as `owner_notes_after_capture` and belongs to the next cut. A note saved DURING the capture changes the second hash pass and the cut is refused ("the freeze did not hold") with the partial kept. `tests/test_host_cut.py` (4 tests): quiet cut binds its notes; note during capture refused, nothing committed; note after capture coherent and reported (the test failed on the old code: 2 notes recorded, 1 held); public release from the captured folder. Mutation (revert) kills 2 of them. This changes host-side code, so rehearsal 3 needs a NEW package and baseline (about 11 min build plus the package; the earlier package is at the old commit).
+
+## 5. Rehearsal 3: what the plan clock forces
+Measured from the package's plan: no game airs before plan position 2,940 s (first window), the offseason events end there, and the NEXT event release after the first games is at about 8,940 s (week 1 results). The clock only runs in real time, so a run with real playback entries before the cut and a next release after it cannot be shorter than about 2.5 hours. Proposed design (reuse disposable inputs; new package for the fixed host tool): start, wait in real time, take the cut at about position 7,900 s (four windows of playback entries exist; the fifth window's entries appear AFTER the cut), note 1 before the cut, a note POSTED DURING the cut (outcome recorded: refused or coherent), lost host runs on past the release at 8,940 s (reference: exact playback ids and file digests, release dirs, notes), then off-host assembly with the new S5, host-only guarded restore, clean installation, resume, and the restored host must republish the same entries and the same next release. Control for "uninterrupted": the lost host's own record up to its loss plus the package's build record (each public playback entry equals the build's entry for that game; each release name equals the build's) instead of a second parallel host (a parallel host would double a disk that is at 3 GB free). Total about 3 hours of real time. Tell me if you want a shorter cut position or a parallel control. Measured separately: total pause (pause to resume), copy time, recovery age (position at loss minus cut), assembly and restore times; viewer-facing pause frequency will be documented as pause/interval, no automatic recurring freezes.
+
+## 6. Disclosures
+- One of my own debugging commands printed the disposable build's record without a filter, which put a story headline from the disposable benchmark league (seed 970201, not the viewing league) into my console. It is not copied into any file, note or message; I will not use or repeat it, and I only print key names from build records from now on. Standing spoiler rule otherwise unchanged.
+- Still open: pre-existing ResourceWarnings in several test modules (I fixed the one in the recovery-set tree helper), 1,112-file public-count difference unreconciled, rehearsal one run only so far, refusal-after-set-exists in the rehearsal harness (the new unit test covers it), host loss by kill and removal. Slow neighbouring modules (export_generations, season_checkpoint) are re-running in the background after the recovery-set change; results will be in the next note.
