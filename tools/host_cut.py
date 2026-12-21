@@ -96,8 +96,9 @@ def manifest_digest(m):
     return sha_bytes(canon(m))
 
 
-def notes_facts(store):
-    p = os.path.join(store, NOTES)
+def notes_facts(store, path=None):
+    """The owner-note chain's facts. PATH: read this file (the copy a cut holds) instead of the live one."""
+    p = path or os.path.join(store, NOTES)
     if not os.path.exists(p):
         return {"count": 0, "last_seq": 0, "tip_sha256": None, "file_sha256": None, "contiguous": True}
     with open(p, "rb") as f:
@@ -172,6 +173,17 @@ def cut(root, public, guard, evidence, package_json, baseline_file, out, note=No
         shutil.copyfile(src, dst)
         if [os.path.getsize(dst), sha_file(dst)] != delta[rel]:
             raise Refused("%s changed while it was copied: the freeze did not hold; the partial cut is kept as %s" % (rel, part))
+    # What the cut says about the owner notes and the public release describes the bytes IT HOLDS (the copies made under the pause), never the live files read later: the owner page is
+    # not stopped by the operator's pause, so a note can be saved while the rest of the cut is still being written.
+    held_notes = os.path.join(work, "store_delta", NOTES)
+    if os.path.exists(held_notes):
+        notes_held = notes_facts(store, held_notes)
+    elif NOTES in m1:                                                                   # unchanged from the baseline: the live file is the captured one only if its digest says so
+        notes_held = notes_facts(store)
+        if notes_held["file_sha256"] != m1[NOTES][1]:
+            raise Refused("the owner notes changed after they were hashed: the freeze did not hold; the partial cut is kept as %s" % part)
+    else:
+        notes_held = notes_facts(store)
     for name, src in (("guard", guard), ("evidence", evidence)):
         dst = os.path.join(work, name)
         os.makedirs(dst)
@@ -193,6 +205,7 @@ def cut(root, public, guard, evidence, package_json, baseline_file, out, note=No
     if pos0 is None or pos1 is None or abs(pos1 - pos0) > 0.05 or (st1.get("clock") or {}).get("state") == "running":
         raise Refused("the position moved while the cut was taken (%s to %s): the freeze did not hold; the partial cut is kept as %s" % (pos0, pos1, part))
     ident = run_identity(store, package_json)
+    release_held = latest_release(os.path.join(work, "public", PBK.FILES))
     mz = io.BytesIO()
     with gzip.GzipFile(fileobj=mz, mode="wb", mtime=0, compresslevel=6) as g:
         g.write(canon(m1))
@@ -209,12 +222,15 @@ def cut(root, public, guard, evidence, package_json, baseline_file, out, note=No
     desc = {"format": FORMAT, "format_version": 2, "note": note, "taken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": ident,
             "freeze": {"pause_file_mtime": os.stat(os.path.join(store, "PAUSE")).st_mtime, "position_before": pos0, "position_after": pos1, "clock_state_before": clk0.get("state"),
                        "clock_state_after": (st1.get("clock") or {}).get("state"), "seconds_copying": round(time.time() - t0, 2)},
-            "state": {"public_latest_release": latest_release(public), "owner_notes": notes_facts(store), "guard_tripped": os.path.exists(os.path.join(guard, "TRIPPED")),
+            "state": {"public_latest_release": release_held, "owner_notes": notes_held, "guard_tripped": os.path.exists(os.path.join(guard, "TRIPPED")),
                       "guard_run_open": os.path.exists(os.path.join(guard, "RUN_OPEN")), "clock_sha256": (m1.get("clock.json") or [None, None])[1]},
             "store": {"files": len(m1), "manifest_sha256": manifest_digest(m1), "baseline_manifest_sha256": base["manifest_sha256"], "changed": len(delta), "deleted": deleted[:20],
                       "changed_names": sorted(delta)[:60]},
             "components": {"public": {"manifest_digest": pub["manifest_digest"], "quiescent": pub["quiescent"]}},
             "tar": {"name": "cut.tar", "bytes": os.path.getsize(tar), "sha256": sha_file(tar)}}
+    live = notes_facts(store)
+    if live["file_sha256"] != notes_held["file_sha256"]:                                # saved after the capture: not in this cut (a note after the cut, as any later one), and said so
+        desc["state"]["owner_notes_after_capture"] = {"count": live["count"], "last_seq": live["last_seq"]}
     write_json(os.path.join(part, "CUT.json"), desc)
     os.replace(part, out)
     PBK.fsync_dir(os.path.dirname(out))
