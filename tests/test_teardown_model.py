@@ -38,22 +38,42 @@ class FakeHost:
         self.quiet = True
 
 
+class FakeStore:
+    """The independent copy (Jeph's own storage): the only thing the job may rely on to say a copy exists."""
+    def __init__(self):
+        self.files = {}
+        self.unreachable = False
+
+    def put(self, files):
+        self.files = dict(files)
+
+    def manifest(self):
+        if self.unreachable:
+            raise OSError('storage unreachable')
+        return {k: T.sha(v) for k, v in self.files.items()}
+
+    def lose(self):
+        self.files = {}
+
+
 class FakeProvider:
     def __init__(self, extra=()):
         self.res = [{'id': 's1', 'kind': 'server'}, {'id': 'ip1', 'kind': 'primary_ip'}] + [dict(x) for x in extra]
         self.undeletable = set()
+        self.delete_calls = []
 
     def list(self):
         return [dict(r) for r in self.res]
 
     def delete(self, rid):
+        self.delete_calls.append(rid)
         if rid in self.undeletable:
             raise OSError('provider refused')
         self.res = [r for r in self.res if r['id'] != rid]
 
 
 def plan(**kw):
-    return T.Plan(DEADLINE, hourly_cost=0.05, **kw)
+    return T.Plan(DEADLINE, hourly_cost=0.05, resources={'s1', 'ip1', 'vol1'}, **kw)
 
 
 def run(p, st, host, prov, times):
@@ -65,7 +85,7 @@ def run(p, st, host, prov, times):
 
 class Teardown(unittest.TestCase):
     def test_success_exports_quiesces_pulls_the_final_delta_verifies_then_deletes_everything(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0, 6 * H, 12 * H])
         host.write('notes.jsonl', b'one\ntwo\n')                                  # a late change after the periodic copies
         run(p, st, host, prov, [p.quiesce_at, p.quiesce_at + 1 * H, DEADLINE])
@@ -76,18 +96,18 @@ class Teardown(unittest.TestCase):
         self.assertEqual(st.alerts, [])
 
     def test_an_early_copy_alone_never_authorizes_deletion(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0])
         host.write('notes.jsonl', b'changed later\n')
         host.fail_export = True                                                 # the final pull cannot happen
-        run(p, st, host, prov, [p.quiesce_at - 1 * H] if False else [p.quiesce_at, DEADLINE, DEADLINE + 5 * H])
+        run(p, st, host, prov, [p.quiesce_at, DEADLINE, DEADLINE + 5 * H])
         self.assertEqual(len(prov.list()), 2, 'nothing was deleted')
         self.assertFalse(st.verified_final)
         self.assertTrue(any('NOT deleting' in a[1] for a in st.alerts) or any('final export' in a[1] for a in st.alerts), st.alerts)
         self.assertGreater(T.cost_since(p, DEADLINE + 5 * H), 0)
 
     def test_a_copy_that_does_not_match_the_quiesced_host_is_not_verified(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0])
         orig = host.export
 
@@ -102,7 +122,7 @@ class Teardown(unittest.TestCase):
         self.assertTrue(st.alerts)
 
     def test_a_failed_deletion_and_an_orphan_are_failures_with_alerts_and_the_job_retries(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider(extra=[{'id': 'vol1', 'kind': 'volume'}])
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider(extra=[{'id': 'vol1', 'kind': 'volume'}])
         prov.undeletable = {'vol1'}
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE, DEADLINE + 1 * H])
         self.assertEqual([r['id'] for r in prov.list()], ['vol1'])
@@ -114,7 +134,7 @@ class Teardown(unittest.TestCase):
         self.assertTrue(st.done)
 
     def test_a_resource_that_appears_after_teardown_is_still_noticed(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE])
         self.assertTrue(st.done)
         prov.res.append({'id': 'snap9', 'kind': 'snapshot'})
@@ -123,7 +143,7 @@ class Teardown(unittest.TestCase):
 
     def test_without_an_approved_emergency_policy_the_job_never_deletes_the_only_copy_however_late(self):
         e = {'hard_deadline': DEADLINE + 24 * H, 'recovery_point': 'last periodic export', 'possible_loss': 'notes since then', 'extra_cost': 1.2, 'approved_by_owner': False}
-        p, st, host, prov = plan(emergency=e), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(emergency=e), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0])
         host.fail_export = True
         run(p, st, host, prov, [p.quiesce_at, DEADLINE, DEADLINE + 24 * H, DEADLINE + 200 * H])
@@ -132,7 +152,7 @@ class Teardown(unittest.TestCase):
 
     def test_an_approved_emergency_policy_deletes_at_its_hard_deadline_and_says_what_is_kept_and_lost(self):
         e = {'hard_deadline': DEADLINE + 24 * H, 'recovery_point': 'export at hour 0', 'possible_loss': 'everything after hour 0', 'extra_cost': 1.2, 'approved_by_owner': True}
-        p, st, host, prov = plan(emergency=e), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(emergency=e), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0])
         host.fail_export = True
         run(p, st, host, prov, [p.quiesce_at, DEADLINE, DEADLINE + 12 * H])
@@ -145,29 +165,29 @@ class Teardown(unittest.TestCase):
 
     def test_the_policy_must_be_approved_with_a_true_value_not_a_truthy_one(self):
         e = {'hard_deadline': DEADLINE, 'recovery_point': 'x', 'possible_loss': 'y', 'extra_cost': 0, 'approved_by_owner': 'yes'}
-        p, st, host, prov = plan(emergency=e), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(emergency=e), T.State(FakeStore()), FakeHost(), FakeProvider()
         host.fail_export = True
         run(p, st, host, prov, [p.quiesce_at, DEADLINE + 1 * H])
         self.assertEqual(len(prov.list()), 2)
 
     def test_a_scheduler_outage_is_caught_by_the_watchdog_on_its_own_channel(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0, 6 * H])                                          # then the scheduler stops (disabled, credential expired)
         self.assertEqual(T.watchdog(p, st, prov, 7 * H), [])
         late = T.watchdog(p, st, prov, DEADLINE + 2 * H)
         self.assertTrue(any('has not run' in a for a in late), late)
         self.assertTrue(any('still holds 2 resource' in a for a in late), late)
-        self.assertEqual(T.watchdog(p, T.State(), prov, 1 * H)[0][:30], 'the teardown job has not run f')
+        self.assertEqual(T.watchdog(p, T.State(FakeStore()), prov, 1 * H)[0][:30], 'the teardown job has not run f')
 
     def test_a_host_that_cannot_quiesce_alerts_and_is_not_torn_down_on_an_unquiesced_copy(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         host.fail_quiesce = True
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE + H])
         self.assertEqual(len(prov.list()), 2)
         self.assertTrue(any('quiesce' in a[1] for a in st.alerts))
 
     def test_the_age_of_the_newest_verified_recovery_point_is_tracked_and_an_unverified_copy_does_not_advance_it(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0, 6 * H])
         self.assertEqual(st.verified_as_of, 6 * H)
         host.deep_verifies = False                                                  # copies keep arriving but fail deep verification
@@ -182,12 +202,111 @@ class Teardown(unittest.TestCase):
         self.assertEqual(T.watchdog(p, st, prov, 31 * H), [])
 
     def test_no_verified_point_at_all_is_an_alert_and_failed_exports_never_look_like_a_recovery_point(self):
-        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         host.fail_export = True
         run(p, st, host, prov, [0, 6 * H, 12 * H, 18 * H])
         self.assertIsNone(st.verified_as_of)
         late = T.watchdog(p, st, prov, 18 * H)
         self.assertTrue(any('absent' in a for a in late), late)
+
+    # ---- regression tests for the defect found in review of 0ed066e: matching bytes that FAILED (or never had) deep verification must not authorize deletion ----
+    def _until_quiesced_with_one_good_generation(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0])                                                 # a periodic copy that passed deep verification
+        good = dict(st.store.manifest())
+        self.assertEqual(st.verified_as_of, 0)
+        return p, st, host, prov, good
+
+    def test_exact_bytes_that_failed_deep_verification_never_authorize_deletion_and_the_prior_generation_is_kept(self):
+        for verified in (False, None):                                             # failed, and absent altogether
+            p, st, host, prov, good = self._until_quiesced_with_one_good_generation()
+            host.write('notes.jsonl', b'one\ntwo\n')
+            orig = host.export
+            host.export = lambda orig=orig, verified=verified: {k: v for k, v in orig().items() if not (k == 'verified' and verified is None)} | ({'verified': verified} if verified is not None else {})
+            run(p, st, host, prov, [p.quiesce_at, DEADLINE, DEADLINE + 5 * H])
+            self.assertTrue(host.quiet)
+            self.assertEqual(st.store.manifest(), good, 'the prior verified generation is untouched in the independent store (%r)' % verified)
+            self.assertEqual(prov.delete_calls, [], 'no delete call was made (%r)' % verified)
+            self.assertFalse(st.verified_final, 'no final success (%r)' % verified)
+            self.assertFalse(st.done)
+            self.assertTrue(any('verification' in a[1] for a in st.alerts), st.alerts)
+
+    def test_a_retry_that_passes_deep_verification_on_the_same_unchanged_host_then_allows_the_simulated_cleanup(self):
+        p, st, host, prov, good = self._until_quiesced_with_one_good_generation()
+        host.deep_verifies = False
+        run(p, st, host, prov, [p.quiesce_at, DEADLINE])
+        self.assertEqual(prov.delete_calls, [])
+        host.deep_verifies = True
+        run(p, st, host, prov, [DEADLINE + 1 * H])
+        self.assertTrue(st.verified_final)
+        self.assertEqual(st.store.manifest(), host.manifest(), 'the final generation equals the quiesced host exactly')
+        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+        self.assertEqual(prov.list(), [])
+
+    def test_losing_the_final_verified_copy_before_the_deadline_prevents_deletion(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, p.quiesce_at, p.quiesce_at + H])
+        self.assertTrue(st.verified_final)
+        st.store.lose()                                                            # the independent copy disappears before the deadline
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [])
+        self.assertFalse(st.done)
+        self.assertFalse(st.verified_final, 'the old verification no longer stands')
+        self.assertTrue(any('independent copy' in a[1] for a in st.alerts), st.alerts)
+        run(p, st, host, prov, [DEADLINE + 2 * H])                                  # only a fresh pull, verified again, restores the copy; then the cleanup may go
+        self.assertEqual(st.store.manifest(), host.manifest())
+        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+
+    def test_a_copy_that_differs_from_the_verified_generation_is_not_the_copy_that_was_verified(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, p.quiesce_at, p.quiesce_at + H])
+        st.store.files['notes.jsonl'] = b'someone changed the copy'
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [])
+
+    def test_if_the_independent_copy_cannot_be_confirmed_the_job_fails_closed(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, p.quiesce_at, p.quiesce_at + H])
+        st.store.unreachable = True
+        run(p, st, host, prov, [DEADLINE, DEADLINE + H])
+        self.assertEqual(prov.delete_calls, [])
+        self.assertTrue(any('independent copy' in a[1] for a in st.alerts), st.alerts)
+        st.store.unreachable = False
+        run(p, st, host, prov, [DEADLINE + 2 * H])
+        self.assertEqual(prov.list(), [], 'once the copy is confirmed again the cleanup proceeds')
+
+    def test_only_the_recorded_disposable_resources_are_deleted_and_anything_else_is_reported_and_kept(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider(extra=[{'id': 'jeph-other-server', 'kind': 'server'}])
+        run(p, st, host, prov, [0, p.quiesce_at, DEADLINE, DEADLINE + H])
+        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+        self.assertEqual([r['id'] for r in prov.list()], ['jeph-other-server'])
+        self.assertFalse(st.done, 'not "empty": the unexpected resource is reported, not deleted')
+        self.assertTrue(any('unexpected' in a[1] and 'jeph-other-server' in a[1] for a in st.alerts), st.alerts)
+
+    def test_a_plan_that_records_no_resources_deletes_nothing(self):
+        p = T.Plan(DEADLINE, hourly_cost=0.05)
+        st, host, prov = T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, p.quiesce_at, DEADLINE])
+        self.assertEqual(prov.delete_calls, [])
+        self.assertTrue(any('no recorded resources' in a[1] for a in st.alerts), st.alerts)
+
+    def test_owner_playback_needs_a_verified_independent_starting_copy(self):
+        p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
+        ok, why = T.playback_gate(st)
+        self.assertFalse(ok)
+        self.assertIn('no verified independent copy', why)
+        host.deep_verifies = False
+        run(p, st, host, prov, [0])
+        self.assertFalse(T.playback_gate(st)[0], 'a copy that failed deep verification is not a starting copy')
+        host.deep_verifies = True
+        run(p, st, host, prov, [6 * H])
+        self.assertTrue(T.playback_gate(st)[0])
+        st.store.lose()
+        self.assertFalse(T.playback_gate(st)[0], 'and it must still be there')
+        # playback that began without a verified copy is an immediate alert, not an alert after the age limit
+        st2 = T.State(FakeStore())
+        st2.playback_started, st2.first_seen = True, 0
+        self.assertTrue(any('no verified' in a for a in T.watchdog(p, st2, FakeProvider(), 1 * H)), T.watchdog(p, st2, FakeProvider(), 1 * H))
 
 
 if __name__ == '__main__':

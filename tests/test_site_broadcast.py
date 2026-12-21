@@ -707,6 +707,47 @@ class BroadcastPage(unittest.TestCase):
         self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
         self.assertEqual(self.errors,[])
 
+    def test_a_small_backward_offset_across_a_scoring_boundary_clamps_the_held_view_and_larger_ones_get_the_notice(self):
+        """The viewer treats a saved position up to 3 s ahead of the first clock sample as the SAME moment (the first sample of the shared clock is taken a poll after the page starts, and the
+        saved position was written up to a save interval before the page closed), and clamps the view to the clock. A play's result and score are masked while it is in progress, so a clamped view
+        shows the previous score, never the next one. Beyond 3 s the page says the broadcast was restored from a backup and stays paused."""
+        plays,_,length=B.timeline(self.game,960)
+        k=4                                                       # every play of this fixture changes the score: play k scores, k-1 is the boundary
+        for offset,notice in ((1.0,False),(2.0,False),(2.7,False),(3.6,True)):
+            at=plays[k]['t0']+B.DELAY_S+.4                          # the view is held just after the scoring play began
+            self.move(at,'paused')
+            p=self.page(spy=True)
+            p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % plays[k]['i'],timeout=15000)
+            p.get_by_role('button',name='Pause my view',exact=True).click()                 # a HELD view
+            p.wait_for_function("Object.keys(localStorage).some(function (k) { return k.indexOf('dfl.watch.v1') === 0; })",timeout=10000)
+            p.wait_for_timeout(300)
+            self.move(at-offset,'paused')                          # the same run, restored this many seconds earlier
+            p.evaluate('window.__presented.length = 0')
+            p.reload()
+            expect=[q for q in plays if q['t0']<=at-offset-B.DELAY_S+.05][-1]              # the play the restored clock is in
+            self.assertLess(expect['i'],plays[k]['i'])
+            p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % expect['i'],timeout=15000)
+            p.wait_for_timeout(900)
+            st=p.evaluate('DFL_VIEWER.broadcast().state()')
+            self.assertTrue(st['held'] and not st['follow'],(offset,st))
+            self.assertLessEqual(st['view'],at-offset+.3,(offset,'never beyond the restored clock'))
+            shown=p.evaluate('window.__presented.map(function (x) { return [x.play.i, x.play.score, x.prev, x.play.text, x.play.trace ? 1 : 0]; })')
+            self.assertTrue(all(int(i)<=int(expect['i']) for i,_,_,_,_ in shown),(offset,'the scoring play was not shown',shown))
+            for i,score,prev,text,tr in shown:
+                if tr and text=='Play in progress.':
+                    self.assertEqual(score,prev,(offset,'an unfinished play carries the previous score, not its own'))
+            body=p.inner_text('.broadcast')
+            for later in range(int(expect['i'])+1,10):
+                self.assertNotIn('FRESH-UNRELEASED-PLAY-%d' % later,body,(offset,later))
+            self.assertEqual(bool(p.locator('.bc-offer:not([hidden])').count()) and 'restored from a backup' in p.locator('.bc-offer').inner_text(),notice,(offset,notice))
+            self.move(at-offset,'running',lease=600)             # the restored broadcast is resumed: a HELD view must stay where it was held, not follow the clock up to the old saved position
+            p.wait_for_timeout(3800)
+            st=p.evaluate('DFL_VIEWER.broadcast().state()')
+            self.assertTrue(st['held'],(offset,st))
+            self.assertLessEqual(st['view'],at-offset+.3,(offset,'still held at the restored point after the broadcast resumed',st))
+            p.close(); self.requests.clear()
+        self.assertEqual(self.errors,[])
+
     def test_a_saved_position_from_another_run_or_schedule_is_ignored(self):
         plays,_,length=B.timeline(self.game,960)
         a=plays[4]

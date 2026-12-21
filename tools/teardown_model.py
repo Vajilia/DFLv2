@@ -5,6 +5,8 @@ The job is a scheduled program that lives OFF the playback host and holds the pr
 
   * Nothing is ever deleted unless an independently restorable copy of the FINAL state exists. A copy pulled an hour early misses what changed since, so the sequence is: export periodically while the
     season runs; at the quiesce time ask the host to stop writing (pause and flush); pull the FINAL DELTA; verify every file's checksum against the quiesced host; only then delete.
+  * The copy counts only if it passed DEEP verification and the independent store, read again at the moment of deletion, still equals the verified final generation; only recorded disposable
+    resources are ever deleted (others are reported and kept); owner playback needs a verified independent starting copy (playback_gate).
   * A failed export, a failed verification or a copy older than the quiesce keeps the server running, alerts (through a channel independent of this job), and retries. Cost accrues; the model says how much.
   * Deleting without a final verified copy happens ONLY under an emergency policy the owner approved beforehand, naming a hard deadline, the recovery point that will be kept, the possible loss and the
     extra cost accepted. Without that approval the job never deletes the only recoverable copy, however late it is.
@@ -21,8 +23,9 @@ def sha(b):
 
 
 class Plan:
-    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR):
+    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR, resources=None):
         self.deadline, self.quiesce_lead, self.export_every, self.hourly_cost, self.watchdog_stale = deadline, quiesce_lead, export_every, hourly_cost, watchdog_stale
+        self.resources = set(resources) if resources else set()   # the ids of the disposable resources recorded when they were created: the ONLY things this job may delete
         self.max_recovery_age = max_recovery_age   # the oldest verified off-host recovery point the owner accepts
         self.emergency = emergency        # None, or {"hard_deadline", "recovery_point", "possible_loss", "extra_cost", "approved_by_owner": True}
 
@@ -32,7 +35,11 @@ class Plan:
 
 
 class State:
-    def __init__(self):
+    def __init__(self, store=None):
+        self.store = store                # the independent copy (the owner's own storage): put(files), manifest()
+        self.final_manifest = None        # the manifest of the final generation that was verified
+        self.recorded_gone = False
+        self.playback_started = False
         self.copy = {}                    # file name -> sha256 held off the host
         self.copy_as_of = None            # the host's own time stamp of the newest state the copy holds
         self.last_export = None
@@ -56,41 +63,77 @@ def cost_since(plan, now):
 
 
 def export(st, host, now, final=False):
+    """Pull a generation and put it in the independent store ONLY if it passed deep verification (snap["verified"] is True; absent or False is a failure). An unverified arrival changes nothing:
+    the prior verified generation stays in the store and the recovery point does not advance."""
     try:
-        snap = host.export()               # {"files": {name: bytes}, "as_of": t}
+        snap = host.export()               # {"files": {name: bytes}, "as_of": t, "verified": bool}
     except Exception as e:  # noqa: BLE001 - any failure is a failed export, never a success
         st.log.append((now, "export failed: %s" % type(e).__name__))
         return False
+    if snap.get("verified") is not True:
+        st.log.append((now, "the exported copy did not pass deep verification: it is not stored; the prior verified generation is kept"))
+        alert(st, now, "export arrived but deep verification failed or was not reported: the copy is not accepted and the recovery point does not advance")
+        return False
+    try:
+        st.store.put(snap["files"])
+    except Exception as e:  # noqa: BLE001
+        st.log.append((now, "storing the verified copy failed: %s" % type(e).__name__))
+        return False
     st.copy = {k: sha(v) for k, v in snap["files"].items()}
     st.copy_as_of = snap["as_of"]
+    st.verified_as_of = snap["as_of"]
     st.last_export = now
-    if snap.get("verified") is True:
-        st.verified_as_of = snap["as_of"]
-    else:
-        st.log.append((now, "the export arrived but its verification did not pass: the recovery point does not advance"))
-    st.log.append((now, "export ok (%s)" % ("final delta" if final else "periodic")))
+    st.log.append((now, "export ok and deep-verified (%s)" % ("final delta" if final else "periodic")))
     return True
 
 
+def confirm_copy(st, expect):
+    """-> (ok, why). The independent store, read NOW, holds exactly the manifest `expect`. Anything that cannot be read is not confirmation."""
+    try:
+        got = st.store.manifest()
+    except Exception as e:  # noqa: BLE001
+        return False, "cannot read the independent copy (%s)" % type(e).__name__
+    return (got == expect and bool(expect)), ("the independent copy differs from the verified generation or is missing" if got != expect or not expect else "")
+
+
 def verified(st, host):
-    """Every file the QUIESCED host holds is in the copy with the same checksum, and the copy holds nothing the host lacks."""
+    """The deep-verified generation in the independent store equals the QUIESCED host's files exactly (same generation, nothing more, nothing less)."""
     try:
         m = host.manifest()
     except Exception:  # noqa: BLE001
         return False
-    return st.copy == m
+    return bool(m) and st.copy == m and confirm_copy(st, m)[0]
 
 
-def delete_all(st, provider, now):
+def playback_gate(st):
+    """Owner playback may start only with a verified independent starting copy that is still there."""
+    if st.verified_as_of is None:
+        return False, "no verified independent copy exists yet"
+    ok, why = confirm_copy(st, st.copy)
+    return (True, "") if ok else (False, why)
+
+
+def delete_all(st, provider, plan, now):
+    """Delete ONLY the recorded disposable resources. -> True (project empty), "unexpected" (recorded ones gone, something else remains and is kept), False (a recorded one remains)."""
+    if not plan.resources:
+        alert(st, now, "no recorded resources in the plan: nothing may be deleted")
+        return False
     for r in provider.list():
+        if r["id"] not in plan.resources:
+            continue
         try:
             provider.delete(r["id"])
         except Exception as e:  # noqa: BLE001
             st.log.append((now, "delete %s failed: %s" % (r["id"], type(e).__name__)))
     left = provider.list()
-    if left:
-        alert(st, now, "ORPHANS or failed deletion after teardown: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in left))
+    mine = [r for r in left if r["id"] in plan.resources]
+    other = [r for r in left if r["id"] not in plan.resources]
+    if mine:
+        alert(st, now, "ORPHANS or failed deletion after teardown: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in mine))
         return False
+    if other:
+        alert(st, now, "unexpected resources not in the recorded plan were found and KEPT: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in other))
+        return "unexpected"
     return True
 
 
@@ -103,6 +146,13 @@ def step(plan, st, host, provider, now):
         left = provider.list()                                   # a finished job still checks, so a resource that appears later is noticed
         if left:
             alert(st, now, "resource present after teardown: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in left))
+        return st
+    if st.recorded_gone:
+        left = provider.list()
+        if left:
+            alert(st, now, "unexpected resources remain and are kept: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in left))
+        else:
+            st.done = True
         return st
     if not provider.list() and st.deleted_at is None:
         st.deleted_at = now
@@ -124,20 +174,33 @@ def step(plan, st, host, provider, now):
     if not st.verified_final:
         if export(st, host, now, final=True) and verified(st, host):
             st.verified_final = True
+            st.final_manifest = dict(st.copy)
             st.log.append((now, "final copy verified against the quiesced host"))
         else:
             alert(st, now, "final export or verification failed: the server stays up; extra cost so far %.4f" % cost_since(plan, now))
     if st.verified_final and now >= plan.deadline:
-        if delete_all(st, provider, now):
+        ok, why = confirm_copy(st, st.final_manifest)
+        if not ok:                                                  # fail closed: read the independent copy again at the moment of deletion
+            st.verified_final = False
+            alert(st, now, "not deleting: the independent copy cannot be confirmed (%s); the server stays up and the final copy is pulled and verified again" % why)
+            return st
+        res = delete_all(st, provider, plan, now)
+        if res is True:
             st.deleted_at, st.done = now, True
             st.log.append((now, "deleted; project empty"))
+        elif res == "unexpected":
+            st.deleted_at, st.recorded_gone = now, True
+            st.log.append((now, "recorded resources deleted; unexpected resources kept"))
         return st
     e = plan.emergency
     if not st.verified_final and e and e.get("approved_by_owner") is True and now >= e["hard_deadline"]:
         alert(st, now, "EMERGENCY POLICY: deleting at the owner's approved hard deadline; recovery point kept: %s; possible loss: %s" % (e["recovery_point"], e["possible_loss"]))
-        if delete_all(st, provider, now):
+        res = delete_all(st, provider, plan, now)
+        if res is True:
             st.deleted_at, st.done = now, True
             st.log.append((now, "emergency delete under the owner's approved policy; recovery point %s" % e["recovery_point"]))
+        elif res == "unexpected":
+            st.deleted_at, st.recorded_gone = now, True
     elif not st.verified_final and now >= plan.deadline:
         alert(st, now, "past the deadline with no verified final copy and no approved emergency policy: NOT deleting; extra cost so far %.4f" % cost_since(plan, now))
     return st
@@ -148,6 +211,8 @@ def watchdog(plan, st, provider, now):
     out = []
     if not st.done and (st.heartbeat is None or now - st.heartbeat > plan.watchdog_stale):
         out.append("the teardown job has not run for %s: it may be disabled or its credential expired" % ("ever" if st.heartbeat is None else "%.1f h" % ((now - st.heartbeat) / HOUR)))
+    if st.playback_started and st.verified_as_of is None:
+        out.append("playback is running with no verified independent copy at all")
     if not st.done:
         ref = st.verified_as_of if st.verified_as_of is not None else st.first_seen
         if ref is not None and now - ref > plan.max_recovery_age:
