@@ -23,9 +23,10 @@ def sha(b):
 
 
 class Plan:
-    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR, resources=None):
+    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR, resources=None, project=None):
         self.deadline, self.quiesce_lead, self.export_every, self.hourly_cost, self.watchdog_stale = deadline, quiesce_lead, export_every, hourly_cost, watchdog_stale
-        self.resources = set(resources) if resources else set()   # the ids of the disposable resources recorded when they were created: the ONLY things this job may delete
+        self.project = project
+        self.resources = set(resources) if resources else set()   # (project, kind, id) triples recorded when the disposable resources were created: the ONLY things this job may delete
         self.max_recovery_age = max_recovery_age   # the oldest verified off-host recovery point the owner accepts
         self.emergency = emergency        # None, or {"hard_deadline", "recovery_point", "possible_loss", "extra_cost", "approved_by_owner": True}
 
@@ -39,6 +40,7 @@ class State:
         self.store = store                # the independent copy (the owner's own storage): put(files), manifest()
         self.final_manifest = None        # the manifest of the final generation that was verified
         self.recorded_gone = False
+        self.partial_teardown = False     # a deletion was started and at least one recorded resource is CONFIRMED gone
         self.playback_started = False
         self.copy = {}                    # file name -> sha256 held off the host
         self.copy_as_of = None            # the host's own time stamp of the newest state the copy holds
@@ -113,26 +115,45 @@ def playback_gate(st):
     return (True, "") if ok else (False, why)
 
 
+def key(r):
+    return (r.get("project"), r["kind"], r["id"])
+
+
+def source_unchanged(st, host):
+    """-> (ok, why). Before a FIRST deletion: the host's durable write freeze is still in place AND its files equal the verified final generation. Uncertainty is a no."""
+    try:
+        if host.frozen() is not True:
+            return False, "the write freeze is no longer in place (the host restarted or resumed writing)"
+        m = host.manifest()
+    except Exception as e:  # noqa: BLE001
+        return False, "the freeze and the source manifest cannot be confirmed (%s)" % type(e).__name__
+    if m != st.final_manifest:
+        return False, "the source changed after the final copy was verified"
+    return True, ""
+
+
 def delete_all(st, provider, plan, now):
-    """Delete ONLY the recorded disposable resources. -> True (project empty), "unexpected" (recorded ones gone, something else remains and is kept), False (a recorded one remains)."""
-    if not plan.resources:
-        alert(st, now, "no recorded resources in the plan: nothing may be deleted")
+    """Delete ONLY resources whose (project, kind, id) was recorded; the project must also be the plan's. -> True (project empty), "unexpected" (recorded ones gone, something else remains and
+    is kept), False (a recorded one remains). Sets st.partial_teardown when some recorded resource is confirmed gone while another remains."""
+    if not plan.resources or not plan.project:
+        alert(st, now, "no recorded resources or project in the plan: nothing may be deleted")
         return False
-    for r in provider.list():
-        if r["id"] not in plan.resources:
-            continue
+    before = [r for r in provider.list() if key(r) in plan.resources and r.get("project") == plan.project]
+    for r in before:
         try:
-            provider.delete(r["id"])
+            provider.delete(r["project"], r["kind"], r["id"])
         except Exception as e:  # noqa: BLE001
-            st.log.append((now, "delete %s failed: %s" % (r["id"], type(e).__name__)))
+            st.log.append((now, "delete %s failed: %s" % (key(r), type(e).__name__)))
     left = provider.list()
-    mine = [r for r in left if r["id"] in plan.resources]
-    other = [r for r in left if r["id"] not in plan.resources]
+    mine = [r for r in left if key(r) in plan.resources and r.get("project") == plan.project]
+    other = [r for r in left if r not in mine]
+    if mine and len(mine) < len(before):
+        st.partial_teardown = True                                  # confirmed by the listing, not assumed
     if mine:
-        alert(st, now, "ORPHANS or failed deletion after teardown: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in mine))
+        alert(st, now, "ORPHANS or failed deletion after teardown: %s" % ", ".join("%s/%s:%s" % key(r) for r in mine))
         return False
     if other:
-        alert(st, now, "unexpected resources not in the recorded plan were found and KEPT: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in other))
+        alert(st, now, "unexpected resources not in the recorded plan (project, kind, id) were found and KEPT: %s" % ", ".join("%s/%s:%s" % key(r) for r in other))
         return "unexpected"
     return True
 
@@ -184,6 +205,12 @@ def step(plan, st, host, provider, now):
             st.verified_final = False
             alert(st, now, "not deleting: the independent copy cannot be confirmed (%s); the server stays up and the final copy is pulled and verified again" % why)
             return st
+        if not st.partial_teardown:                                 # a FIRST deletion needs the frozen, unchanged source; a retry after a confirmed partial teardown (host maybe gone) needs only the copy and the recorded targets
+            ok, why = source_unchanged(st, host)
+            if not ok:
+                st.verified_final, st.quiesced_at = False, None     # keep the source; freeze again, pull the new final delta, verify again
+                alert(st, now, "not deleting: %s; the source is kept and will be frozen and verified again" % why)
+                return st
         res = delete_all(st, provider, plan, now)
         if res is True:
             st.deleted_at, st.done = now, True

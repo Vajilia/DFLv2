@@ -1,31 +1,36 @@
 # Diamond Football League: where things stand (for Jeph; no results of any franchise)
 
-Written for review by the technical director before it reaches Jeph. Nothing here asks him to decide anything today.
+Draft for the technical director's review. It asks Jeph for nothing today.
 
-## What is proven on this development machine (local evidence)
+## What is proven on the development machine (local evidence, practice data only)
 
-- **The broadcast pipeline runs unattended and safely**: the daemon, its watchdog monitor, the owner page and the viewer were exercised as real processes. An unaccounted stop holds the broadcast until a person reviews and releases it; the owner page can pause but can never clear that hold.
-- **Recovery after losing the whole machine** works on practice data: a backup taken while the broadcast was running restored paused at the covered point, kept the notes saved before the backup, lost a note saved afterwards (as the design says), refused to start under the wrong monitor, and resumed only after a person's reviewed release. In the one practice run the broadcast was rolled back by 86.5 seconds. That is one observation, not a promise: the real exposure is the backup interval plus the time to finish, copy and verify a backup, plus any missed run.
-- **A viewer who was ahead of a restored broadcast** stays paused with a notice, sees nothing from the future, and never jumps to live on its own.
-- **Browser behaviour**: the full viewer test suite (37 tests), the owner mark page and the sign-in stand-in passed on the final code.
+- **The broadcast runs unattended and safely.** The daemon, its watchdog monitor, the owner page and the viewer ran as real processes. An unaccounted stop holds the broadcast until a person reviews and releases it; the owner page can pause but can never clear that hold.
+- **Restore from a backup, measured once.** A backup taken from a running practice broadcast, restored on this machine, came back paused at the covered point, kept the notes saved before the backup, lost a note saved after it (as designed), refused a wrong monitor, and resumed only after a person's reviewed release. The practice restore took about 3.7 minutes and the broadcast was rolled back by 86.5 seconds. That is **one measurement of a small, single-season practice set on this machine**, not a promise: real exposure is the backup interval plus the time to finish, copy and verify a backup, plus any missed run.
+- **A viewer ahead of a restored broadcast** stays paused with a notice, sees nothing from the future, and never jumps to live on its own; a small clock difference (under 3 seconds) is absorbed without showing the next play.
+- **Browser behaviour.** The viewer suite (37 tests), the owner mark page and the sign-in stand-in passed on the final code.
 - **The season's long run** was evidenced earlier on a practice league and is reused only for code that has not changed.
 
-## What is NOT proven (no real-world evidence yet)
+## What is NOT measured or NOT tried (no real-world evidence)
 
-- **Private browser access from your Chromebook.** A local stand-in for the sign-in layer works; nothing was tried with a real provider, a real domain or a real tunnel.
-- **Remote backup export.** The export tool works only against the same machine; it refuses anything but a local address. A remote client needs verified HTTPS and separate sign-in, which do not exist yet.
-- **Monitoring, alerts and billing** are modelled with fakes. A mock scheduler is not a provider integration. Nothing has been ordered, so whether the cheapest server type can even be ordered today is unknown.
-- **Teardown** (deleting the server so charges stop) is a tested local model with these rules: never delete unless a deep-verified copy exists in your own storage, re-checked at the moment of deletion; delete only what was recorded as disposable; no deletion by a timer alone. It has never touched a real account.
-- **Long-season restore time and transfer time** on a full-size season were not measured.
+- **Restoring a multi-season archive**, and **copying any backup over a network**, have not been timed. The export tool refuses anything but a local address; a remote copy needs verified HTTPS and a separate sign-in, which do not exist yet.
+- **Private browser access from your Chromebook.** Only a local stand-in for the sign-in layer was tested: nothing with a real provider, domain or tunnel.
+- **Monitoring, alerts and billing** are modelled with fakes; a mock scheduler is not a provider integration. Nothing has been ordered, so whether the cheapest server type can be ordered today is unknown.
+- **Teardown** (deleting the server so charges stop) is a tested local model with these rules: delete nothing unless a deep-verified copy is in your own storage and is re-read at the moment of deletion; only resources recorded by project, kind and id; the server's writes frozen and its files unchanged since the verified copy; no deletion by a timer alone. It has never touched a real account.
+
+## The permanent league
+
+**The permanent viewing league has not been generated.** Nothing about it exists yet, paused or otherwise; as far as this work's records show, every league used so far was a disposable practice league. Generating it stays your decision.
 
 ## Costs (estimates, not caps; list prices, excluding tax, orderability unverified)
 
-A small German or Finnish server would cost roughly EUR 9 to 10 for a 30-day season (about EUR 35 to 41 if only the larger type can be ordered), plus a domain from about USD 7.85 once. A one-hour manual test would cost cents, but that is an **estimate, not a hard spending ceiling**, and nothing will be bought without your approval of a concrete plan. Waiting costs about EUR 0.34 a day (or 1.38 on the larger type) until a person acts, except that a month's charge stops growing once it reaches the monthly price.
+- **Server:** roughly EUR 9 to 10 for a 30-day season on the cheap type, about EUR 35 to 41 if only the larger type can be ordered. Waiting costs about EUR 0.34 a day (1.38 on the larger type) until someone acts, except that a month's charge stops growing once it reaches that month's price.
+- **Domain:** **registration** is a one-time charge from about USD 7.85 (the cheapest name types; a .com price is unverified). **Renewal** is a separate yearly charge at a price not yet verified; auto-renew would be switched off.
+- Tax and any account prepayment are unknown. Deleting a server by hand ends its charges, but **no hard cap exists** for a manual deletion: the figures above are estimates.
 
-## Decisions that will be put to you later (not now)
+## The smallest concrete next approval (proposal only; nothing is requested now)
 
-Region; whether the larger server type is acceptable if the cheap one cannot be ordered; who holds the account and pays; whether a domain may be bought; where your own backup copy lives and how often it is taken; whether any emergency-deletion rule is acceptable (default: none); how the owner token reaches you.
+**A one-hour test of one throw-away server, deleted by hand by you.** Estimated cost: about EUR 0.02 on the cheap type, about EUR 0.06 on the larger type (estimates, not a ceiling), no domain, no season data, only a synthetic fixture. It would need your own account in a separate project. **Remaining unknowns:** whether the type can be ordered, whether a new account needs a card check or prepayment, tax, and whether the hour is billed as listed. **Stop conditions:** stop before ordering if the type is not orderable (no substitute without asking you), if the order page price differs from the list, if a prepayment or identity document is demanded, or if anything beyond the one server and its address would be created; stop at the end of the hour by deleting the server yourself and checking the project is empty. If you forget, the estimate above becomes about EUR 0.34 a day.
 
-## Your season
+## Record kept
 
-Untouched, paused and not yet generated. No result of any franchise appears in any of this.
+An earlier cleanup of a temporary folder was done on a guess of ownership; the rule since then is to delete only paths from a manifest the current run wrote. No impact was observed, and none can be ruled out.

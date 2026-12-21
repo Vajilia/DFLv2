@@ -18,6 +18,7 @@ class FakeHost:
         self.quiet = False
         self.fail_export = False
         self.fail_quiesce = False
+        self.unreachable = False
         self.deep_verifies = True          # the off-host deep verification of what arrived
 
     def write(self, name, data):
@@ -25,17 +26,31 @@ class FakeHost:
         self.files[name] = data
 
     def export(self):
-        if self.fail_export:
+        if self.fail_export or self.unreachable:
             raise OSError('host unreachable')
         return {'files': dict(self.files), 'as_of': self.t, 'verified': self.deep_verifies}
 
     def manifest(self):
+        if self.unreachable:
+            raise OSError('host unreachable')
         return {k: T.sha(v) for k, v in self.files.items()}
 
     def quiesce(self):
         if self.fail_quiesce:
             raise OSError('no answer')
         self.quiet = True
+
+    def frozen(self):
+        """Is the durable write freeze (the PAUSE and the owner-note lock) still in place? Raises when that cannot be told."""
+        if self.unreachable:
+            raise OSError('host unreachable')
+        return self.quiet
+
+    def restart(self):
+        self.quiet = False                 # a restarted host comes up writing again
+
+    def late_write(self, name, data):
+        self.files[name] = data            # a write that slipped in whatever the freeze (an owner note, a daemon tick)
 
 
 class FakeStore:
@@ -58,22 +73,22 @@ class FakeStore:
 
 class FakeProvider:
     def __init__(self, extra=()):
-        self.res = [{'id': 's1', 'kind': 'server'}, {'id': 'ip1', 'kind': 'primary_ip'}] + [dict(x) for x in extra]
+        self.res = [{'project': 'proj', 'id': 's1', 'kind': 'server'}, {'project': 'proj', 'id': 'ip1', 'kind': 'primary_ip'}] + [dict({'project': 'proj'}, **x) for x in extra]
         self.undeletable = set()
         self.delete_calls = []
 
     def list(self):
         return [dict(r) for r in self.res]
 
-    def delete(self, rid):
-        self.delete_calls.append(rid)
+    def delete(self, project, kind, rid):
+        self.delete_calls.append((project, kind, rid))
         if rid in self.undeletable:
             raise OSError('provider refused')
-        self.res = [r for r in self.res if r['id'] != rid]
+        self.res = [r for r in self.res if (r['project'], r['kind'], r['id']) != (project, kind, rid)]
 
 
 def plan(**kw):
-    return T.Plan(DEADLINE, hourly_cost=0.05, resources={'s1', 'ip1', 'vol1'}, **kw)
+    return T.Plan(DEADLINE, hourly_cost=0.05, project='proj', resources={('proj', 'server', 's1'), ('proj', 'primary_ip', 'ip1'), ('proj', 'volume', 'vol1')}, **kw)
 
 
 def run(p, st, host, prov, times):
@@ -240,7 +255,7 @@ class Teardown(unittest.TestCase):
         run(p, st, host, prov, [DEADLINE + 1 * H])
         self.assertTrue(st.verified_final)
         self.assertEqual(st.store.manifest(), host.manifest(), 'the final generation equals the quiesced host exactly')
-        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+        self.assertEqual(sorted(prov.delete_calls), [('proj', 'primary_ip', 'ip1'), ('proj', 'server', 's1')])
         self.assertEqual(prov.list(), [])
 
     def test_losing_the_final_verified_copy_before_the_deadline_prevents_deletion(self):
@@ -255,7 +270,7 @@ class Teardown(unittest.TestCase):
         self.assertTrue(any('independent copy' in a[1] for a in st.alerts), st.alerts)
         run(p, st, host, prov, [DEADLINE + 2 * H])                                  # only a fresh pull, verified again, restores the copy; then the cleanup may go
         self.assertEqual(st.store.manifest(), host.manifest())
-        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+        self.assertEqual(sorted(prov.delete_calls), [('proj', 'primary_ip', 'ip1'), ('proj', 'server', 's1')])
 
     def test_a_copy_that_differs_from_the_verified_generation_is_not_the_copy_that_was_verified(self):
         p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
@@ -278,7 +293,7 @@ class Teardown(unittest.TestCase):
     def test_only_the_recorded_disposable_resources_are_deleted_and_anything_else_is_reported_and_kept(self):
         p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider(extra=[{'id': 'jeph-other-server', 'kind': 'server'}])
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE, DEADLINE + H])
-        self.assertEqual(sorted(prov.delete_calls), ['ip1', 's1'])
+        self.assertEqual(sorted(prov.delete_calls), [('proj', 'primary_ip', 'ip1'), ('proj', 'server', 's1')])
         self.assertEqual([r['id'] for r in prov.list()], ['jeph-other-server'])
         self.assertFalse(st.done, 'not "empty": the unexpected resource is reported, not deleted')
         self.assertTrue(any('unexpected' in a[1] and 'jeph-other-server' in a[1] for a in st.alerts), st.alerts)
@@ -307,6 +322,79 @@ class Teardown(unittest.TestCase):
         st2 = T.State(FakeStore())
         st2.playback_started, st2.first_seen = True, 0
         self.assertTrue(any('no verified' in a for a in T.watchdog(p, st2, FakeProvider(), 1 * H)), T.watchdog(p, st2, FakeProvider(), 1 * H))
+
+
+    # ---- second review (021213Z): targets are project + kind + id; a write freeze and an unchanged source manifest are required before the FIRST deletion; a confirmed partial teardown is retried separately ----
+    def _verified_and_quiet(self, **kw):
+        p, st, host, prov = plan(**kw), T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, p.quiesce_at, p.quiesce_at + H])
+        self.assertTrue(st.verified_final)
+        return p, st, host, prov
+
+    def test_a_resource_with_the_same_id_but_another_kind_or_project_is_never_deleted(self):
+        p = plan()
+        st, host = T.State(FakeStore()), FakeHost()
+        prov = FakeProvider(extra=[{'id': 's1', 'kind': 'volume'}, {'id': 's1', 'kind': 'server', 'project': 'jeph-main'}, {'id': 'ip1', 'kind': 'primary_ip', 'project': 'jeph-main'}])
+        run(p, st, host, prov, [0, p.quiesce_at, DEADLINE, DEADLINE + H])
+        self.assertEqual(sorted(prov.delete_calls), [('proj', 'primary_ip', 'ip1'), ('proj', 'server', 's1')])
+        kept = sorted((r['project'], r['kind'], r['id']) for r in prov.list())
+        self.assertEqual(kept, [('jeph-main', 'primary_ip', 'ip1'), ('jeph-main', 'server', 's1'), ('proj', 'volume', 's1')])
+        self.assertFalse(st.done)
+        self.assertTrue(any('unexpected' in a[1] and 'jeph-main' in a[1] for a in st.alerts), st.alerts)
+
+    def test_a_host_restart_after_verification_keeps_the_source_and_forces_a_new_freeze_and_verification(self):
+        p, st, host, prov = self._verified_and_quiet()
+        host.restart()                                                              # the host comes back writing, between verification and the deadline
+        host.late_write('notes.jsonl', b'one\nan owner note saved after the final copy\n')
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [], 'the source is kept')
+        self.assertFalse(st.verified_final)
+        self.assertTrue(any('changed' in a[1] or 'frozen' in a[1] for a in st.alerts), st.alerts)
+        run(p, st, host, prov, [DEADLINE + H, DEADLINE + 2 * H])                    # re-freeze, pull the new final delta, verify, then (and only then) delete
+        self.assertIn(T.sha(b'one\nan owner note saved after the final copy\n'), st.store.manifest().values(), 'the late note is in the independent copy')
+        self.assertEqual(sorted(prov.delete_calls), [('proj', 'primary_ip', 'ip1'), ('proj', 'server', 's1')])
+
+    def test_a_write_that_slips_in_under_the_freeze_changes_the_manifest_and_blocks_deletion(self):
+        p, st, host, prov = self._verified_and_quiet()
+        host.late_write('clock.json', b'{"pos": 2}')                                # still frozen, but the source differs from the verified generation
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [])
+        self.assertTrue(st.alerts)
+
+    def test_when_the_freeze_or_the_source_cannot_be_checked_the_first_deletion_does_not_happen(self):
+        p, st, host, prov = self._verified_and_quiet()
+        host.unreachable = True
+        run(p, st, host, prov, [DEADLINE, DEADLINE + H])
+        self.assertEqual(prov.delete_calls, [])
+        self.assertTrue(any('cannot be confirmed' in a[1] or 'unreachable' in a[1] or 'frozen' in a[1] for a in st.alerts), st.alerts)
+
+    def test_a_confirmed_partial_teardown_is_retried_without_the_host_but_still_with_the_copy_and_the_recorded_targets(self):
+        p, st, host, prov = self._verified_and_quiet()
+        prov.undeletable = {'ip1'}
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual([r['id'] for r in prov.list()], ['ip1'], 'the server went, the address did not: a confirmed partial teardown')
+        self.assertTrue(st.partial_teardown)
+        host.unreachable = True                                                     # the host is gone now: its manifest cannot be read and must not be required
+        prov.undeletable = set()
+        prov.res.append({'project': 'proj', 'id': 'ip1', 'kind': 'volume'})         # something unexpected with the same id appears meanwhile
+        run(p, st, host, prov, [DEADLINE + H])
+        self.assertEqual([(r['kind'], r['id']) for r in prov.list()], [('volume', 'ip1')], 'the recorded address is retried and removed; the look-alike is kept')
+        st.store.lose()                                                             # and a retry still needs the independent copy
+        prov.res.append({'project': 'proj', 'id': 'ip1', 'kind': 'primary_ip'})
+        before = len(prov.delete_calls)
+        run(p, st, host, prov, [DEADLINE + 2 * H])
+        self.assertEqual(len(prov.delete_calls), before, 'no retry without the confirmed independent copy')
+
+    def test_a_first_deletion_is_not_the_same_as_a_retry(self):
+        p, st, host, prov = self._verified_and_quiet()
+        prov.undeletable = {'s1', 'ip1'}                                            # nothing could be deleted: NOT a partial teardown
+        run(p, st, host, prov, [DEADLINE])
+        self.assertFalse(st.partial_teardown)
+        host.unreachable = True
+        before = len(prov.delete_calls)
+        prov.undeletable = set()
+        run(p, st, host, prov, [DEADLINE + H])
+        self.assertEqual(len(prov.delete_calls), before, 'still a first deletion: it needs the frozen, unchanged source')
 
 
 if __name__ == '__main__':
