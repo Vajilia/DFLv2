@@ -70,5 +70,18 @@ class ReleaseOrder(unittest.TestCase):
         self.assertTrue(srr.release_order_problems(h(E13, E14), E13, "nope"))
 
 
+class PackageSequence(unittest.TestCase):
+    def test_next_release_follows_the_sequence_and_does_not_assume_single_event_blocks(self):
+        seq = ["e00000-a000000000", E11, E13, E14]            # the block that ends at e00013 held two events: e00012 is never public
+        self.assertEqual(srr.expected_next_from_sequence(seq, E11), E13)
+        self.assertEqual(srr.expected_next_from_sequence(seq, E13), E14)
+
+    def test_unknown_or_last_cut_release_gives_none(self):
+        seq = [E11, E13, E14]
+        self.assertIsNone(srr.expected_next_from_sequence(seq, E15))
+        self.assertIsNone(srr.expected_next_from_sequence(seq, E14))
+        self.assertIsNone(srr.expected_next_from_sequence([], E13))
+
+
 if __name__ == "__main__":
     unittest.main()

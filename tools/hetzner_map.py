@@ -17,8 +17,9 @@ What follows from that (each is a rule below with a fixture test):
      kind to agree, the count seen to equal it, no resource on two pages, and TWO CONSECUTIVE IDENTICAL PASSES (`collect_stable`). `total_entries` may be null; then only the two-pass rule applies. If the listing does
      not settle: incomplete, which the model treats as UNKNOWN (no deletion, no bypass, cleanup not declared complete).
   3. WHICH PROJECT. The answer cannot say, so the adapter asserts the project from its own configuration, which proves nothing about the token. A PROJECT MARKER is the check: a small resource (an SSH key named for the
-     plan) created with the project and deleted LAST. A complete listing must contain it; if it is absent the token may belong to another project (or the marker was removed) and the listing is incomplete. Before the
-     marker is deleted the listing must be complete and empty apart from the marker; after it is deleted the plan's last step reads it by id and expects 404.
+     plan) created with the project. A complete listing must contain it; if it is absent the token may belong to another project (or the marker was removed) and the listing is incomplete. REMOVING THE MARKER
+     IS A MANUAL STEP, never automatic: a listing that is complete and empty apart from the marker is PENDING OWNER CONFIRMATION (the model reports the marker as an unexpected remainder and keeps it), never a
+     success. Nothing here deletes the marker, reads it by id afterwards or expects a 404 on it; the model has no such step, and a missing binding to the project still blocks every destructive action.
   4. A COLLECTION WHOSE PATH WAS NOT VERIFIED IN THE DOCUMENTATION READ IS HELD. `VERIFIED` below says which; a plan that records another kind cannot be declared clean until someone has read that collection's
      page and changed the table (with a fixture).
   5. LIVE OPERATIONS ARE DISABLED: `request` is injected (a fixture in the tests), `delete` raises `LiveDisabled`, and a test asserts that this module imports nothing that can reach a network.

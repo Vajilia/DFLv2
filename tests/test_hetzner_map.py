@@ -240,8 +240,8 @@ class WithTheModel(unittest.TestCase):
         self.assertEqual([c for c in api.log if c[0] != 'GET'], [], 'only reads')
         good = Api({'servers': [], 'ssh_keys': [item(500, 'dfl-plan-marker')]})
         T.step(p, st, None, self._prov(good), DEADLINE + 2 * T.HOUR)
-        # With the marker present the listing is complete, but the marker itself is a resource the model does not know: it is reported as an unexpected remainder and kept. The model has no step that
-        # deletes the marker last and then expects a 404 on it (documented in hetzner_map.py, not modelled): so cleanup stays pending a manual confirmation, never declared complete on its own.
+        # With the marker present the listing is complete, but the marker itself is a resource the model does not know: it is reported as an unexpected remainder and kept. Removing the marker is a manual
+        # step (hetzner_map.py): marker-only is PENDING OWNER CONFIRMATION, never declared complete on its own.
         self.assertFalse(st.done)
         self.assertTrue(any('unexpected resources remain and are kept: ssh_key:500' in a[1] for a in st.alerts), st.alerts)
 

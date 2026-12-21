@@ -17,6 +17,7 @@ team is read, kept or reported: only identities, positions, release names and di
 """
 import argparse
 import http.client
+import io
 import json
 import os
 import re
@@ -151,6 +152,33 @@ def publication_problems(hist):
 def distinct_releases(rels):
     """Consecutive duplicates removed: the releases in the order they went on air."""
     return [r for i, r in enumerate(rels) if i == 0 or rels[i - 1] != r]
+
+
+def package_release_sequence(package_tar):
+    """The public releases in the order the plan puts them on air, read IN MEMORY from the package's own plan and build record (nothing is extracted to disk): the genesis release, then for each block of
+    events the release of the block's LAST event (a block of several events publishes one release). -> list of release names. Names only; nothing else of the build record is read out."""
+    with tarfile.open(package_tar) as t:
+        m = [x for x in t.getmembers() if x.name.endswith("store.tar.gz")][0]
+        inner = io.BytesIO(t.extractfile(m).read())
+    with tarfile.open(fileobj=inner, mode="r:gz") as st:
+        plan = json.load(st.extractfile("store/plan.json"))
+        builds = json.load(st.extractfile("store/builds.json"))
+    seq_of = {rec["key"]: int(seq) for seq, rec in builds["events"].items()}
+    out = []
+    gen = builds.get("genesis")
+    if gen and gen.get("release"):
+        out.append(gen["release"])
+    for it in plan["items"]:
+        if it["kind"] == "block" and it["events"]:
+            out.append(builds["events"][str(seq_of[it["events"][-1]])]["release"])
+    return out
+
+
+def expected_next_from_sequence(seq, cut_release):
+    """-> the release after cut_release in the package's sequence, or None when the cut release is not in it or is the last."""
+    if cut_release not in seq or seq.index(cut_release) + 1 >= len(seq):
+        return None
+    return seq[seq.index(cut_release) + 1]
 
 
 REL_RE = re.compile(r"^e(\d{5})-[0-9a-f]{10}$")
@@ -918,9 +946,7 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         rep.step("INDEPENDENT CHECK against the package's build record (not the original): every playback entry equals the entry the build recorded for that game, and every release directory carries the name the build recorded", rel_ok and ent_ok and bool(idx_B),
                  "%d entries equal: %s; releases equal: %s" % (len(idx_B), ent_ok, rel_ok))
         cut_release_rec = rel1                                   # the release the cut recorded (CUT.json), not read from either history
-        n_cut_ev = int(REL_RE.match(rel1).group(1)) if REL_RE.match(rel1 or "") else None
-        later = sorted(int(k) for k in bld["events"] if n_cut_ev is not None and int(k) > n_cut_ev)
-        expected_next_rec = bld["events"][str(later[0])]["release"] if later else None    # the package's build record: the next event's release (valid when the next block has one event, as here)
+        expected_next_rec = expected_next_from_sequence(package_release_sequence(package), cut_release_rec)    # the package's plan and build record (multi-event blocks included), read in memory
         histB_recs = history_facts(histB)
         histA_recs = history_facts(run / "publication_history_original.jsonl")
         probB = publication_problems(histB_recs)
