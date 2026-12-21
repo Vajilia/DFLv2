@@ -15,8 +15,8 @@ interrupted one is kept as NAME.rejected / NAME.staging and is never CURRENT. Th
 
 REMOTE (verified HTTPS). A remote client is `pull --url https://HOST[:PORT] --ca-file F? --token-file T --access-id-file I --access-secret-file S --into DIR`. TLS is always verified against the system store, or ONLY
 against --ca-file when given (never disabled, TLS 1.2 or later, the host name must match the certificate). Two SEPARATE credentials are required and must differ: the machine credential for the access layer
-(CF-Access-Client-Id / CF-Access-Client-Secret headers, from files) and the export bearer token (checked by the export route itself). Credential files must be private (mode 0600-ish) and are read from
-files only, never from the command line or the URL. A redirect is never followed: an access layer that answers with a sign-in redirect (expired or missing machine credentials) is a refusal, and nothing
+(CF-Access-Client-Id / CF-Access-Client-Secret headers, from files) and the export bearer token (checked by the export route itself). On the command line each is a BOUND credential file
+(tools/credential_binding.py): private (mode 0600), bound to the exact https origin, expiring, at most 30 days; refused before any connection otherwise. Read from files only, never from the command line or the URL. A redirect is never followed: an access layer that answers with a sign-in redirect (expired or missing machine credentials) is a refusal, and nothing
 is forwarded to the redirect target. Cleartext http never carries the machine credential. No message, result or log line contains a credential. Tested against a local stand-in (tools/access_machine_standin.py)
 and a disposable test CA only; no real provider has been contacted.
 """
@@ -33,6 +33,8 @@ import sys
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # sibling tools (credential_binding, recovery_set) also under `python3 -I`
 
 SECRET = re.compile(r"(^|/)(token|\.env|credentials[^/]*|secret[^/]*|[^/]*\.pem|[^/]*\.key|id_rsa[^/]*|owner_control\.token)$", re.I)
 LOOPBACK = ("127.0.0.1", "::1", "localhost")
@@ -406,8 +408,10 @@ def main(argv=None):
     if a.url.startswith("https:"):
         if not (a.access_id_file and a.access_secret_file):
             raise SystemExit("refused: a remote pull needs --access-id-file and --access-secret-file")
-        tok = _secret_file(a.token_file, "export token")
-        access = {"id": _secret_file(a.access_id_file, "machine credential id"), "secret": _secret_file(a.access_secret_file, "machine credential secret")}
+        import credential_binding as CB
+        origin = CB.origin_of(a.url)                                   # each credential is bound to THIS origin and checked before any connection
+        tok = CB.load(a.token_file, origin, "export_token")
+        access = {"id": CB.load(a.access_id_file, origin, "machine_id"), "secret": CB.load(a.access_secret_file, origin, "machine_secret")}
     else:
         with open(a.token_file) as f:
             tok = f.read().strip()

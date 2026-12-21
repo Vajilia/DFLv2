@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import access_machine_standin as AM
+import credential_binding as CB
 import export_readonly as X
 import tls_fixture as TF
 
@@ -56,12 +57,12 @@ class Https(unittest.TestCase):
         (self.src / 'a.txt').write_text('alpha\n')
         (self.src / 'sub' / 'b.txt').write_text('bravo\n')
         (self.src / 'big.bin').write_bytes(os.urandom(300_000))
-        self.token_file = private(str(t / 'export.token'), TOKEN)
-        self.id_file = private(str(t / 'access.id'), AID)
-        self.secret_file = private(str(t / 'access.secret'), ASECRET)
+        self.paths = (str(t / 'export.token'), str(t / 'access.id'), str(t / 'access.secret'))
+        self.token_file, self.id_file, self.secret_file = self.paths
+        self.nb = time.time() - 60
         self.into = str(t / 'copy')
         self.up_hits = []
-        srv = X.serve([str(self.src)], self.token_file)
+        srv = X.serve([str(self.src)], private(str(t / 'server.token'), TOKEN))       # the export route's own copy of its token (the client's files are the bound ones)
         orig = srv.RequestHandlerClass.do_GET
 
         def counted(h):
@@ -84,12 +85,21 @@ class Https(unittest.TestCase):
         self.up.shutdown(); self.up.server_close()
         self.tmp.cleanup()
 
+    def bind(self, url, not_after=None, nb=None, token_origin=None):
+        o = CB.origin_of(url)
+        na = not_after or (self.nb + 86400)
+        CB.write(self.token_file, 'export_token', token_origin or o, TOKEN, nb or self.nb, na)
+        CB.write(self.id_file, 'machine_id', o, AID, nb or self.nb, na)
+        CB.write(self.secret_file, 'machine_secret', o, ASECRET, nb or self.nb, na)
+
     def start(self, cert=None, fault=None):
         cf, kf = cert or self.good
         g = AM.Gate(self.up.server_address[:2], self.tokens, 'http://127.0.0.1:%d/login' % self.sink.port, cf, kf, fault=fault).start()
         self.gates.append(g)
         self.gate = g
-        return 'https://localhost:%d' % g.port
+        url = 'https://localhost:%d' % g.port
+        self.bind(url)
+        return url
 
     def pull(self, url, ca=None, **kw):
         return X.pull(url, TOKEN, self.into, ca_file=ca or self.ca.ca_file, access={'id': AID, 'secret': ASECRET}, **kw)
@@ -246,6 +256,73 @@ class Https(unittest.TestCase):
         self.assertNotEqual(loose.returncode, 0)
         self.assertIn('private', loose.stdout + loose.stderr)
         self.assertNotIn(AID, loose.stdout + loose.stderr)
+
+    # ---- credentials are bound to one approved origin and expire ----
+    def _cli_text(self, url, ca=None):
+        p = self._cli(url, ca or self.ca.ca_file)
+        return p.returncode, p.stdout + p.stderr
+
+    def test_a_credential_bound_to_another_origin_is_refused_before_any_connection(self):
+        url = self.start()
+        other = self.start()                                                       # a second gate: a different port is a different origin
+        self.assertNotEqual(url, other)
+        self.bind(other)                                                           # the files are now bound to the SECOND origin
+        before = self.gates[0].counts['requests']
+        code, text = self._cli_text(url)                                           # ... and are used against the FIRST
+        self.assertNotEqual(code, 0)
+        self.assertIn('bound to', text)
+        self.assertEqual(self.gates[0].counts['requests'], before, 'nothing was sent to the wrong origin')
+        for s in SECRETS:
+            self.assertNotIn(s, text)
+        self.bind(url, token_origin='https://localhost:1')                         # one of the three bound elsewhere
+        code, text = self._cli_text(url)
+        self.assertNotEqual(code, 0)
+        self.assertIn('bound to', text)
+        self.assertEqual(self.gates[0].counts['requests'], before)
+
+    def test_an_expired_not_yet_valid_overlong_or_plain_credential_is_refused_locally(self):
+        url = self.start()
+        n = self.gate.counts['requests']
+        self.bind(url, not_after=time.time() - 5)
+        code, text = self._cli_text(url)
+        self.assertNotEqual(code, 0)
+        self.assertIn('expired', text)
+        self.bind(url, nb=time.time() + 3600, not_after=time.time() + 7200)
+        self.assertIn('not valid yet', self._cli_text(url)[1])
+        self.bind(url, nb=time.time() - 60, not_after=time.time() + 40 * 86400)
+        self.assertIn('longer than', self._cli_text(url)[1])
+        private(self.token_file, TOKEN)                                            # a plain, unbound secret file
+        self.assertIn('not a bound credential', self._cli_text(url)[1])
+        self.assertEqual(self.gate.counts['requests'], n, 'nothing was sent in any of these cases')
+        for s in SECRETS:
+            self.assertNotIn(s, self._cli_text(url)[1])
+
+    def test_a_credential_file_of_the_wrong_kind_is_refused_before_any_connection(self):
+        url = self.start()
+        n = self.gate.counts['requests']
+        shutil.copy(self.secret_file, self.id_file)                                # the secret file given where the id is expected
+        os.chmod(self.id_file, 0o600)
+        code, text = self._cli_text(url)
+        self.assertNotEqual(code, 0)
+        self.assertIn("not 'machine_id'", text)
+        self.assertEqual(self.gate.counts['requests'], n)
+        self.assertNotIn(ASECRET, text)
+
+    def test_a_rotated_credential_works_and_the_old_one_is_then_revoked_at_the_gate(self):
+        url = self.start()
+        self.assertEqual(self._cli_text(url)[0], 0)
+        self.tokens.add('machine-id-rotated-0123456789', 'machine-secret-rotated-0123456789', 3600)        # a new credential, valid alongside the old one
+        o = CB.origin_of(url)
+        CB.write(self.id_file, 'machine_id', o, 'machine-id-rotated-0123456789', self.nb, self.nb + 86400)
+        CB.write(self.secret_file, 'machine_secret', o, 'machine-secret-rotated-0123456789', self.nb, self.nb + 86400)
+        self.assertEqual(self._cli_text(url)[0], 0, 'the new credential is verified by a real pull first')
+        self.tokens.revoke(AID)                                                    # only then is the old one revoked
+        self.assertEqual(self._cli_text(url)[0], 0, 'the new credential is unaffected')
+        CB.write(self.id_file, 'machine_id', o, AID, self.nb, self.nb + 86400)
+        CB.write(self.secret_file, 'machine_secret', o, ASECRET, self.nb, self.nb + 86400)
+        code, text = self._cli_text(url)
+        self.assertNotEqual(code, 0)
+        self.assertIn('revoked', text)
 
     def test_the_gate_and_the_export_route_write_no_credential_into_any_log(self):
         url = self.start()

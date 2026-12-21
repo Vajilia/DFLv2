@@ -163,7 +163,7 @@ class Teardown(unittest.TestCase):
         p, st, host, prov = plan(), T.State(FakeStore()), FakeHost(), FakeProvider()
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE])
         self.assertTrue(st.done)
-        prov.res.append({'id': 'snap9', 'kind': 'snapshot'})
+        prov.res.append({'project': 'proj', 'id': 'snap9', 'kind': 'snapshot'})
         run(p, st, host, prov, [DEADLINE + 24 * H])
         self.assertTrue(any('after teardown' in a[1] for a in st.alerts))
 
@@ -351,7 +351,8 @@ class Teardown(unittest.TestCase):
         kept = sorted((r['project'], r['kind'], r['id']) for r in prov.list())
         self.assertEqual(kept, [('jeph-main', 'primary_ip', 'ip1'), ('jeph-main', 'server', 's1'), ('proj', 'volume', 's1')])
         self.assertFalse(st.done)
-        self.assertTrue(any('unexpected' in a[1] and 'jeph-main' in a[1] for a in st.alerts), st.alerts)
+        self.assertTrue(any('unexpected' in a[1] and 'proj/volume:s1' in a[1] for a in st.alerts), st.alerts)      # the look-alike in the plan's own project is reported and kept
+        self.assertEqual(len([r for r in prov.res if r['project'] == 'jeph-main']), 2, "another project's resources are never even listed, let alone deleted")
 
     def test_a_host_restart_after_verification_keeps_the_source_and_forces_a_new_freeze_and_verification(self):
         p, st, host, prov = self._verified_and_quiet()

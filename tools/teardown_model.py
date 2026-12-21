@@ -133,19 +133,27 @@ def source_unchanged(st, host):
     return True, ""
 
 
+def listing(plan, provider):
+    """-> (complete, resources) from the project-scoped listing. Anything short of a COMPLETE listing of the plan's own project is (False, []): unknown. This is the only way the model reads the provider."""
+    if not plan.project:
+        return False, []
+    try:
+        ls = provider.list_project(plan.project)
+        if not isinstance(ls, dict) or ls.get("project") != plan.project or ls.get("complete") is not True:
+            return False, []
+        return True, list(ls["resources"])
+    except Exception:  # noqa: BLE001
+        return False, []
+
+
 def source_removed(plan, provider):
     """True only on POSITIVE confirmation that the specific source host is gone. Required, all of it: the plan names the source; the provider adapter offers a PROJECT-SCOPED listing
     (`list_project(project)` -> {"project", "complete", "resources"}); that listing is for the plan's own project and says it is COMPLETE (no page, filter, region or permission left out); and the
     source is not in it. A missing method, a failed call, another project's listing, an incomplete listing or a source still listed is NOT confirmation: unknown holds."""
-    if plan.source is None or not plan.project:
+    if plan.source is None:
         return False
-    try:
-        listing = provider.list_project(plan.project)
-        if not isinstance(listing, dict) or listing.get("project") != plan.project or listing.get("complete") is not True:
-            return False
-        return plan.source not in {key(r) for r in listing["resources"]}
-    except Exception:  # noqa: BLE001
-        return False
+    ok, res = listing(plan, provider)
+    return ok and plan.source not in {key(r) for r in res}
 
 
 def delete_all(st, provider, plan, now):
@@ -154,7 +162,11 @@ def delete_all(st, provider, plan, now):
     if not plan.resources or not plan.project:
         alert(st, now, "no recorded resources or project in the plan: nothing may be deleted")
         return False
-    before = [r for r in provider.list() if key(r) in plan.resources and r.get("project") == plan.project]
+    ok, res = listing(plan, provider)
+    if not ok:
+        alert(st, now, "the project cannot be listed completely: nothing is deleted and cleanup is NOT declared complete (unknown)")
+        return False
+    before = [r for r in res if key(r) in plan.resources and r.get("project") == plan.project]
     before.sort(key=lambda r: key(r) != plan.source)                 # the source host FIRST, then the cleanup of what hangs off it
     for r in before:
         if key(r) != plan.source and plan.source is not None and not source_removed(plan, provider):
@@ -164,7 +176,10 @@ def delete_all(st, provider, plan, now):
             provider.delete(r["project"], r["kind"], r["id"])
         except Exception as e:  # noqa: BLE001
             st.log.append((now, "delete %s failed: %s" % (key(r), type(e).__name__)))
-    left = provider.list()
+    ok, left = listing(plan, provider)
+    if not ok:
+        alert(st, now, "after the deletion the project cannot be listed completely: cleanup is NOT declared complete (unknown); the job checks again")
+        return False
     mine = [r for r in left if key(r) in plan.resources and r.get("project") == plan.project]
     other = [r for r in left if r not in mine]
     if mine and len(mine) < len(before):
@@ -184,18 +199,23 @@ def step(plan, st, host, provider, now):
     if st.first_seen is None:
         st.first_seen = now
     if st.done:
-        left = provider.list()                                   # a finished job still checks, so a resource that appears later is noticed
-        if left:
+        ok, left = listing(plan, provider)                       # a finished job still checks, so a resource that appears later is noticed
+        if not ok:
+            alert(st, now, "cannot confirm that the project is still clean: the listing is incomplete or failed")
+        elif left:
             alert(st, now, "resource present after teardown: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in left))
         return st
     if st.recorded_gone:
-        left = provider.list()
-        if left:
+        ok, left = listing(plan, provider)
+        if not ok:
+            alert(st, now, "cannot confirm that only unexpected resources remain: the listing is incomplete or failed; cleanup is NOT declared complete")
+        elif left:
             alert(st, now, "unexpected resources remain and are kept: %s" % ", ".join("%s:%s" % (r["kind"], r["id"]) for r in left))
         else:
             st.done = True
         return st
-    if not provider.list() and st.deleted_at is None:
+    ok, left = listing(plan, provider)
+    if ok and not left and st.deleted_at is None:
         st.deleted_at = now
         st.done = True
         return st
@@ -266,6 +286,10 @@ def watchdog(plan, st, provider, now):
             out.append("the newest verified off-host recovery point is %s old (limit %.1f h): %s" % (
                 "%.1f h" % ((now - st.verified_as_of) / HOUR) if st.verified_as_of is not None else "absent, none verified since the job began %.1f h ago" % ((now - st.first_seen) / HOUR),
                 plan.max_recovery_age / HOUR, "exports are failing, unverified or not running"))
-    if now > plan.deadline and provider.list():
-        out.append("past the deadline and the project still holds %d resource(s); extra cost so far %.4f" % (len(provider.list()), cost_since(plan, now)))
+    if now > plan.deadline:
+        ok, left = listing(plan, provider)
+        if not ok:
+            out.append("past the deadline and the project cannot be listed completely: cleanup is unconfirmed; extra cost so far %.4f" % cost_since(plan, now))
+        elif left:
+            out.append("past the deadline and the project still holds %d resource(s); extra cost so far %.4f" % (len(left), cost_since(plan, now)))
     return out
