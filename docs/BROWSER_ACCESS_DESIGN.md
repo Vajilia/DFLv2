@@ -33,7 +33,7 @@ Chromebook browser --HTTPS--> access layer (sign-in) --> tunnel --> VPS
 - The VPS firewall allows no inbound connections; the tunnel client dials out. SSH is not exposed to the internet (operator access is by the cloud console or a separate operator-only path, never the owner's browser).
 - A domain name is required (Access needs a hostname on a zone the account controls). A domain is a recurring cost of roughly $10 to $15 per year at typical registrars (not looked up; confirm).
 
-Cost, VPS only (excluding VAT, from vendor pages read today):
+Cost, VPS only (excluding VAT, from vendor pages read on 2026-12-20). **Revision 2 supersedes the CX33 line: orderability is not established (a third party reported all CX/CAX types not orderable through 20 October 2026), and CPX32 is the 4 vCPU / 8 GB type that lists at EUR 35.49 per month. See `docs/OWNER_DECISION_SHEET_ACCESS.md`.**
 
 | Provider / plan | vCPU / RAM / disk | Price |
 |---|---|---|

@@ -119,6 +119,28 @@ class Caps(unittest.TestCase):
         code, lines = run_daemon(self.args + ['--guard', guard, '--deadline', str(time.time() + 1.0)])
         self.assertEqual(code, 78, lines)
 
+    def test_a_running_clock_restored_after_a_long_loss_stands_paused_at_the_end_of_its_last_lease_not_after_the_gap(self):
+        import shutil
+        t0 = time.time() - 3600                                                                 # the host was lost an hour ago, while the clock was running
+        bc = S.SeasonBroadcaster(self.rig.store, self.pub, 90)
+        bc.clock.start(t0, 300.0, 90)
+        bc.tick(t0)
+        before = B.Clock(self.rig.store, os.path.join(self.rig.store, '_u')).state()
+        self.assertEqual(before['state'], 'running')
+        root2, pub2 = tempfile.mkdtemp(), tempfile.mkdtemp()                                    # the restored copy: a new host, the pause put there first
+        shutil.copytree(self.root, root2, dirs_exist_ok=True)
+        shutil.copytree(self.pub, pub2, dirs_exist_ok=True)
+        Path(root2, 'store', 'daemon.lock').unlink(missing_ok=True)
+        Path(root2, 'store', S.PAUSE).write_text('')
+        code, lines = run_daemon(['run', '--root', root2, '--public', pub2, '--tick', '0.2', '--deadline', str(time.time() + 1.5)])
+        self.assertEqual(code, 0, lines)
+        after = B.Clock(os.path.join(root2, 'store'), os.path.join(root2, 'store', '_u')).state()
+        self.assertEqual(after['state'], 'paused')
+        expected = B.position(before, time.time())                                               # what viewers' clocks stopped at: the lease end, never past the coverage published in the backup
+        self.assertGreater(expected, 300.0)
+        self.assertAlmostEqual(after['anchor_pos'], expected, delta=0.01, msg='the position is the end of the last lease and coverage: the hour of loss is not played')
+        self.assertLessEqual(after['anchor_pos'], 300.0 + 90 + 1e-6)
+
     def test_deadline_accepts_iso_text(self):
         self.assertAlmostEqual(R.parse_deadline('2026-11-07T06:00:00Z'), 1794031200.0)
         self.assertAlmostEqual(R.parse_deadline('2026-11-07T06:00:00'), 1794031200.0)
