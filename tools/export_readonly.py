@@ -11,8 +11,14 @@ missing token gets 401. Binding to a non-loopback address is refused.
 
 `pull` never overwrites its destination: it stages a NEW generation (hard-linking unchanged files from the last good one), checks that the staged tree equals the manifest exactly
 (omissions and stale extras fail), deep-verifies a recovery set (--set), and only then promotes it by an atomic rename of the CURRENT pointer. The previous generation is kept untouched; a failed or
-interrupted one is kept as NAME.rejected / NAME.staging and is never CURRENT. The URL is checked before any connection: http to loopback only (a remote client needs verified HTTPS and its own
-access-layer authentication).
+interrupted one is kept as NAME.rejected / NAME.staging and is never CURRENT. The URL is checked before any connection: cleartext http to loopback only.
+
+REMOTE (verified HTTPS). A remote client is `pull --url https://HOST[:PORT] --ca-file F? --token-file T --access-id-file I --access-secret-file S --into DIR`. TLS is always verified against the system store, or ONLY
+against --ca-file when given (never disabled, TLS 1.2 or later, the host name must match the certificate). Two SEPARATE credentials are required and must differ: the machine credential for the access layer
+(CF-Access-Client-Id / CF-Access-Client-Secret headers, from files) and the export bearer token (checked by the export route itself). Credential files must be private (mode 0600-ish) and are read from
+files only, never from the command line or the URL. A redirect is never followed: an access layer that answers with a sign-in redirect (expired or missing machine credentials) is a refusal, and nothing
+is forwarded to the redirect target. Cleartext http never carries the machine credential. No message, result or log line contains a credential. Tested against a local stand-in (tools/access_machine_standin.py)
+and a disposable test CA only; no real provider has been contacted.
 """
 import argparse
 import hashlib
@@ -21,6 +27,8 @@ import http.client
 import json
 import os
 import re
+import ssl
+import stat
 import sys
 import time
 import urllib.parse
@@ -154,6 +162,70 @@ def check_url(url):
     return u.hostname, port
 
 
+def check_target(url):
+    """-> (scheme, host, port). http: exactly as check_url (loopback only). https: any host name, no user-info, path, query or fragment; the port defaults to 443."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        u.port
+    except ValueError:
+        raise SystemExit("refused: the URL cannot be read")
+    if u.scheme == "http":
+        host, port = check_url(url)
+        return "http", host, port
+    if u.scheme != "https":
+        raise SystemExit("refused: only https (verified) or http to the loopback address is supported (%r given)" % u.scheme)
+    if not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ("", "/"):
+        raise SystemExit("refused: the URL must be https://HOST[:PORT] only")
+    return "https", u.hostname, u.port or 443
+
+
+def _secret_file(path, what):
+    try:
+        st = os.stat(path)
+    except OSError:
+        raise SystemExit("refused: the %s file cannot be read" % what)
+    if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise SystemExit("refused: the %s file must be private to its owner (mode 0600)" % what)
+    with open(path) as f:
+        v = f.read().strip()
+    if len(v) < 16:
+        raise SystemExit("refused: the %s is too short" % what)
+    return v
+
+
+def tls_context(ca_file=None):
+    """Verified TLS: certificate required, host name checked, 1.2 or later. With ca_file ONLY that CA is trusted (a pinned test or private CA); without it the system store. There is no way to relax it."""
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=ca_file) if ca_file else ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    return ctx
+
+
+def _explain(e):
+    """A refusal sentence for a connection error: its category only, never header or credential text."""
+    if isinstance(e, ssl.SSLCertVerificationError):
+        code = getattr(e, "verify_code", 0)
+        if code == 10:
+            return "the server certificate has expired"
+        if code in (62, 64):
+            return "the server certificate is not for this host name"
+        return "the server certificate is not trusted"
+    if isinstance(e, ssl.SSLError):
+        return "the TLS connection failed"
+    return "the connection failed (%s)" % type(e).__name__
+
+
+def refusal_for_status(status):
+    if 300 <= status < 400:
+        return "the access layer redirected the client to a sign-in page (the machine credential is missing, wrong or expired); the redirect was not followed and nothing was forwarded"
+    if status == 403:
+        return "the access layer refused the machine credential (revoked or not permitted)"
+    if status == 401:
+        return "the export route refused the export token"
+    return "HTTP %d" % status
+
+
 class Interrupted(Exception):
     pass
 
@@ -178,23 +250,43 @@ def current_generation(into):
     return d if name and os.path.isdir(d) else None
 
 
-def pull(url, token, into, sealed_set=False, verify_set=None, hook=None):
+def pull(url, token, into, sealed_set=False, verify_set=None, hook=None, ca_file=None, access=None):
     """Stage a NEW immutable generation under INTO/generations/, verify it, then promote it by an atomic rename of the CURRENT pointer. The previous generation is never changed or
     removed. Files unchanged since the last good generation are hard-linked (never written through), the rest are fetched, written as .partial and renamed after their SHA-256 matches.
     The staged tree must equal the manifest EXACTLY (an omitted file or an extra stale file fails). With sealed_set the manifest must hold exactly one top folder with RECOVERY_SET.json in it,
     and verify_set(path_to_set) -> {ok, problems} (deep verification) must pass. A failed generation is renamed to NAME.rejected and kept as evidence; an interrupted one stays NAME.staging."""
-    host, port = check_url(url)
+    scheme, host, port = check_target(url)
     into = os.path.abspath(into)
-    conn = http.client.HTTPConnection(host, port, timeout=30)
     hdr = {"Authorization": "Bearer " + token}
+    if scheme == "https":
+        if not access or not access.get("id") or not access.get("secret"):
+            raise SystemExit("refused: a remote pull needs the machine credential for the access layer as well as the export token")
+        if token in (access["id"], access["secret"]) or access["secret"] == access["id"]:
+            raise SystemExit("refused: the machine credential and the export token must be separate secrets")
+        conn = http.client.HTTPSConnection(host, port, timeout=30, context=tls_context(ca_file))
+        hdr.update({"CF-Access-Client-Id": access["id"], "CF-Access-Client-Secret": access["secret"]})
+    else:
+        if access or ca_file:
+            raise SystemExit("refused: cleartext http never carries the machine credential")
+        conn = http.client.HTTPConnection(host, port, timeout=30)
 
     def get(path):
         conn.request("GET", path, headers=hdr)
         r = conn.getresponse()
         return r.status, r.read()
-    st, body = get("/manifest")
+    try:
+        return _pull(conn, get, url, into, sealed_set, verify_set, hook)
+    finally:
+        conn.close()
+
+
+def _pull(conn, get, url, into, sealed_set, verify_set, hook):
+    try:
+        st, body = get("/manifest")
+    except (OSError, http.client.HTTPException) as e:
+        raise SystemExit("refused: " + _explain(e))
     if st != 200:
-        raise SystemExit("manifest refused: HTTP %d" % st)
+        raise SystemExit("manifest refused: " + refusal_for_status(st))
     man = json.loads(body)["files"]
     problems = []
     for rel in man:
@@ -217,7 +309,7 @@ def pull(url, token, into, sealed_set=False, verify_set=None, hook=None):
             pass
     gens = os.path.join(into, "generations")
     os.makedirs(gens, exist_ok=True)
-    name = "g-%s-%s-%d" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), digest[:8], os.getpid())
+    name = "g-%s-%s-%d-%s" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), digest[:8], os.getpid(), os.urandom(3).hex())   # unique even for an immediate retry of an interrupted attempt (its .staging is kept)
     stage = os.path.join(gens, name + ".staging")
     result = {"ok": False, "generation": name, "files": len(man), "fetched": 0, "linked": 0, "problems": problems, "promoted": False}
     if problems:
@@ -232,7 +324,13 @@ def pull(url, token, into, sealed_set=False, verify_set=None, hook=None):
             os.link(old, dst)
             result["linked"] += 1
             continue
-        st, data = get("/file?path=" + urllib.parse.quote(rel))
+        try:
+            st, data = get("/file?path=" + urllib.parse.quote(rel))
+        except (OSError, http.client.HTTPException) as e:
+            problems.append("transfer interrupted at %s (%s): the staged files are kept as %s and nothing was promoted" % (rel, type(e).__name__, os.path.basename(stage)))
+            result["problems"] = problems
+            result["interrupted"] = True
+            return result
         if st != 200 or hashlib.sha256(data).hexdigest() != meta["sha256"]:
             problems.append("%s: transfer failed or checksum differs" % rel)
             continue
@@ -287,6 +385,9 @@ def main(argv=None):
     c.add_argument("--token-file", required=True)
     c.add_argument("--into", required=True)
     c.add_argument("--set", action="store_true", help="the served folder is one sealed recovery set: require RECOVERY_SET.json and deep-verify before promoting")
+    c.add_argument("--ca-file", help="https only: trust ONLY this CA file (a private or test CA); default is the system store")
+    c.add_argument("--access-id-file", help="https only: file holding the machine credential's id (private file)")
+    c.add_argument("--access-secret-file", help="https only: file holding the machine credential's secret (private file)")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
         folders = list(a.folder or [])
@@ -301,13 +402,20 @@ def main(argv=None):
         print(json.dumps({"listening": "%s:%d" % srv.server_address[:2]}), flush=True)
         srv.serve_forever()
         return 0
-    with open(a.token_file) as f:
-        tok = f.read().strip()
+    access = None
+    if a.url.startswith("https:"):
+        if not (a.access_id_file and a.access_secret_file):
+            raise SystemExit("refused: a remote pull needs --access-id-file and --access-secret-file")
+        tok = _secret_file(a.token_file, "export token")
+        access = {"id": _secret_file(a.access_id_file, "machine credential id"), "secret": _secret_file(a.access_secret_file, "machine credential secret")}
+    else:
+        with open(a.token_file) as f:
+            tok = f.read().strip()
     ver = None
     if a.set:
         import recovery_set as RS
         ver = lambda d: RS.verify(d, deep=True)  # noqa: E731
-    res = pull(a.url, tok, a.into, sealed_set=a.set, verify_set=ver)
+    res = pull(a.url, tok, a.into, sealed_set=a.set, verify_set=ver, ca_file=a.ca_file, access=access)
     print(json.dumps(res, sort_keys=True))
     return 0 if res["ok"] else 1
 
