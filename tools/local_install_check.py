@@ -556,7 +556,13 @@ def main(argv=None):
         rv = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "verify", str(sset), "--deep"], capture_output=True, text=True, cwd=str(ROOT), timeout=900)
         rep.step("build side: a recovery set is created and deep-verified", rs.returncode == 0 and rv.returncode == 0 and (sset / "RECOVERY_SET.json").exists(), (rs.stdout + rs.stderr + rv.stdout)[-200:])
         # what the HOST cannot do (a finding, not a failure): create or deep-verify a set needs data/ (engine parameters), which the package does not carry
-        hs = host.call("recovery_set.py", ["create", "--root", R2 / "root", "--public", R2 / "public", "--out", run / "set_on_host", "--no-preflight"], timeout=300)
+        probe = run / "probe_copy"                       # on a COPY of the installed tree: the refused call starts a child without -B (the installed code stays untouched)
+        shutil.copytree(repo, probe / "repo")
+        ph = Host(run, probe / "repo")
+        ph.audit = run / "audit_probe"
+        ph.audit.mkdir()
+        hs = ph.call("recovery_set.py", ["create", "--root", R2 / "root", "--public", R2 / "public", "--out", run / "set_on_host", "--no-preflight"], timeout=300)
+        shutil.rmtree(probe)
         rep.facts["host_side_recovery_set_create"] = {"exit": hs.returncode, "reason": ("data/engine/PARAMS.csv missing: the package carries no league data" if "PARAMS.csv" in (hs.stdout + hs.stderr) else (hs.stdout + hs.stderr)[-200:])}
         rep.step("FINDING (expected from the package's contents): the installed tree cannot create a recovery set because it has no league data; the set is made off the host", hs.returncode != 0 and "PARAMS.csv" in (hs.stdout + hs.stderr))
         for stale in (run / "set_on_host", run / "set_on_host.partial"):
@@ -586,8 +592,8 @@ def main(argv=None):
         host.stop("export")
         pulled = None
         try:
-            gen = Path(os.path.realpath(offhost / "CURRENT"))
-            pulled = next((p.parent for p in gen.rglob("RECOVERY_SET.json")), None) or (gen if (gen / "RECOVERY_SET.json").exists() else None)
+            gen = offhost / "generations" / (offhost / "CURRENT").read_text().strip()          # CURRENT is a pointer file holding the generation's name
+            pulled = gen / "set" if (gen / "set" / "RECOVERY_SET.json").exists() else None
         except OSError:
             pass
         rep.step("the pulled copy is byte-identical to the served set", pulled is not None and tree_hashes(str(pulled)) == tree_hashes(str(sset)), str(pulled)[-60:] if pulled else "no CURRENT generation")
@@ -619,7 +625,7 @@ def main(argv=None):
         off2 = run / "offhost2"
         p2 = offhost_tool(["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", off2])
         j2 = jload(p2.stdout)
-        gen2 = Path(os.path.realpath(off2 / "CURRENT")) if (off2 / "CURRENT").exists() else None
+        gen2 = (off2 / "generations" / (off2 / "CURRENT").read_text().strip()) if (off2 / "CURRENT").exists() else None
         names2 = list(tree_hashes(str(gen2))) if gen2 and gen2.exists() else []
         rep.step("the host's store and public folder are pulled over the installed route: verified against the manifest, and no credential, lock or hidden file comes across", p2.returncode == 0 and j2.get("ok") is True and names2 and not [n for n in names2 if re.search(r"(owner_control\.token|\.lock$|(^|/)\.[^/]+)", n)] and any(n.endswith("plan.json") for n in names2), "%d files; %s" % (len(names2), json.dumps(j2)[:120]))
         host.stop("export")
