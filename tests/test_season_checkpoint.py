@@ -64,6 +64,9 @@ class Checkpoint(Fixture):
     def setUp(self):
         super().setUp()
         self.addCleanup(self.free_the_folder)                                   # each test makes whole copies (source, checkpoint, restore): free them at once, or a full run needs more disk than a small host has
+        import backup_space as BS
+        room = BS.preflight_copies([self.root, self.public], self.w, copies=4)        # source, checkpoint, restore and a verify copy may exist together: refuse before copying, never half way
+        self.assertTrue(room['ok'], 'not enough disk or inodes for this test: %s' % room['problems'])
         self.cp = os.path.join(self.w, 'cp')
         self.dest = os.path.join(self.w, 'restored')
         self.guard = os.path.join(self.w, 'guard')

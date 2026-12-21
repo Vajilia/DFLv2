@@ -73,7 +73,11 @@ def _unescape(s):
 
 def mounts(mountinfo="/proc/self/mountinfo"):
     """[(mount point, filesystem type)] from a mountinfo file (a file path or its text)."""
-    text = open(mountinfo).read() if os.path.exists(mountinfo) else mountinfo
+    if os.path.exists(mountinfo):
+        with open(mountinfo) as f:
+            text = f.read()
+    else:
+        text = mountinfo
     out = []
     for line in text.splitlines():
         left, sep, right = line.partition(" - ")
@@ -203,11 +207,45 @@ def busy(path):
         os.close(fd)
 
 
+INODE_MARGIN, INODE_FIXED = 0.05, 2000
+
+
+def _free_inodes(path):
+    """Inodes an unprivileged writer can still create on the filesystem of `path` (st_favail). A filesystem that reports none (0 total) is treated as unlimited."""
+    s = os.statvfs(nearest_existing(path))
+    return s.f_favail if s.f_files else (1 << 62)
+
+
+def inode_check(r, path, n, what, free_inodes=_free_inodes):
+    """Add to report `r` a refusal if creating `n` files and folders under `path` would leave fewer than the margin free inodes. A tree of many small files can fill the inode table long before the bytes
+    (this season is about 492,000 inodes): both limits are checked, and either one refuses before anything is copied."""
+    need = int(n * (1 + INODE_MARGIN)) + INODE_FIXED
+    have = free_inodes(path)
+    r.setdefault("inodes", []).append({"path": path, "what": what, "needed_with_margin": need, "free": have})
+    if have < need:
+        r["problems"].append("not enough free inodes on the filesystem of %s: about %d needed including a margin (%s), %d free. Nothing was written." % (path, need, what, have))
+    r["ok"] = not r["problems"]
+    return r
+
+
+def preflight_copies(sources, dest, copies=1, table=None, free=_free, free_inodes=_free_inodes, allow_ram=False):
+    """Several whole copies of these trees live under `dest` at once (a test that restores, a rehearsal that keeps the source and the restore, a checkpoint plus its verify copy): refuse BEFORE the first
+    copy if the allocated bytes of all of them with a margin, or their inodes, do not fit. `sources` are folders; `copies` is how many copies exist together."""
+    dest = os.path.abspath(dest)
+    st = [tree_stats(x) for x in sources]
+    data = sum(x["allocated"] + x["dirs"] * BLOCK for x in st) * copies
+    n = sum(x["files"] + x["dirs"] for x in st) * copies
+    r = evaluate([_need(dest, "of %d simultaneous copies (allocated bytes)" % copies, data, MARGIN_DATA, FIXED_MARGIN)], [], allow_ram, table, free)
+    r["operation"] = "copies"
+    inode_check(r, dest, n, "%d simultaneous copies" % copies, free_inodes)
+    return r
+
+
 def _need(path, what, b, margin_rate, fixed=0):
     return {"path": path, "what": what, "bytes": b, "margin": int(b * margin_rate) + fixed}
 
 
-def preflight_create(src, out, allow_ram=False, table=None, free=_free, discard_partial=False):
+def preflight_create(src, out, allow_ram=False, table=None, free=_free, discard_partial=False, free_inodes=_free_inodes):
     out = os.path.abspath(out)
     st = tree_stats(src)
     e = estimate(st, "create")
@@ -215,6 +253,7 @@ def preflight_create(src, out, allow_ram=False, table=None, free=_free, discard_
              _need(out, "of working index inside %s.partial (removed before the commit)" % os.path.basename(out), e["index"], MARGIN_INDEX)]
     r = evaluate(needs, [out], allow_ram, table, free)
     r["operation"], r["estimate"] = "create", e
+    inode_check(r, out, e["files"] + st["dirs"] + 16, "backed-up files, folders and manifests", free_inodes)
     b = busy(out)
     if b:
         r["problems"].insert(0, b)
@@ -234,14 +273,16 @@ def preflight_verify(backup, scratch=None, allow_ram=False, table=None, free=_fr
     return r
 
 
-def preflight_restore(backup, dest, scratch=None, allow_ram=False, table=None, free=_free):
+def preflight_restore(backup, dest, scratch=None, allow_ram=False, table=None, free=_free, free_inodes=_free_inodes):
     dest = os.path.abspath(dest)
     scratch = os.path.abspath(scratch or tempfile.gettempdir())
-    e = estimate(tree_stats(os.path.join(backup, "files")), "restore")
+    rst = tree_stats(os.path.join(backup, "files"))
+    e = estimate(rst, "restore")
     needs = [_need(dest, "of restored files (staged in %s.restoring)" % os.path.basename(dest), e["data"], MARGIN_DATA, FIXED_MARGIN),
              _need(scratch, "of working index (removed afterwards)", e["index"], MARGIN_INDEX)]
     r = evaluate(needs, [dest], allow_ram, table, free)
     r["operation"], r["estimate"] = "restore", e
+    inode_check(r, dest, e["files"] + rst["dirs"] + 16, "restored files and folders", free_inodes)
     b = busy(dest)
     if b:
         r["problems"].insert(0, b)
@@ -251,7 +292,7 @@ def preflight_restore(backup, dest, scratch=None, allow_ram=False, table=None, f
     return r
 
 
-def preflight_set(public, store, league_files, out, allow_ram=False, table=None, free=_free):
+def preflight_set(public, store, league_files, out, allow_ram=False, table=None, free=_free, free_inodes=_free_inodes):
     """A recovery set: the public folder, the store and the league files, one after the other (their working indexes do not coexist: the larger one counts)."""
     out = os.path.abspath(out)
     sp, ss = tree_stats(public), tree_stats(store)
@@ -267,6 +308,7 @@ def preflight_set(public, store, league_files, out, allow_ram=False, table=None,
              _need(out, "of the largest working index", max(ep["index"], es["index"]), MARGIN_INDEX)]
     r = evaluate(needs, [out], allow_ram, table, free)
     r["operation"], r["estimate"] = "recovery set create", {"public": ep, "store": es, "league_bytes": league}
+    inode_check(r, out, ep["files"] + es["files"] + sp["dirs"] + ss["dirs"] + 64, "backed-up files, folders and manifests", free_inodes)
     b = busy(out)
     if b:
         r["problems"].insert(0, b)

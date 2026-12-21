@@ -166,6 +166,44 @@ class RamBacked(Base):
         self.assertEqual(os.listdir(ram), [])
 
 
+class Copies(Base):
+    """Preflight for several simultaneous whole copies: both the allocated bytes and the inodes must fit, and either limit refuses before anything is copied."""
+
+    def test_the_byte_limit_refuses_before_the_first_copy_and_a_fitting_one_passes(self):
+        make_files(self.path('src'), 200, 4000)
+        st = BS.tree_stats(self.path('src'))
+        one = st['allocated'] + st['dirs'] * BS.BLOCK
+        dest = self.path('dest')
+        r = BS.preflight_copies([self.path('src')], dest, copies=3, free=lambda p: one * 2, free_inodes=lambda p: 1 << 40)
+        self.assertFalse(r['ok'], r)
+        self.assertTrue(any('not enough free space' in x for x in r['problems']), r['problems'])
+        r = BS.preflight_copies([self.path('src')], dest, copies=3, free=lambda p: one * 4 + (64 << 20), free_inodes=lambda p: 1 << 40)
+        self.assertTrue(r['ok'], r)
+        self.assertFalse(os.path.exists(dest), 'nothing was created')
+
+    def test_the_inode_limit_refuses_even_when_the_bytes_fit_by_a_wide_margin(self):
+        make_files(self.path('src'), 200, 10)
+        st = BS.tree_stats(self.path('src'))
+        n = st['files'] + st['dirs']
+        r = BS.preflight_copies([self.path('src')], self.path('dest'), copies=2, free=lambda p: 1 << 50, free_inodes=lambda p: 2 * n)
+        self.assertFalse(r['ok'], r)
+        self.assertTrue(any('free inodes' in x for x in r['problems']), r['problems'])
+        self.assertFalse(any('free space' in x for x in r['problems']), 'the bytes were not the problem')
+        r = BS.preflight_copies([self.path('src')], self.path('dest'), copies=2, free=lambda p: 1 << 50, free_inodes=lambda p: 2 * n * 2 + 5000)
+        self.assertTrue(r['ok'], r)
+
+    def test_create_restore_and_set_refuse_on_inodes_alone(self):
+        make_files(self.path('src'), 300, 10)
+        r = BS.preflight_create(self.path('src'), self.path('out', 'bk'), free=lambda p: 1 << 50, free_inodes=lambda p: 100)
+        self.assertFalse(r['ok'])
+        self.assertTrue(any('free inodes' in x for x in r['problems']))
+        r = BS.preflight_set(self.path('src'), self.path('src'), [], self.path('set'), free=lambda p: 1 << 50, free_inodes=lambda p: 100)
+        self.assertFalse(r['ok'])
+        self.assertTrue(any('free inodes' in x for x in r['problems']))
+        r = BS.preflight_create(self.path('src'), self.path('out2', 'bk'), free=lambda p: 1 << 50, free_inodes=lambda p: 1 << 40)
+        self.assertTrue(r['ok'], r)
+
+
 class LowSpace(Base):
     def test_a_target_without_room_is_refused_before_anything_is_written(self):
         make_files(self.path('src'), 3000, 4000)
