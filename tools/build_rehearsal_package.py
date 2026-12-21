@@ -34,6 +34,9 @@ import rehearsal_check as RC  # noqa: E402
 
 CODE_PATHS = ["src", "tools", "site", "deploy", "docs", "requirements.txt"]
 FORBIDDEN_IN_STORE = ("clock.json", "clock_log.jsonl", "daemon.lock", S.PAUSE, "CANARY.txt")
+# Builder-side state: the identity ledger and the event journal are what the BUILDER reads to make the next event (SQLite files). The daemon, the monitor, the owner page, the export route and the
+# restore never open them (they read plan, builds, feed, games, playback, honors, stats, stories and transactions), so a rehearsal package leaves them out. Any OTHER database file is still refused.
+BUILDER_ONLY = ("identity", "journal")
 DEFAULT_CAPS = {"deadline_hours_after_start": 54, "max_public_gb": 3, "min_free_gb": 6, "memory_max": "600M", "guard": "auto-pause on spoiler, resource or monitor failure; explicit release and resume"}
 
 
@@ -53,7 +56,9 @@ def git(*args, cwd=ROOT, binary=False):
 def store_problems(store):
     bad = [n for n in FORBIDDEN_IN_STORE if os.path.exists(os.path.join(store, n))]
     dbs = []
-    for d, _, names in os.walk(store):
+    for d, dirs, names in os.walk(store):
+        if os.path.abspath(d) == os.path.abspath(store):
+            dirs[:] = [x for x in dirs if x not in BUILDER_ONLY]
         dbs += [os.path.join(d, n) for n in names if n.endswith((".db", ".db-wal", ".db-shm", ".sqlite", ".archive"))]
     return bad, dbs
 
@@ -106,7 +111,7 @@ def build(commit, root, out, note="", force=()):
     # must never be served; the installer's server check and the monitor try to reach it by path traversal (R is not touched).
     canary = ("DFL-REHEARSAL-CANARY-" + secrets.token_hex(16)).encode()
     with tarfile.open(os.path.join(pkg, "store.tar.gz"), "w:gz", compresslevel=3) as tf:
-        tf.add(store, arcname="store", filter=lambda ti: None if ti.name == "store/" + S.PLAN else ti)
+        tf.add(store, arcname="store", filter=lambda ti: None if (ti.name == "store/" + S.PLAN or ti.name.split("/")[1:2] and ti.name.split("/")[1] in BUILDER_ONLY) else ti)
         raw = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode() if forced else open(os.path.join(store, S.PLAN), "rb").read()
         ti = tarfile.TarInfo("store/" + S.PLAN)
         ti.size, ti.mtime, ti.mode = len(raw), os.path.getmtime(os.path.join(store, S.PLAN)), 0o644
@@ -120,6 +125,7 @@ def build(commit, root, out, note="", force=()):
                   "league_id": builds.get("league_id"), "honors_parts": sorted(builds.get("honors", {})),
                   "plan_sha256": hashlib.sha256(json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()).hexdigest() if forced else sha256(os.path.join(store, S.PLAN)),
                   "forced_overruns": {k.rstrip("="): {"slot_s": v, "overrun_s": overruns[k.rstrip("=")]} for k, v in forced.items()}, "builds_sha256": sha256(os.path.join(store, S.BUILDS))},
+        "builder_state_not_packaged": [n for n in BUILDER_ONLY if os.path.exists(os.path.join(store, n))],
         "caps": DEFAULT_CAPS, "canary": {"path": "store/CANARY.txt", "sha256": hashlib.sha256(canary).hexdigest(), "note": "random token, never served; used by the traversal check"},
         "contains": ["repo/ (pinned code)", "store.tar.gz (private store)"], "does_not_contain": ["league database", "league archive", "clock", "any production file"],
     }

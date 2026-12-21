@@ -80,6 +80,35 @@ class Package(unittest.TestCase):
             self.build()
         self.assertIn('database', str(cm.exception))
 
+    def test_builder_only_sqlite_state_is_left_out_and_any_other_database_is_still_refused(self):
+        store = os.path.join(self.tmp.name, 'store')
+        for d, f in (('identity', 'ledger.sqlite'), ('journal', 'journal.sqlite')):
+            os.makedirs(os.path.join(store, d), exist_ok=True)
+            open(os.path.join(store, d, f), 'wb').write(b'SQLite format 3\x00 builder state')
+        path, meta = self.build()
+        self.assertEqual(meta['builder_state_not_packaged'], ['identity', 'journal'])
+        x = os.path.join(self.tmp.name, 'x2'); os.makedirs(x)
+        with tarfile.open(path) as tf:
+            tf.extractall(x, filter='data')
+        pkg = os.path.join(x, os.listdir(x)[0])
+        with tarfile.open(os.path.join(pkg, 'store.tar.gz')) as tf:
+            names = tf.getnames()
+        self.assertFalse([n for n in names if n.startswith(('store/identity', 'store/journal')) or n.endswith(('.sqlite', '.db'))], names)
+        self.assertIn('store/builds.json', names)
+        self.assertTrue(os.path.exists(os.path.join(store, 'identity', 'ledger.sqlite')), 'the source store is not touched')
+        # a database anywhere else in the store is still refused, and so is one hidden under a name that only looks like builder state
+        os.makedirs(os.path.join(store, 'stats'), exist_ok=True)
+        open(os.path.join(store, 'stats', 'other.sqlite'), 'wb').write(b'x')
+        with self.assertRaises(SystemExit) as cm:
+            self.build()
+        self.assertIn('database', str(cm.exception))
+        os.unlink(os.path.join(store, 'stats', 'other.sqlite'))
+        os.makedirs(os.path.join(store, 'feed', 'identity'), exist_ok=True)
+        open(os.path.join(store, 'feed', 'identity', 'x.sqlite'), 'wb').write(b'x')
+        with self.assertRaises(SystemExit) as cm:
+            self.build()
+        self.assertIn('database', str(cm.exception))
+
     def test_a_failing_preflight_stops_the_build(self):
         with mock.patch.object(RC, 'preflight', lambda *a, **k: [(False, 'the store is incomplete')]):
             with self.assertRaises(SystemExit) as cm:
