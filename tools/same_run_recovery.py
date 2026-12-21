@@ -39,6 +39,7 @@ import export_readonly as ER  # noqa: E402
 from local_install_check import Host, Report, jload, http_json, sha256  # noqa: E402
 
 RUN_LABEL = "same-run:1"
+RAMROOT = None          # a RAM-backed folder for the hosts and the assembly's work area (disk is tight): set from --ram-dir
 
 
 def tree_digest(base, skip=()):
@@ -75,6 +76,138 @@ def release_dirs(pub):
 
 def status(h, root):
     return jload(h.call("broadcast_run.py", ["status", "--root", root], timeout=90).stdout)
+
+
+def playback_ids(pub):
+    """The game ids (identities only) in the public playback index, in index order."""
+    p = Path(pub) / "playback" / "index.json"
+    try:
+        return [g["gid"] for g in json.loads(p.read_text()).get("games", [])]
+    except (OSError, ValueError):
+        return []
+
+
+class PublicationHistory(threading.Thread):
+    """Polls a public folder and appends one JSON line whenever the release on air, the playback ids or the release directories change (names and counts only). The harness's own record of what was
+    published and when, kept outside every recovery input."""
+
+    def __init__(self, pub, out, label, pos_fn=None, every=1.0):
+        super().__init__(daemon=True)
+        self.pub, self.out, self.label, self.pos_fn, self.every = Path(pub), Path(out), label, pos_fn, every
+        self.stop_ev = threading.Event()
+        self.last = None
+
+    def run(self):
+        while not self.stop_ev.is_set():
+            try:
+                cur = {"release": public_release(self.pub), "playback": playback_ids(self.pub), "release_dirs": release_dirs(self.pub)}
+                if cur != self.last:
+                    rec = {"at": round(time.time(), 2), "label": self.label, **cur}
+                    if self.pos_fn:
+                        try:
+                            rec["position"] = self.pos_fn()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    with open(self.out, "a") as f:
+                        f.write(json.dumps(rec, sort_keys=True) + "\n")
+                    self.last = cur
+            except Exception:  # noqa: BLE001
+                pass
+            self.stop_ev.wait(self.every)
+
+    def stop(self):
+        self.stop_ev.set()
+
+
+def history_facts(path):
+    """-> list of records from a publication history file."""
+    return [json.loads(l) for l in Path(path).read_text().splitlines() if l.strip()] if Path(path).exists() else []
+
+
+def publication_problems(hist):
+    """Exactly-once checks on a history: a release becomes the one on air at most once, a playback id appears once and never disappears, a release directory appears once."""
+    bad = []
+    seen_rel, prev_ids, seen_dirs, prev_dirs = [], [], set(), set()
+    for r in hist:
+        if r["release"] and (not seen_rel or seen_rel[-1] != r["release"]):
+            if r["release"] in seen_rel:
+                bad.append("release %s on air twice" % r["release"])
+            seen_rel.append(r["release"])
+        ids = r["playback"]
+        if len(ids) != len(set(ids)):
+            bad.append("duplicate playback ids at %s" % r["at"])
+        if not set(prev_ids) <= set(ids):
+            bad.append("playback ids disappeared at %s" % r["at"])
+        prev_ids = ids
+        d = set(r["release_dirs"])
+        gone_then_back = (seen_dirs - d) & d
+        for x in sorted((d - prev_dirs) & seen_dirs):
+            bad.append("release directory %s appeared twice" % x)
+        seen_dirs |= d
+        prev_dirs = d
+    return bad
+
+
+def new_ids_in_order(hist):
+    out = []
+    for r in hist:
+        for g in r["playback"]:
+            if g not in out:
+                out.append(g)
+    return out
+
+
+def plan_facts(store, cut_position):
+    """From the installed plan: event times, window starts, and whether the chosen cut position has playback behind it and more playback and an event ahead. Positions and counts only."""
+    plan = json.loads((Path(store) / "plan.json").read_text())
+    ev, win = [], []
+    for it in plan["items"]:
+        if it["kind"] == "block":
+            ev += [it["start_s"] + it["events_at"]] * len(it["events"])
+        else:
+            win.append(it["start_s"])
+    nxt = [t for t in ev if t > cut_position]
+    return {"events": len(ev), "windows": len(win), "windows_before_cut": sum(1 for t in win if t < cut_position), "windows_after_cut_before_next_event": sum(1 for t in win if cut_position < t < (min(nxt) if nxt else 1e18)),
+            "next_event_position": min(nxt) if nxt else None, "total_s": plan["total_s"]}
+
+
+def preflight_space(run, ram, est):
+    """Allocated bytes and inodes per phase against what each filesystem has now. -> (ok, report). ram: the RAM-backed folder or None."""
+    def fs(path):
+        v = os.statvfs(path)
+        return {"free_bytes": v.f_bavail * v.f_frsize, "free_inodes": v.f_favail}
+    disk = fs(str(run))
+    mem = fs(str(ram)) if ram else None
+    rep = {"disk_now": disk, "ram_now": mem, "phases": []}
+    ok = True
+    for name, d_b, d_i, r_b, r_i in est:
+        row = {"phase": name, "disk_bytes": d_b, "disk_inodes": d_i, "ram_bytes": r_b, "ram_inodes": r_i}
+        good = d_b <= disk["free_bytes"] and d_i <= disk["free_inodes"] and (not r_b or (mem and r_b <= mem["free_bytes"] and r_i <= mem["free_inodes"]))
+        row["fits"] = bool(good)
+        ok = ok and good
+        rep["phases"].append(row)
+    return ok, rep
+
+
+def audit_opens(logfile, allowed, forbidden):
+    """Reads an strace log (openat/open/execve): every path the process tree opened that is inside RUN or the RAM folder must be under an ALLOWED prefix; none may be under a FORBIDDEN one. -> counts and
+    the first offenders (paths only)."""
+    pat = re.compile(r'(?:openat|open|execve)\((?:AT_FDCWD, )?"([^"]+)"')
+    seen, unexpected, bad = set(), [], []
+    watched = [str(x) for x in allowed["watch"]]
+    for line in Path(logfile).read_text(errors="replace").splitlines():
+        m = pat.search(line)
+        if not m or line.rstrip().endswith("ENOENT (No such file or directory)"):
+            continue
+        path = m.group(1)
+        if path in seen:
+            continue
+        seen.add(path)
+        if any(path.startswith(f) for f in forbidden):
+            bad.append(path)
+        elif any(path.startswith(w) for w in watched) and not any(path.startswith(str(x)) for x in allowed["ok"]):
+            unexpected.append(path)
+    return {"distinct_paths_opened": len(seen), "forbidden": bad[:20], "unexpected_inside_run": unexpected[:20], "forbidden_count": len(bad), "unexpected_count": len(unexpected)}
 
 
 def read_notes(srv):
@@ -139,6 +272,10 @@ def main(argv=None):
     ap.add_argument("--package", required=True)
     ap.add_argument("--baseline", required=True)
     ap.add_argument("--phase-b-only", nargs=3, metavar=("SET", "REFERENCE_JSON", "CUT_JSON"), help="debugging: run only the restore / clean installation / reconcile / resume part on an existing set (its host is not needed)")
+    ap.add_argument("--cut-position", type=float, default=0.0, help="take the cut when the plan clock reaches this position (needs real playback entries before it, more playback and an event after it); 0 = the earlier behaviour (right after the first release)")
+    ap.add_argument("--settle-after", type=float, default=120.0, help="seconds the original keeps running after the next event release before it is lost")
+    ap.add_argument("--ram-dir", help="a tmpfs folder: the lost host, the clean installation, the assembly's work area and the restored tree live there (disposable, made by this run); the set and the off-host copies stay on disk")
+    ap.add_argument("--concurrent-note", action="store_true", help="post an owner note through the owner page while the cut is being taken")
     ap.add_argument("--keep-lost-host", action="store_true", help="do not remove the lost host's folder (debugging only; the reconstruction would no longer prove independence)")
     a = ap.parse_args(argv)
     run = Path(a.run).resolve()
@@ -151,7 +288,12 @@ def main(argv=None):
                              "store_manifest_sha256": bl["store"]["manifest_sha256"]}
     harness_commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     rep.facts["harness_commit"] = harness_commit
-    hostA = run / "hostA"
+    global RAMROOT
+    if a.ram_dir:
+        RAMROOT = Path(a.ram_dir).resolve() / ("%s_%s" % (run.parent.name, run.name))
+        RAMROOT.mkdir(parents=True)
+        (RAMROOT / "MANIFEST.txt").write_text("made by tools/same_run_recovery.py for the run %s; disposable, removed by that run\n" % run)
+    hostA = (RAMROOT or run) / "hostA"
     off = run / "offhost"
     if a.phase_b_only:
         off.mkdir(exist_ok=True)
@@ -160,13 +302,31 @@ def main(argv=None):
         cd = json.loads(cut_.read_text())
         phase_b(rep, run, off, package, sset_, ref, cd, cd["freeze"]["position_before"], cd["state"]["public_latest_release"], ref["release_latest"], ref["position"], [])
         return finish(rep, run, a, None, None, None)
-    hostA.mkdir()
+    hostA.mkdir(parents=True)
     off.mkdir()
     A = None
     B = None
     OFF = None
     t_wall = time.time()
     try:
+        # ------------------------------------------------------------------ space: allocated bytes and inodes per phase, before anything is committed
+        STORE_B, STORE_I, PUB_BOUND, PKG_B = 1.95e9, 271_000, 0.25e9, 0.4e9      # measured: the package store is 1.90 GB allocated, 268,598 files, 824 directories
+        if RAMROOT:
+            est = [("install the host (RAM)", 0, 5_000, STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000),
+                   ("cut, export, pull, one refused variant at a time (disk) and the cut's working copy (RAM)", 4 * PUB_BOUND + PKG_B, 4_000, 2 * PUB_BOUND, 2_000),
+                   ("assembly: work area (RAM) and the set (disk)", STORE_B + 2 * PUB_BOUND + 0.2e9 + 3 * PUB_BOUND, STORE_I + 20_000, STORE_B + PKG_B, STORE_I + 5_000),
+                   ("guarded host-only restore and clean installation (RAM), the set kept (disk)", STORE_B + 2 * PUB_BOUND + 0.2e9, STORE_I + 20_000, STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000)]
+        else:
+            est = [("install the host (disk)", STORE_B + PKG_B + PUB_BOUND, STORE_I + 5_000, 0, 0),
+                   ("cut, export, pull (disk)", 4 * PUB_BOUND + PKG_B + STORE_B, STORE_I, 0, 0),
+                   ("assembly: work area and the set (disk)", 2 * STORE_B + 2 * PUB_BOUND + 0.2e9, 2 * STORE_I, 0, 0),
+                   ("guarded restore and clean installation (disk)", 2 * STORE_B + 3 * PUB_BOUND + PKG_B, 2 * STORE_I, 0, 0)]
+        pf_ok, pf = preflight_space(run, RAMROOT, est)
+        rep.facts["preflight"] = pf
+        rep.step("PREFLIGHT: allocated bytes and inodes of every phase fit the free space now (disk %.2f GB, %d inodes%s)" % (pf["disk_now"]["free_bytes"] / 1e9, pf["disk_now"]["free_inodes"],
+                 "; RAM-backed folder %.2f GB" % (pf["ram_now"]["free_bytes"] / 1e9) if pf["ram_now"] else ""), pf_ok, json.dumps([(r["phase"][:40], r["fits"]) for r in pf["phases"]]))
+        if not pf_ok:
+            return finish(rep, run, a, A, B, OFF)
         # ------------------------------------------------------------------ install the host from the package (installed tools only)
         top = unpack_package(package, hostA, rep, "host")
         opt, srv = hostA / "opt", hostA / "srv"
@@ -194,7 +354,7 @@ def main(argv=None):
         wait_for(lambda: (guard / "heartbeat").exists(), 60, 0.5)
         A.call("broadcast_run.py", ["pause", "--root", srv])
         g = A.call("broadcast_run.py", ["gate", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev])
-        A.spawn("daemon", "broadcast_run.py", ["run", "--root", srv, "--public", pub, "--deadline", str(time.time() + 80 * 60), "--max-public-gb", "1", "--guard", guard])
+        A.spawn("daemon", "broadcast_run.py", ["run", "--root", srv, "--public", pub, "--deadline", str(time.time() + (a.cut_position + 7200 if a.cut_position else 80 * 60)), "--max-public-gb", "1", "--guard", guard])
 
         def status(h=None, root=None):
             return jload((h or A).call("broadcast_run.py", ["status", "--root", root or srv], timeout=90).stdout)
@@ -227,6 +387,20 @@ def main(argv=None):
         rep.step("the host crossed a real release beyond the opening one (public latest.json names it)", bool(rel0) and bool(rel1), "%s then %s at position %s after %.0f s" % (rel0, rel1, status().get("position_now"), time.time() - t_run0))
         rep.facts["release_0"] = rel0
         rep.facts["release_1"] = rel1
+        pf = None
+        histA = run / "publication_history_original.jsonl"
+        hA = PublicationHistory(pub, histA, "original", pos_fn=lambda: status().get("position_now"))
+        hA.start()
+        if a.cut_position:
+            pfacts = plan_facts(srv, a.cut_position)
+            rep.facts["plan"] = pfacts
+            rep.step("the plan has playback behind the chosen cut position (%.0f s) and more playback and an event ahead of it" % a.cut_position, pfacts["windows_before_cut"] >= 1 and pfacts["windows_after_cut_before_next_event"] >= 1
+                     and pfacts["next_event_position"] is not None and pfacts["next_event_position"] - a.cut_position >= 300, json.dumps(pfacts))
+            wait_for(lambda: (status().get("position_now") or 0) >= a.cut_position, a.cut_position + 900, 20)
+            ids_pre = playback_ids(pub)
+            rep.step("at the cut position the public playback index is NOT empty (real entries exist) and the next event release is still ahead", len(ids_pre) >= 1 and (status().get("position_now") or 0) >= a.cut_position
+                     and public_release(pub) is not None, "%d playback entries; position %s; release %s" % (len(ids_pre), status().get("position_now"), public_release(pub)))
+            rel1 = public_release(pub)
         # the FREEZE: the operator's pause
         t_pause = time.time()
         A.call("broadcast_run.py", ["pause", "--root", srv])
@@ -235,26 +409,80 @@ def main(argv=None):
         time.sleep(3)
         p_b = status().get("position_now")
         rep.step("operator pause: the clock stands still", abs((p_b or 0) - (p_a or -9)) < 0.05, "position %s -> %s" % (p_a, p_b))
+        if a.cut_position:
+            rel1 = public_release(pub)
+            rep.facts["viewer_during_pause"] = {"clock_state": (json.loads((pub / "broadcast" / "clock.json").read_text()) if (pub / "broadcast" / "clock.json").exists() else {}).get("state")}
         pos_note = status().get("position_now") or 0.0
+        acked = []
         mark = {"v": 1, "run": RUN_LABEL, "gid": gids[0], "play": 3, "pos": round(pos_note, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
         n1, nb1 = http_json(port, "POST", "/api/notes", token, {"mark": mark, "category": "other", "text": "same-run rehearsal note 1 (before the cut)", "corrects": None})
         rep.step("owner note 1 is saved", n1 == 200 and nb1.get("result") == "saved" and nb1.get("seq") == 1, "%s %s" % (n1, nb1))
-        # ------------------------------------------------------------------ the cut, export, pull
-        cutdir = hostA / "export" / "cut1"
+        if n1 == 200 and nb1.get("result") == "saved":
+            acked.append((nb1.get("seq"), mark["id"]))
+        # ------------------------------------------------------------------ the cut, export, pull (a note may be saved while it is taken; a refused cut is kept as evidence and retried under the same pause)
         (hostA / "export").mkdir()
+        attempts, cutdir, rc, cj = [], None, None, {}
         t_cut0 = time.time()
-        rc = A.call("host_cut.py", ["cut", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev, "--package-json", hostA / "PACKAGE.json", "--baseline", hostA / "store_baseline.json", "--out", cutdir,
-                                    "--note", "same-run rehearsal cut 1"], timeout=600)
-        cj = jload(rc.stdout)
+        for attempt in range(1, 4):
+            cutdir = hostA / "export" / ("cut1" if attempt == 1 else "cut1_retry%d" % (attempt - 1))
+            holder = {}
+            timer = None
+            if a.concurrent_note and attempt == 1:
+                def post_note():
+                    mk = {"v": 1, "run": RUN_LABEL, "gid": gids[0], "play": 4, "pos": round(pos_note, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
+                    st_, bd_ = http_json(port, "POST", "/api/notes", token, {"mark": mk, "category": "other", "text": "same-run rehearsal note posted DURING the cut", "corrects": None})
+                    holder.update(status=st_, body=bd_, id=mk["id"], at=time.time())
+                timer = threading.Timer(12.0, post_note)
+                timer.start()
+            ta = time.time()
+            rc = A.call("host_cut.py", ["cut", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev, "--package-json", hostA / "PACKAGE.json", "--baseline", hostA / "store_baseline.json", "--out", cutdir,
+                                        "--note", "same-run rehearsal cut %d" % attempt], timeout=900)
+            cj = jload(rc.stdout)
+            if timer:
+                timer.join(60)
+                if holder.get("status") == 200 and holder.get("body", {}).get("result") == "saved":
+                    acked.append((holder["body"].get("seq"), holder["id"]))
+            attempts.append({"attempt": attempt, "ok": rc.returncode == 0 and cj.get("ok") is True, "seconds": round(time.time() - ta, 1), "note_saved_during": bool(holder.get("status") == 200),
+                             "reason": None if rc.returncode == 0 else json.dumps(cj.get("problems", cj))[:200]})
+            if rc.returncode == 0 and cj.get("ok") is True:
+                break
         t_cut1 = time.time()
-        rep.step("the host cut is taken under the operator's pause (installed tool)", rc.returncode == 0 and cj.get("ok") is True, json.dumps({k: cj.get(k) for k in ("ok", "problems", "freeze")})[:300])
+        rep.facts["cut_attempts"] = attempts
+        rep.step("the host cut is taken under the operator's pause (installed tool); a refusal is kept and retried quietly under the same pause", rc.returncode == 0 and cj.get("ok") is True, json.dumps(attempts)[:400])
         if rc.returncode != 0:
             return finish(rep, run, a, A, B, OFF)
         cd = json.loads((cutdir / "CUT.json").read_text())
         rep.facts["cut_1"] = {"position": cd["freeze"]["position_before"], "release": cd["state"]["public_latest_release"], "notes": cd["state"]["owner_notes"]["count"], "store_files": cd["store"]["files"],
                               "store_changed_files": cd["store"]["changed"], "cut_tar_bytes": cd["tar"]["bytes"], "seconds_copying": cd["freeze"]["seconds_copying"], "tool_wall_seconds": round(t_cut1 - t_cut0, 1)}
-        rep.step("the cut names the pause's position, the public release and the one note; the store delta is small", cd["state"]["public_latest_release"] == rel1 and cd["state"]["owner_notes"]["count"] == 1
-                 and cd["store"]["changed"] < 60 and cd["tar"]["bytes"] < 200_000_000, "changed %s of %s files; tar %s bytes" % (cd["store"]["changed"], cd["store"]["files"], cd["tar"]["bytes"]))
+        cut_notes_text = ""
+        with tarfile.open(cutdir / "cut.tar") as tf_:
+            try:
+                cut_notes_text = tf_.extractfile("store_delta/owner_control/review/notes.jsonl").read().decode()
+            except (KeyError, AttributeError):
+                pass
+        in_cut = [seq for seq, mid in acked if mid in cut_notes_text]
+        out_cut = [seq for seq, mid in acked if mid not in cut_notes_text]
+        late = cd["state"].get("owner_notes_after_capture")
+        n_cut = cd["state"]["owner_notes"]["count"]
+        rep.facts["notes_at_cut"] = {"acknowledged": [seq for seq, _ in acked], "in_the_cut": in_cut, "not_in_the_cut": out_cut, "owner_notes_after_capture": late, "cut_count": n_cut}
+        rep.step("ACKNOWLEDGED NOTES RECONCILE with the successful cut: every acknowledged note is in the cut or reported as saved after the capture; the cut holds nothing that was not acknowledged; the chain is contiguous",
+                 n_cut == len(in_cut) and in_cut == list(range(1, n_cut + 1)) and cd["state"]["owner_notes"]["contiguous"] and all(x > n_cut for x in out_cut) and (not out_cut or (late and late["last_seq"] >= max(out_cut))),
+                 json.dumps(rep.facts["notes_at_cut"]))
+        rep.step("the cut names the pause's position and the public release; the store delta is small", cd["state"]["public_latest_release"] == rel1 and cd["store"]["changed"] < 60 and cd["tar"]["bytes"] < 200_000_000,
+                 "changed %s of %s files; tar %s bytes; release %s" % (cd["store"]["changed"], cd["store"]["files"], cd["tar"]["bytes"], cd["state"]["public_latest_release"]))
+        pb_cut = playback_ids(pub)
+        rdirs_cut = release_dirs(pub)
+        rep.facts["playback_at_cut"] = {"entries": len(pb_cut)}
+        if a.cut_position:
+            rep.step("the cut holds a NONEMPTY public playback index (%d entries)" % len(pb_cut), len(pb_cut) >= 1, "")
+        # ------------------------------------------------------------------ the freeze ends as soon as the cut is on disk (the export and the pull below run with the clock running)
+        A.call("broadcast_run.py", ["resume", "--root", srv, "--guard", guard])
+        t_resume = time.time()
+        rep.facts["freeze"] = {"total_viewer_pause_seconds_pause_to_resume": round(t_resume - t_pause, 1), "attempts": len(attempts), "attempt_seconds": [x["seconds"] for x in attempts],
+                               "successful_copy_seconds": cd["freeze"]["seconds_copying"], "cut_tool_wall_seconds_all_attempts": round(t_cut1 - t_cut0, 1)}
+        pos_cut = cd["freeze"]["position_before"]
+        time.sleep(4)
+        rep.step("operator resume: the clock runs again from the cut position", (status().get("position_now") or 0) - pos_cut > 2, "cut %.2f now %s" % (pos_cut, status().get("position_now")))
         etoken = run / "export.token"
         etoken.write_text(secrets.token_hex(32) + "\n")
         os.chmod(etoken, 0o600)
@@ -291,30 +519,44 @@ def main(argv=None):
         rep.step("INTERRUPTED PULL (the connection drops mid-file): the pull fails, CURRENT still names the last good generation, which is untouched, and the failed one is kept aside as .staging or .rejected",
                  fp.returncode != 0 and cur2 == cur and HC.verify(str(gen1 / "cut1"), str(base / "PACKAGE.json"))["ok"] and any(g.endswith((".staging", ".rejected")) for g in gens), "exit %s; CURRENT %s; %s" % (fp.returncode, cur2 == cur, gens))
         A.stop("export")
-        # ------------------------------------------------------------------ the freeze ends
-        A.call("broadcast_run.py", ["resume", "--root", srv, "--guard", guard])
-        t_resume = time.time()
-        rep.facts["freeze"] = {"pause_to_resume_seconds": round(t_resume - t_pause, 1), "cut_tool_seconds": round(t_cut1 - t_cut0, 1), "pull_seconds": round(t_pull1 - t_pull0, 1)}
-        pos_cut = cd["freeze"]["position_before"]
-        time.sleep(4)
-        rep.step("operator resume: the clock runs again from the cut position", (status().get("position_now") or 0) - pos_cut > 2, "cut %.2f now %s" % (pos_cut, status().get("position_now")))
-        # ------------------------------------------------------------------ advance: the next real release, note 2
-        rel2 = wait_for(lambda: (lambda r: r if r and r != rel1 else None)(public_release(pub)), 12 * 60, 3)
+        rep.facts["freeze"].update({"pull_seconds_after_resume": round(t_pull1 - t_pull0, 1)})
+        # ------------------------------------------------------------------ a distinct post-cut note (lost with the host: the rollback stays observable), then the next real release
+        mark2 = {"v": 1, "run": RUN_LABEL, "gid": gids[1] if len(gids) > 1 else gids[0], "play": 2, "pos": round(status().get("position_now") or 0.0, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
+        want_seq = len(read_notes(srv)) + 1
+        n2, nb2 = http_json(port, "POST", "/api/notes", token, {"mark": mark2, "category": "other", "text": "same-run rehearsal POST-CUT note (taken after the cut; lost with the host)", "corrects": None})
+        rep.step("a distinct post-cut owner note is saved after the resume (it will be lost with the host: the rollback)", n2 == 200 and nb2.get("result") == "saved" and nb2.get("seq") == want_seq, "%s %s" % (n2, nb2))
+        post_seq = nb2.get("seq")
+        wait_next = (pfacts["next_event_position"] - a.cut_position + 900) if a.cut_position else 12 * 60
+        rel2 = wait_for(lambda: (lambda r: r if r and r != rel1 else None)(public_release(pub)), wait_next, 5)
         rep.step("the host crossed the NEXT real release after the cut", bool(rel2), "%s at position %s" % (rel2, status().get("position_now")))
         rep.facts["release_2"] = rel2
-        mark2 = {"v": 1, "run": RUN_LABEL, "gid": gids[1] if len(gids) > 1 else gids[0], "play": 2, "pos": round(status().get("position_now") or 0.0, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
-        n2, nb2 = http_json(port, "POST", "/api/notes", token, {"mark": mark2, "category": "other", "text": "same-run rehearsal note 2 (after the cut, lost with the host)", "corrects": None})
-        rep.step("owner note 2 is saved after the cut (it will be lost with the host: the rollback)", n2 == 200 and nb2.get("result") == "saved" and nb2.get("seq") == 2, "%s %s" % (n2, nb2))
+        if a.cut_position:
+            wait_for(lambda: (status().get("position_now") or 0) >= pfacts["next_event_position"] + a.settle_after, 900, 10)
         time.sleep(3)
-        # the reference: what the host held at the moment it is lost (digests and names only)
+        # the reference: what the host held at the moment it is lost (digests, names and counts only), saved OUTSIDE every recovery input
         st_loss = status()
         pos_loss = st_loss.get("position_now")
-        ref = {"position": pos_loss, "release_latest": public_release(pub), "release_dirs": release_dirs(pub), "notes": [n["seq"] for n in read_notes(srv)]}
+        hA.stop()
+        time.sleep(1.5)
+        ids_loss = playback_ids(pub)
+        ref = {"position": pos_loss, "release_latest": public_release(pub), "release_dirs": release_dirs(pub), "notes": [n["seq"] for n in read_notes(srv)], "playback_ids": ids_loss, "playback_count": len(ids_loss),
+               "playback_ids_at_cut": pb_cut, "notes_in_cut": n_cut, "post_cut_note_seq": post_seq, "release_dirs_at_cut": rdirs_cut, "kind": "same-host continuation control"}
         rdirs = [d for d in ref["release_dirs"] if rel2 in d]
         ref["release_2_digest"] = tree_digest(str(pub / rdirs[0]))[0] if rdirs else None
         ref["public_files_digest"], ref["public_files"] = tree_digest(str(pub), skip=("broadcast/status.json",))
+        ref["playback_digest"], ref["playback_files"] = tree_digest(str(pub / "playback")) if (pub / "playback").exists() else (None, 0)
+        ref["immutable_digests"] = {d: tree_digest(str(pub / d))[0] for d in ref["release_dirs"]}
         (run / "reference_of_the_lost_host.json").write_text(json.dumps(ref, indent=1, sort_keys=True))
-        rep.facts["rollback"] = {"position_cut": pos_cut, "position_at_loss": pos_loss, "seconds_of_broadcast_lost": round((pos_loss or 0) - pos_cut, 1), "releases_lost": 1, "notes_lost": 1}
+        histA_recs = history_facts(histA)
+        pubprob = publication_problems(histA_recs)
+        rep.facts["original_publication_history"] = {"records": len(histA_recs), "problems": pubprob, "releases_on_air": [r["release"] for r in histA_recs if r["release"]][-6:]}
+        rep.step("the ORIGINAL's own publication history is clean (each release on air once, each playback id once, no entry disappears)", not pubprob, json.dumps(pubprob)[:200])
+        if a.cut_position:
+            new_after_cut = [g for g in ids_loss if g not in pb_cut]
+            rep.step("the original published ADDITIONAL playback entries after the cut and passed the next event release (so the restored host has something exact to reproduce)", len(pb_cut) >= 1 and len(new_after_cut) >= 1 and rel2 != rel1,
+                     "%d at the cut, %d at the loss, %d new; release %s -> %s" % (len(pb_cut), len(ids_loss), len(new_after_cut), rel1, rel2))
+        rep.facts["rollback"] = {"position_cut": pos_cut, "position_at_loss": pos_loss, "seconds_of_broadcast_lost": round((pos_loss or 0) - pos_cut, 1), "releases_lost": len(set(ref["release_dirs"]) - set(rdirs_cut)),
+                                 "notes_lost": len(ref["notes"]) - n_cut, "playback_entries_lost": len(ids_loss) - len(pb_cut)}
         # ------------------------------------------------------------------ the host is lost
         evid = run / "evidence_of_host_A"
         evid.mkdir()
@@ -329,9 +571,10 @@ def main(argv=None):
         rep.step("THE HOST IS LOST: its processes are killed and its folder removed (a reference of what it held is kept: names and digests)", not hostA.exists(), "position at loss %s" % pos_loss)
         # ------------------------------------------------------------------ refusals on copies of the cut (the last good copy and the set stay intact)
         offpkg = ROOT / "tools" / "cut_assemble.py"
+        workroot = RAMROOT or off                                # the assembly's work area (a rebuilt store): RAM-backed when disk is tight
 
         def assemble(cutpath, name, expect_ok=False):
-            p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(cutpath), "--work", str(off / ("work_" + name)),
+            p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(cutpath), "--work", str(workroot / ("work_" + name)),
                                 "--out", str(off / ("set_" + name))], capture_output=True, text=True, cwd=str(ROOT), timeout=1800)
             return p.returncode, jload(p.stdout), (off / ("set_" + name))
         good_cut = gen1 / "cut1"
@@ -383,8 +626,9 @@ def main(argv=None):
             if name == "no_cut_json":
                 os.unlink(d / "CUT.json")
             rc_, jj, setp = assemble(d, name)
-            rep.step("REFUSED (%s): %s" % (name, expect), rc_ != 0 and expect in json.dumps(jj) and not setp.exists() and not Path(str(setp) + ".partial").exists() and not (off / ("work_" + name)).exists(),
+            rep.step("REFUSED (%s): %s" % (name, expect), rc_ != 0 and expect in json.dumps(jj) and not setp.exists() and not Path(str(setp) + ".partial").exists() and not (workroot / ("work_" + name)).exists(),
                      (json.dumps(jj.get("problems", jj))[:240]))
+            shutil.rmtree(d)                                        # this run's own copy of the cut, made above; one variant on disk at a time
         # a baseline that is not this package's
         wrong_pkg = variants / "wrong_package.tar"
         shutil.copyfile(package, wrong_pkg)
@@ -393,23 +637,41 @@ def main(argv=None):
             b0 = f.read(1)
             f.seek(100_000)
             f.write(bytes([b0[0] ^ 0xFF]))
-        p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(wrong_pkg), "--cut", str(good_cut), "--work", str(off / "work_wp"), "--out", str(off / "set_wp")],
+        p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(wrong_pkg), "--cut", str(good_cut), "--work", str(workroot / "work_wp"), "--out", str(off / "set_wp")],
                            capture_output=True, text=True, cwd=str(ROOT))
         os.unlink(wrong_pkg)
         rep.step("REFUSED (a package file that is not the baseline's)", p.returncode != 0 and "digest differs" in p.stdout and not (off / "set_wp").exists(), p.stdout[-200:])
         # ------------------------------------------------------------------ the real assembly: normal pre-flight, deep verification
         t_as0 = time.time()
-        p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(good_cut), "--work", str(off / "work"), "--out", str(off / "set")],
-                           capture_output=True, text=True, cwd=str(ROOT), timeout=3600)
+        strace_log = run / "assembly_opens.strace"
+        tracer = ["strace", "-f", "-qq", "-e", "trace=openat,open,execve", "-o", str(strace_log)] if shutil.which("strace") else []
+        p = subprocess.run(tracer + [sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(good_cut), "--work", str(workroot / "work"), "--out", str(off / "set")],
+                           capture_output=True, text=True, cwd=str(ROOT), timeout=7200)
         aj = jload(p.stdout)
-        rep.facts["assembly"] = {"seconds": round(time.time() - t_as0, 1), "preflight_run": (aj.get("create") or {}).get("preflight_run"), "store": aj.get("store"), "deep_verify": aj.get("deep_verify")}
+        rep.facts["assembly"] = {"seconds": round(time.time() - t_as0, 1), "traced": bool(tracer), "preflight_run": (aj.get("create") or {}).get("preflight_run"), "store": aj.get("store"), "deep_verify": aj.get("deep_verify")}
         rep.step("the set is assembled from the retained baseline and the pulled cut ALONE: store rebuilt to the host's exact manifest, normal pre-flight, create, deep verification", p.returncode == 0 and aj.get("ok") is True
                  and aj.get("deep_verify") is True and (aj.get("create") or {}).get("preflight_run") is True, (json.dumps(aj)[:300] if p.returncode == 0 else json.dumps(aj.get("problems", p.stderr))[:500]))
         if p.returncode != 0:
             return finish(rep, run, a, A, B, OFF)
+        if tracer:
+            aud = audit_opens(strace_log, {"watch": [run, RAMROOT] if RAMROOT else [run], "ok": [off, package, base, workroot, strace_log]},
+                              [str(hostA), str(run / "reference_of_the_lost_host.json"), str(run / "publication_history_original.jsonl"), str(run / "evidence_of_host_A"), str(run / "export.token"), str(RAMROOT / "hostA") if RAMROOT else str(hostA)])
+            rep.facts["assembly_opened_files_audit"] = aud
+            rep.step("OPENED-FILE AUDIT of the assembly (strace, every process): it opened nothing of the lost host, nothing of the reference or the history, and nothing inside this run or the RAM folder except its own inputs, work area and output",
+                     aud["forbidden_count"] == 0 and aud["unexpected_count"] == 0 and aud["distinct_paths_opened"] > 1000, json.dumps(aud)[:400])
+            strace_log.unlink()                                      # large; the audit result is in the report
         sset = off / "set"
-        sums0 = HC.sha_file(str(sset / "RECOVERY_SET.json"))
-        rep.step("a refused assembly never touched the good set (its descriptor is unchanged and it still verifies)", HC.sha_file(str(sset / "RECOVERY_SET.json")) == sums0 and subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "verify", str(sset)], capture_output=True).returncode == 0)
+        set_before = tree_digest(str(sset))
+        mixed = variant("mixed_league_again", mutate_json=lambda c: c["run"].update(league_id="0" * 32))
+        pr1 = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(mixed), "--work", str(workroot / "work_again1"), "--out", str(sset)],
+                             capture_output=True, text=True, cwd=str(ROOT))
+        pr2 = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(package), "--cut", str(good_cut), "--work", str(workroot / "work_again2"), "--out", str(sset)],
+                             capture_output=True, text=True, cwd=str(ROOT))
+        shutil.rmtree(mixed)
+        set_after = tree_digest(str(sset))
+        rep.step("NO OVERWRITE, set already exists: a refused assembly (mixed run) and a good one aimed at the existing set are both refused and the set's whole tree (every byte) is unchanged",
+                 pr1.returncode != 0 and pr2.returncode != 0 and set_before == set_after and not (workroot / "work_again1").exists() and not (workroot / "work_again2").exists(), "%s files; refusals exit %s, %s" % (set_after[1], pr1.returncode, pr2.returncode))
+        rep.step("the existing set still verifies (deep)", subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "verify", str(sset), "--deep"], capture_output=True).returncode == 0)
         B = phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss, gids)
         rep.facts["wall_seconds"] = round(time.time() - t_wall)
     finally:
@@ -419,6 +681,8 @@ def main(argv=None):
                     h.stop_all()
             except Exception:  # noqa: BLE001
                 pass
+        if RAMROOT and (RAMROOT / "MANIFEST.txt").exists() and "tools/same_run_recovery.py" in (RAMROOT / "MANIFEST.txt").read_text():
+            shutil.rmtree(RAMROOT, ignore_errors=True)          # the RAM-backed folder this run made (its evidence was copied into RUN first)
     return finish(rep, run, a, A, B, OFF)
 
 
@@ -429,14 +693,19 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         # ------------------------------------------------------------------ guarded restore and the CLEAN installation
         guard2 = run / "hostB_guard"
         guard2.mkdir(mode=0o700)
-        dest = off / "restored"
+        dest = (RAMROOT or off) / "restored"
+        t_gr0 = time.time()
         gr = subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/guarded_restore.py"), "restore", "--set", str(sset), "--dest", str(dest), "--guard", str(guard2), "--review-reason",
-                             "same-run rehearsal: disposable set reviewed"], capture_output=True, text=True, cwd=str(ROOT), timeout=1800)
+                             "same-run rehearsal: disposable set reviewed", "--host-only"] + (["--allow-ram"] if RAMROOT else []), capture_output=True, text=True, cwd=str(ROOT), timeout=3600)
         gj = jload(gr.stdout)
-        rep.step("guarded restore: verified, restored PAUSED, bound to the new monitor folder", gr.returncode == 0 and gj.get("ok") is True and (dest / "root" / "store" / "PAUSE").exists(), json.dumps(gj)[:200] + gr.stderr[-100:])
+        rep.facts["guarded_restore_seconds"] = round(time.time() - t_gr0, 1)
+        rec_ = json.loads((dest / "RESTORE_RECORD.json").read_text()) if (dest / "RESTORE_RECORD.json").exists() else {}
+        rep.step("guarded HOST-ONLY restore: deep-verified (league backup checked), restored PAUSED, bound to the new monitor folder, review reason recorded, and NO league written", gr.returncode == 0 and gj.get("ok") is True
+                 and (dest / "root" / "store" / "PAUSE").exists() and not (dest / "root" / "league").exists() and rec_.get("host_only") is True and rec_.get("deep_verified") is True and bool(rec_.get("review_reason")),
+                 json.dumps(gj)[:200] + gr.stderr[-100:])
         if gr.returncode != 0:
             return B
-        hostB = run / "hostB"
+        hostB = (RAMROOT or run) / "hostB"
         hostB.mkdir()
         topB = unpack_package(package, hostB, rep, "clean installation")
         repoB = hostB / "opt" / "repo"
@@ -456,7 +725,7 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         B.spawn("monitor", "rehearsal_check.py", ["watch", "--root", srvB, "--public", pubB, "--guard", guard2, "--log", hostB / "watch.jsonl", "--evidence", evB, "--every", "3", "--full-every", "6", "--min-free-gb", "0.2"])
         wait_for(lambda: (guard2 / "heartbeat").exists(), 60, 0.5)
         gB = B.call("broadcast_run.py", ["gate", "--root", srvB, "--public", pubB, "--guard", guard2, "--evidence", evB])
-        B.spawn("daemon", "broadcast_run.py", ["run", "--root", srvB, "--public", pubB, "--deadline", str(time.time() + 80 * 60), "--max-public-gb", "1", "--guard", guard2, "--rebind-reason",
+        B.spawn("daemon", "broadcast_run.py", ["run", "--root", srvB, "--public", pubB, "--deadline", str(time.time() + 3 * 3600), "--max-public-gb", "1", "--guard", guard2, "--rebind-reason",
                                                "same-run rehearsal: the restored store was moved to the clean installation (league stays off-host); reviewed"])
         stB = wait_for(lambda: (lambda s: s if s.get("clock") else None)(status(B, srvB)), 90)
         time.sleep(5)
@@ -468,8 +737,13 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         posB = stB2.get("position_now")
         rep.step("position reconciled: the restored clock stands at the cut's position, not at the lost host's", abs(posB - pos_cut) < 1.5 and pos_loss - posB > 20, "cut %.2f restored %.2f lost host had %.2f" % (pos_cut, posB, pos_loss))
         rep.step("public releases reconciled: the restored public folder is at release 1 and has no trace of release 2", public_release(pubB) == rel1 and not [d for d in release_dirs(pubB) if rel2 in d], "%s; dirs %s" % (public_release(pubB), release_dirs(pubB)[-2:]))
+        n_cut = ref.get("notes_in_cut", 1)
+        pb_cut = ref.get("playback_ids_at_cut", [])
+        rep.step("playback reconciled: the restored public folder holds exactly the playback entries of the cut (nonempty when the original's were) and none of the later ones", playback_ids(pubB) == pb_cut and (len(pb_cut) >= 1 or not ref.get("playback_ids")), "%d entries; the original later had %d" % (len(playback_ids(pubB)), len(ref.get("playback_ids", []))))
+        if ref.get("release_dirs_at_cut"):
+            rep.step("release directories reconciled: exactly those the original had at the cut", release_dirs(pubB) == ref["release_dirs_at_cut"], "%d directories" % len(release_dirs(pubB)))
         nb = read_notes(srvB)
-        rep.step("note chain reconciled: note 1 is there, contiguous, byte-identical to the cut's; note 2 (taken after the cut) is gone", [n["seq"] for n in nb] == [1] and HC.notes_facts(str(srvB / "store")) == cd["state"]["owner_notes"], "%s" % [n["seq"] for n in nb])
+        rep.step("note chain reconciled: the notes of the cut are there, contiguous, byte-identical to the cut's; the post-cut note (taken after the cut) is gone", [n["seq"] for n in nb] == list(range(1, n_cut + 1)) and HC.notes_facts(str(srvB / "store")) == cd["state"]["owner_notes"], "%s" % [n["seq"] for n in nb])
         trip = (guard2 / "TRIPPED").exists()
         rep.step("guard reconciled: the new monitor folder is the restored run's own (heartbeat, run marker opened by the gate, no latch carried over); the host's guard state is not inherited", (guard2 / "heartbeat").exists() and not trip and not cd["state"]["guard_tripped"], "latch at cut: %s" % cd["state"]["guard_tripped"])
         # ------------------------------------------------------------------ authorized resume: the next release exactly once
@@ -484,25 +758,61 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         s_, body_ = http_json(portB, "GET", "/api/status", tokenB)
         s403, _ = http_json(portB, "POST", "/api/resume", tokenB, {"after_seq": body_.get("seq")})
         rep.step("the owner page cannot lift the restored (operator) pause", s403 == 403, s403)
+        histB = run / "publication_history_restored.jsonl"
+        hB = PublicationHistory(pubB, histB, "restored", pos_fn=lambda: status(B, srvB).get("position_now"))
+        hB.start()
+        time.sleep(2)
         B.call("broadcast_run.py", ["resume", "--root", srvB, "--guard", guard2])
         t_res = time.time()
-        got2 = wait_for(lambda: (lambda r: r if r and r != rel1 else None)(public_release(pubB)), 10 * 60, 3)
+        got2 = wait_for(lambda: (lambda r: r if r and r != rel1 else None)(public_release(pubB)), int(pos_loss - pos_cut) + 900, 3)
         rep.step("AUTHORIZED RESUME: the next release is published, and it is the release the lost host published", got2 == rel2, "%s vs lost host %s after %.0f s" % (got2, rel2, time.time() - t_res))
-        time.sleep(20)
+        wait_for(lambda: (status(B, srvB).get("position_now") or 0) >= pos_loss - 1.0, 900, 10)        # to the position the original had when it was lost
+        time.sleep(3)
+        rep.facts["restored_catch_up_seconds"] = round(time.time() - t_res, 1)
+        hB.stop()
+        time.sleep(1.5)
         dirsB = [d for d in release_dirs(pubB) if rel2 in d]
-        rep.step("published EXACTLY ONCE: one directory for that release, latest.json names it, and its tree is byte-identical to the lost host's", len(dirsB) == 1 and public_release(pubB) == rel2 and tree_digest(str(pubB / dirsB[0]))[0] == ref["release_2_digest"], "%s; digest equal: %s" % (dirsB, tree_digest(str(pubB / dirsB[0]))[0] == ref["release_2_digest"] if dirsB else None))
-        pl_idx = json.loads((pubB / "playback" / "index.json").read_text()).get("games", []) if (pubB / "playback" / "index.json").exists() else []
-        gids_idx = [g["gid"] for g in pl_idx]
-        rep.step("no duplicate entries in the public playback index after the resume", len(gids_idx) == len(set(gids_idx)), "%d entries" % len(gids_idx))
+        d_eq = bool(dirsB) and tree_digest(str(pubB / dirsB[0]))[0] == ref["release_2_digest"]
+        rep.step("the next release is on air once, its directory is unique, latest.json names it, and its tree is byte-identical to the original's", len(dirsB) == 1 and public_release(pubB) == rel2 and d_eq, "%s; digest equal: %s" % (dirsB, d_eq))
+        # same-host continuation control: the original's own record at matching positions, plus independent checks against the package's build record
+        ids_B = playback_ids(pubB)
+        ids_ref = ref.get("playback_ids", [])
+        rep.step("PLAYBACK ids and count equal the original's at the matching position (same-host continuation control)", ids_B == ids_ref and len(ids_ref) >= 1, "%d entries (original %d)" % (len(ids_B), len(ids_ref)))
+        pd_B = tree_digest(str(pubB / "playback"))[0] if (pubB / "playback").exists() else None
+        rep.step("the playback folder is byte-identical to the original's (entries and replay files)", pd_B is not None and pd_B == ref.get("playback_digest"), "")
+        imm_B = {d: tree_digest(str(pubB / d))[0] for d in release_dirs(pubB)}
+        rep.step("every release directory is byte-identical to the original's, and the set of directories is the same", imm_B == ref.get("immutable_digests"), "%d directories" % len(imm_B))
+        bld = json.loads((srvB / "store" / "builds.json").read_text())
+        idx_B = {g["gid"]: g for g in json.loads((pubB / "playback" / "index.json").read_text()).get("games", [])}
+        rel_ok = all(bld["events"][str(int(d.split("/")[-1][1:6]))]["release"] == d.split("/")[-1] for d in release_dirs(pubB) if d.startswith("releases/") and str(int(d.split("/")[-1][1:6])) in bld["events"])
+        ent_ok = all(bld["games"].get(g, {}).get("entry") == e for g, e in idx_B.items())
+        rep.step("INDEPENDENT CHECK against the package's build record (not the original): every playback entry equals the entry the build recorded for that game, and every release directory carries the name the build recorded", rel_ok and ent_ok and bool(idx_B),
+                 "%d entries equal: %s; releases equal: %s" % (len(idx_B), ent_ok, rel_ok))
+        histB_recs = history_facts(histB)
+        histA_recs = history_facts(run / "publication_history_original.jsonl")
+        probB = publication_problems(histB_recs)
+        rep.facts["restored_publication_history"] = {"records": len(histB_recs), "problems": probB}
+        newA = [g for g in new_ids_in_order(histA_recs) if g not in pb_cut]
+        newB = [g for g in new_ids_in_order(histB_recs) if g not in pb_cut]
+        relsA = [r["release"] for r in histA_recs if r["release"]]
+        relsB = [r["release"] for r in histB_recs if r["release"]]
+        rep.step("PUBLICATION HISTORY of the restored host: every release on air once, every playback id once and never withdrawn, each release directory created once; the new entries and releases after the cut are exactly the original's, in the same order",
+                 not probB and newA == newB and len(newB) == len(set(newB)) and [r for i, r in enumerate(relsB) if i == 0 or relsB[i - 1] != r][-len(relsA[len(relsA) - 3:]):] == [r for i, r in enumerate(relsA) if i == 0 or relsA[i - 1] != r][-len(relsA[len(relsA) - 3:]):],
+                 "%d new entries; problems %s" % (len(newB), probB[:3]))
         B.call("broadcast_run.py", ["pause", "--root", srvB])
         time.sleep(3)
         gids = [gm["gid"] for w in json.loads((pubB / "broadcast" / "schedule.json").read_text()).get("windows", []) for gm in w["games"]]
         mark3 = {"v": 1, "run": RUN_LABEL, "gid": gids[0], "play": 1, "pos": round(status(B, srvB).get("position_now") or 0.0, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
         n3, nb3 = http_json(portB, "POST", "/api/notes", tokenB, {"mark": mark3, "category": "other", "text": "same-run rehearsal note 3 (after the restore)", "corrects": None})
-        rep.step("a new note continues the restored chain (sequence 2, contiguous)", n3 == 200 and nb3.get("seq") == 2 and HC.notes_facts(str(srvB / "store"))["contiguous"], "%s %s" % (n3, nb3))
+        rep.step("a new note continues the restored chain (sequence %d, contiguous), distinct from the lost post-cut note's id" % (n_cut + 1), n3 == 200 and nb3.get("seq") == n_cut + 1 and HC.notes_facts(str(srvB / "store"))["contiguous"], "%s %s" % (n3, nb3))
         wl = [json.loads(l) for l in (hostB / "watch.jsonl").read_text().splitlines() if l.strip().startswith("{")]
         viol = sorted({w["violation"] for w in wl if "violation" in w})
         rep.step("the new monitor ran throughout with heartbeats and no violation", sum(1 for w in wl if "heartbeat" in w) >= 3 and not viol, "violations %s" % viol)
+        evB2 = run / "evidence_of_host_B"
+        evB2.mkdir(exist_ok=True)
+        for name in ("watch.jsonl", "owner.log", "daemon.log", "monitor.log"):
+            if (hostB / name).exists():
+                shutil.copyfile(hostB / name, evB2 / name)
         B.stop_all()
 
     finally:
