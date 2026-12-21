@@ -392,7 +392,7 @@ def main(argv=None):
         hA = PublicationHistory(pub, histA, "original", pos_fn=lambda: status().get("position_now"))
         hA.start()
         if a.cut_position:
-            pfacts = plan_facts(srv, a.cut_position)
+            pfacts = plan_facts(srv / "store", a.cut_position)
             rep.facts["plan"] = pfacts
             rep.step("the plan has playback behind the chosen cut position (%.0f s) and more playback and an event ahead of it" % a.cut_position, pfacts["windows_before_cut"] >= 1 and pfacts["windows_after_cut_before_next_event"] >= 1
                      and pfacts["next_event_position"] is not None and pfacts["next_event_position"] - a.cut_position >= 300, json.dumps(pfacts))
