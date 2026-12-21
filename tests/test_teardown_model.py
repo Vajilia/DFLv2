@@ -88,7 +88,7 @@ class FakeProvider:
 
 
 def plan(**kw):
-    return T.Plan(DEADLINE, hourly_cost=0.05, project='proj', resources={('proj', 'server', 's1'), ('proj', 'primary_ip', 'ip1'), ('proj', 'volume', 'vol1')}, **kw)
+    return T.Plan(DEADLINE, hourly_cost=0.05, project='proj', resources={('proj', 'server', 's1'), ('proj', 'primary_ip', 'ip1'), ('proj', 'volume', 'vol1')}, **dict({'source': ('proj', 'server', 's1')}, **kw))
 
 
 def run(p, st, host, prov, times):
@@ -384,6 +384,51 @@ class Teardown(unittest.TestCase):
         before = len(prov.delete_calls)
         run(p, st, host, prov, [DEADLINE + 2 * H])
         self.assertEqual(len(prov.delete_calls), before, 'no retry without the confirmed independent copy')
+
+    def test_a_surviving_source_host_needs_a_fresh_freeze_and_an_unchanged_source_on_retry_too(self):
+        p, st, host, prov = self._verified_and_quiet()
+        # the volume (recorded in the plan) was removed earlier by something else; the server and the address survive
+        st.partial_teardown = True                                                  # the old flag alone must not authorize anything
+        host.restart()                                                              # the surviving server restarts and accepts another note
+        host.late_write('notes.jsonl', b'one\na note saved after the volume went\n')
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [], 'the source survives: it is frozen and compared again before anything is deleted')
+        self.assertFalse(st.verified_final)
+        run(p, st, host, prov, [DEADLINE + H, DEADLINE + 2 * H])
+        self.assertIn(T.sha(b'one\na note saved after the volume went\n'), st.store.manifest().values(), 'the late note reached the independent copy before the deletion')
+        self.assertEqual(prov.delete_calls[0], ('proj', 'server', 's1'), 'the source host is deleted first')
+
+    def test_unknown_state_holds_and_a_plan_without_a_named_source_never_bypasses_the_check(self):
+        p, st, host, prov = self._verified_and_quiet()
+        prov.undeletable = {'ip1'}
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual([r['id'] for r in prov.list()], ['ip1'])
+        host.unreachable = True
+        prov.undeletable = set()
+        def boom():
+            raise OSError('provider listing failed')
+        good, prov.list = prov.list, boom
+        self.assertFalse(T.source_removed(p, prov), 'a failed listing is not a confirmation')
+        prov.list = good
+        self.assertTrue(T.source_removed(p, prov))
+        self.assertFalse(T.source_removed(plan(source=None), prov), 'no source named: never a confirmation')
+        p2 = plan(source=None)
+        st2, host2, prov2 = T.State(FakeStore()), FakeHost(), FakeProvider()
+        run(p2, st2, host2, prov2, [0, p2.quiesce_at, p2.quiesce_at + H])
+        prov2.undeletable = {'ip1'}
+        run(p2, st2, host2, prov2, [DEADLINE])
+        host2.unreachable = True
+        prov2.undeletable = set()
+        before = len(prov2.delete_calls)
+        run(p2, st2, host2, prov2, [DEADLINE + H])
+        self.assertEqual(len(prov2.delete_calls), before, 'without a named source there is no bypass')
+
+    def test_attached_resources_are_not_touched_while_the_source_host_is_still_there(self):
+        p, st, host, prov = self._verified_and_quiet()
+        prov.undeletable = {'s1'}
+        run(p, st, host, prov, [DEADLINE])
+        self.assertEqual(prov.delete_calls, [('proj', 'server', 's1')], 'the server was tried first and refused; the address was not deleted')
+        self.assertTrue(any('source host is still present' in a[1] for a in st.alerts), st.alerts)
 
     def test_a_first_deletion_is_not_the_same_as_a_retry(self):
         p, st, host, prov = self._verified_and_quiet()

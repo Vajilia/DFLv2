@@ -23,9 +23,10 @@ def sha(b):
 
 
 class Plan:
-    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR, resources=None, project=None):
+    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR, resources=None, project=None, source=None):
         self.deadline, self.quiesce_lead, self.export_every, self.hourly_cost, self.watchdog_stale = deadline, quiesce_lead, export_every, hourly_cost, watchdog_stale
         self.project = project
+        self.source = source              # the (project, kind, id) of the SOURCE HOST itself (one of the recorded resources); the source check is bypassed only when it is positively absent from a successful listing
         self.resources = set(resources) if resources else set()   # (project, kind, id) triples recorded when the disposable resources were created: the ONLY things this job may delete
         self.max_recovery_age = max_recovery_age   # the oldest verified off-host recovery point the owner accepts
         self.emergency = emergency        # None, or {"hard_deadline", "recovery_point", "possible_loss", "extra_cost", "approved_by_owner": True}
@@ -132,6 +133,16 @@ def source_unchanged(st, host):
     return True, ""
 
 
+def source_removed(plan, provider):
+    """True only on POSITIVE confirmation that the specific source host is gone: the plan names it, the listing succeeds, and it is not in it. No source named, a failed listing, or a source still listed is NOT confirmation (unknown holds)."""
+    if plan.source is None:
+        return False
+    try:
+        return plan.source not in {key(r) for r in provider.list()}
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def delete_all(st, provider, plan, now):
     """Delete ONLY resources whose (project, kind, id) was recorded; the project must also be the plan's. -> True (project empty), "unexpected" (recorded ones gone, something else remains and
     is kept), False (a recorded one remains). Sets st.partial_teardown when some recorded resource is confirmed gone while another remains."""
@@ -139,7 +150,11 @@ def delete_all(st, provider, plan, now):
         alert(st, now, "no recorded resources or project in the plan: nothing may be deleted")
         return False
     before = [r for r in provider.list() if key(r) in plan.resources and r.get("project") == plan.project]
+    before.sort(key=lambda r: key(r) != plan.source)                 # the source host FIRST, then the cleanup of what hangs off it
     for r in before:
+        if key(r) != plan.source and plan.source is not None and not source_removed(plan, provider):
+            alert(st, now, "the source host is still present: its attached resources are not touched until it is confirmed gone")
+            break
         try:
             provider.delete(r["project"], r["kind"], r["id"])
         except Exception as e:  # noqa: BLE001
@@ -205,7 +220,7 @@ def step(plan, st, host, provider, now):
             st.verified_final = False
             alert(st, now, "not deleting: the independent copy cannot be confirmed (%s); the server stays up and the final copy is pulled and verified again" % why)
             return st
-        if not st.partial_teardown:                                 # a FIRST deletion needs the frozen, unchanged source; a retry after a confirmed partial teardown (host maybe gone) needs only the copy and the recorded targets
+        if not source_removed(plan, provider):                      # while the source host exists (a first deletion, or a retry with the server still alive) it must be frozen and unchanged; only a POSITIVELY confirmed removal of that specific host (with the verified independent generation still confirmed above) skips this
             ok, why = source_unchanged(st, host)
             if not ok:
                 st.verified_final, st.quiesced_at = False, None     # keep the source; freeze again, pull the new final delta, verify again
