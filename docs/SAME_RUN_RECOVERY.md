@@ -44,6 +44,14 @@ Same-host continuation control (the original keeps running after the cut; the re
 * Space (observed minimum free): disk 0.83 GB, RAM-backed folder 5.8 GB. Rechecks with actual sizes before the cut, the assembly and the restore all passed.
 * The failed step: the release-order clause of the publication-history step compared the last N releases of the restored host (2, it started at the cut release) with the last N of the original (3). The histories agree (original from the cut release on = restored); the predicate is fixed; the run was not repeated and the failure stays in its report.json.
 
+## 5c. Proposed cut policy for a review season (pending Jeph; nothing here is a bound)
+
+* Cuts are taken at natural breaks of the plan or at owner-chosen pauses, announced to viewers as a short break. No recurring or automatic freezes.
+* Record who paused and who may resume (the operator's pause is the freeze; the owner page cannot lift it); the cut's resume is the same person's or role's authority.
+* Report separately: ROLLBACK (broadcast progress lost since the latest independently recoverable cut: in rehearsal 3 the loss happened 509.9 s after the cut and cost one release, 20 playback entries and one note), DETECTION time (how long before anyone knows) and RESTORATION time (assembly, restore and catch-up). The 510 s is what that run lost, not a bound.
+* Owner notes saved after the last cut are lost with the host, including notes saved while the broadcast is paused (the owner page works during a pause): tell the owner when the last cut was taken.
+* The release-order check is anchored to the cut release recorded by the cut and to the next release read from the package's plan and build record (the release of each block's last event; multi-event blocks publish one release). Histories are polled about once per second: only observed transitions are known, not writes between polls.
+
 ## 6. Not shown
 
 Real host, systemd units, a real access layer, real network, Python older than 3.13; the freeze time scales with the number of store files (hashed twice); the disk needed off-host is about twice the store (rebuilt store + set) plus the restored copy.
