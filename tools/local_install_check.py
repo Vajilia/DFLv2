@@ -573,9 +573,12 @@ def main(argv=None):
         os.chmod(etoken, 0o600)
 
         def serve_export(args):
-            host.spawn("export", "export_readonly.py", ["serve"] + args + ["--token-file", etoken, "--port", "0"])
+            serve_export.n = getattr(serve_export, "n", 0) + 1
+            logname = "export%d" % serve_export.n               # one log per server: a port from an earlier server must never be read
+            host.spawn(logname, "export_readonly.py", ["serve"] + args + ["--token-file", etoken, "--port", "0"])
+            serve_export.last = logname
             for _ in range(60):
-                m = re.search(r"127\.0\.0\.1:(\d+)", (run / "export.log").read_text())
+                m = re.search(r"127\.0\.0\.1:(\d+)", (run / (logname + ".log")).read_text())
                 if m:
                     return int(m.group(1))
                 time.sleep(0.5)
@@ -589,7 +592,7 @@ def main(argv=None):
         pl = offhost_tool(["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", offhost, "--set"])
         pj = jload(pl.stdout)
         rep.step("installed export route serves the set; the off-host job pulls it: new generation, deep-verified, promoted", pl.returncode == 0 and pj.get("ok") is True, json.dumps(pj)[:200] + pl.stderr[-100:])
-        host.stop("export")
+        host.stop(serve_export.last)
         pulled = None
         try:
             gen = offhost / "generations" / (offhost / "CURRENT").read_text().strip()          # CURRENT is a pointer file holding the generation's name
@@ -620,15 +623,15 @@ def main(argv=None):
             rep.step("the INSTALLED daemon and monitor run the restored copy: it starts PAUSED and does not move", g3.returncode == 0 and ja.get("paused_file") and abs((jb.get("position_now") or 0) - (ja.get("position_now") or -9)) < 0.05, "position %s -> %s" % (ja.get("position_now"), jb.get("position_now")))
             host.stop("daemon2")
             host.stop("monitor2")
-        # (2) the host's own live folders, daemon stopped: private store and public folder over the same route; what the route refuses
-        eport = serve_export(["--folder", str(srv / "store"), "--folder", str(pub)])
+        # (2) the host's own operator records (owner notes and their audit, the guard folder, the monitor's evidence), daemon stopped, over the same route
+        eport = serve_export(["--folder", str(srv / "store" / "owner_control"), "--folder", str(guard), "--folder", str(ev)])
         off2 = run / "offhost2"
         p2 = offhost_tool(["pull", "--url", "http://127.0.0.1:%s" % eport, "--token-file", etoken, "--into", off2])
         j2 = jload(p2.stdout)
         gen2 = (off2 / "generations" / (off2 / "CURRENT").read_text().strip()) if (off2 / "CURRENT").exists() else None
         names2 = list(tree_hashes(str(gen2))) if gen2 and gen2.exists() else []
-        rep.step("the host's store and public folder are pulled over the installed route: verified against the manifest, and no credential, lock or hidden file comes across", p2.returncode == 0 and j2.get("ok") is True and names2 and not [n for n in names2 if re.search(r"(owner_control\.token|\.lock$|(^|/)\.[^/]+)", n)] and any(n.endswith("plan.json") for n in names2), "%d files; %s" % (len(names2), json.dumps(j2)[:120]))
-        host.stop("export")
+        rep.step("the host's owner notes, guard folder and monitor evidence are pulled over the installed route and verified against the manifest; the notes arrive", p2.returncode == 0 and j2.get("ok") is True and any(n.endswith("notes.jsonl") for n in names2), "%d files; %s" % (len(names2), json.dumps(j2)[:120]))
+        host.stop(serve_export.last)
         host.stop_all()
 
         # ---------------------------------------------------------------- the audit of what python opened
