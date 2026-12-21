@@ -73,6 +73,10 @@ def release_dirs(pub):
     return sorted(str(p.relative_to(pub)) for p in Path(pub).rglob("*") if p.is_dir() and re.match(r"^e\d{5}-[0-9a-f]+$", p.name))
 
 
+def status(h, root):
+    return jload(h.call("broadcast_run.py", ["status", "--root", root], timeout=90).stdout)
+
+
 def read_notes(srv):
     p = Path(srv) / "store" / "owner_control" / "review" / "notes.jsonl"
     return [json.loads(l) for l in p.read_text().splitlines() if l.strip()] if p.exists() else []
@@ -134,6 +138,7 @@ def main(argv=None):
     ap.add_argument("--run", required=True, help="an existing folder with MANIFEST.txt; everything is made inside it")
     ap.add_argument("--package", required=True)
     ap.add_argument("--baseline", required=True)
+    ap.add_argument("--phase-b-only", nargs=3, metavar=("SET", "REFERENCE_JSON", "CUT_JSON"), help="debugging: run only the restore / clean installation / reconcile / resume part on an existing set (its host is not needed)")
     ap.add_argument("--keep-lost-host", action="store_true", help="do not remove the lost host's folder (debugging only; the reconstruction would no longer prove independence)")
     a = ap.parse_args(argv)
     run = Path(a.run).resolve()
@@ -148,6 +153,13 @@ def main(argv=None):
     rep.facts["harness_commit"] = harness_commit
     hostA = run / "hostA"
     off = run / "offhost"
+    if a.phase_b_only:
+        off.mkdir(exist_ok=True)
+        sset_, ref_, cut_ = (Path(x) for x in a.phase_b_only)
+        ref = json.loads(ref_.read_text())
+        cd = json.loads(cut_.read_text())
+        phase_b(rep, run, off, package, sset_, ref, cd, cd["freeze"]["position_before"], cd["state"]["public_latest_release"], ref["release_latest"], ref["position"], [])
+        return finish(rep, run, a, None, None, None)
     hostA.mkdir()
     off.mkdir()
     A = None
@@ -210,8 +222,10 @@ def main(argv=None):
 
         # ------------------------------------------------------------------ cross a real release, note 1
         t_run0 = time.time()
-        rel1 = wait_for(lambda: public_release(pub), 12 * 60, 3)
-        rep.step("the host crossed a real release (public latest.json names it)", bool(rel1), "%s at position %s after %.0f s" % (rel1, status().get("position_now"), time.time() - t_run0))
+        rel0 = wait_for(lambda: public_release(pub), 60, 1)
+        rel1 = wait_for(lambda: (lambda r: r if r and r != rel0 else None)(public_release(pub)), 12 * 60, 3)
+        rep.step("the host crossed a real release beyond the opening one (public latest.json names it)", bool(rel0) and bool(rel1), "%s then %s at position %s after %.0f s" % (rel0, rel1, status().get("position_now"), time.time() - t_run0))
+        rep.facts["release_0"] = rel0
         rep.facts["release_1"] = rel1
         # the FREEZE: the operator's pause
         t_pause = time.time()
@@ -263,7 +277,11 @@ def main(argv=None):
         gen1 = into / "generations" / cur
         rep.step("the pulled cut verifies by itself against the baseline's PACKAGE.json", HC.verify(str(gen1 / "cut1"), str(base / "PACKAGE.json"))["ok"], str(gen1))
         # an interrupted pull must not replace the last good copy
-        FaultyH = type("FaultyH", (Faulty,), {"folder": str(cutdir), "token": etoken.read_text().strip()})
+        newer = off / "pull_target" / "cut1"                    # a cut whose cut.tar differs from the pulled one, so the puller must fetch it (an identical file is linked, not fetched)
+        shutil.copytree(cutdir, newer)
+        with open(newer / "cut.tar", "ab") as f:
+            f.write(b"\0" * 4096)
+        FaultyH = type("FaultyH", (Faulty,), {"folder": str(newer), "token": etoken.read_text().strip()})
         fs = ThreadingHTTPServer(("127.0.0.1", 0), FaultyH)
         threading.Thread(target=fs.serve_forever, daemon=True).start()
         fp = OFF.call("export_readonly.py", ["pull", "--url", "http://127.0.0.1:%d" % fs.server_address[1], "--token-file", etoken, "--into", into], timeout=300)
@@ -371,8 +389,10 @@ def main(argv=None):
         wrong_pkg = variants / "wrong_package.tar"
         shutil.copyfile(package, wrong_pkg)
         with open(wrong_pkg, "r+b") as f:
-            f.seek(1000)
-            f.write(b"\x00")
+            f.seek(100_000)
+            b0 = f.read(1)
+            f.seek(100_000)
+            f.write(bytes([b0[0] ^ 0xFF]))
         p = subprocess.run([sys.executable, "-I", "-B", str(offpkg), "assemble", "--baseline", str(base), "--package", str(wrong_pkg), "--cut", str(good_cut), "--work", str(off / "work_wp"), "--out", str(off / "set_wp")],
                            capture_output=True, text=True, cwd=str(ROOT))
         os.unlink(wrong_pkg)
@@ -390,6 +410,22 @@ def main(argv=None):
         sset = off / "set"
         sums0 = HC.sha_file(str(sset / "RECOVERY_SET.json"))
         rep.step("a refused assembly never touched the good set (its descriptor is unchanged and it still verifies)", HC.sha_file(str(sset / "RECOVERY_SET.json")) == sums0 and subprocess.run([sys.executable, "-I", "-B", str(ROOT / "tools/recovery_set.py"), "verify", str(sset)], capture_output=True).returncode == 0)
+        B = phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss, gids)
+        rep.facts["wall_seconds"] = round(time.time() - t_wall)
+    finally:
+        for h in (A, B, OFF):
+            try:
+                if h:
+                    h.stop_all()
+            except Exception:  # noqa: BLE001
+                pass
+    return finish(rep, run, a, A, B, OFF)
+
+
+def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss, gids):
+    """Guarded restore of the set, a CLEAN installation on the restored state, reconciliation, authorized resume, a new note. -> the Host (already stopped) or None."""
+    B = None
+    try:
         # ------------------------------------------------------------------ guarded restore and the CLEAN installation
         guard2 = run / "hostB_guard"
         guard2.mkdir(mode=0o700)
@@ -399,13 +435,14 @@ def main(argv=None):
         gj = jload(gr.stdout)
         rep.step("guarded restore: verified, restored PAUSED, bound to the new monitor folder", gr.returncode == 0 and gj.get("ok") is True and (dest / "root" / "store" / "PAUSE").exists(), json.dumps(gj)[:200] + gr.stderr[-100:])
         if gr.returncode != 0:
-            return finish(rep, run, a, A, B, OFF)
+            return B
         hostB = run / "hostB"
         hostB.mkdir()
         topB = unpack_package(package, hostB, rep, "clean installation")
         repoB = hostB / "opt" / "repo"
         (hostB / "opt").mkdir()
         os.rename(topB / "repo", repoB)
+        os.unlink(topB / "store.tar.gz")                        # unpacked with the package; the clean installation's store is the RESTORED one
         # the league stays OFF the host: only the store and the public folder move to the clean installation (the daemon is told why the binding changed)
         srvB, pubB = hostB / "srv", hostB / "public"
         srvB.mkdir(mode=0o700)
@@ -459,6 +496,7 @@ def main(argv=None):
         rep.step("no duplicate entries in the public playback index after the resume", len(gids_idx) == len(set(gids_idx)), "%d entries" % len(gids_idx))
         B.call("broadcast_run.py", ["pause", "--root", srvB])
         time.sleep(3)
+        gids = [gm["gid"] for w in json.loads((pubB / "broadcast" / "schedule.json").read_text()).get("windows", []) for gm in w["games"]]
         mark3 = {"v": 1, "run": RUN_LABEL, "gid": gids[0], "play": 1, "pos": round(status(B, srvB).get("position_now") or 0.0, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
         n3, nb3 = http_json(portB, "POST", "/api/notes", tokenB, {"mark": mark3, "category": "other", "text": "same-run rehearsal note 3 (after the restore)", "corrects": None})
         rep.step("a new note continues the restored chain (sequence 2, contiguous)", n3 == 200 and nb3.get("seq") == 2 and HC.notes_facts(str(srvB / "store"))["contiguous"], "%s %s" % (n3, nb3))
@@ -466,15 +504,11 @@ def main(argv=None):
         viol = sorted({w["violation"] for w in wl if "violation" in w})
         rep.step("the new monitor ran throughout with heartbeats and no violation", sum(1 for w in wl if "heartbeat" in w) >= 3 and not viol, "violations %s" % viol)
         B.stop_all()
-        rep.facts["wall_seconds"] = round(time.time() - t_wall)
+
     finally:
-        for h in (A, B, OFF):
-            try:
-                if h:
-                    h.stop_all()
-            except Exception:  # noqa: BLE001
-                pass
-    return finish(rep, run, a, A, B, OFF)
+        if B:
+            B.stop_all()
+    return B
 
 
 def finish(rep, run, a, A, B, OFF):

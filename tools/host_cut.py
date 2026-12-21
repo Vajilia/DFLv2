@@ -202,6 +202,8 @@ def cut(root, public, guard, evidence, package_json, baseline_file, out, note=No
     tar = os.path.join(part, "cut.tar")
     with tarfile.open(tar, "w", format=tarfile.PAX_FORMAT) as tf:
         for name in sorted(os.listdir(work)):
+            if name.startswith("."):                                                    # the name lock the public backup keeps beside its output (.public.lock): bookkeeping, not state
+                continue
             tf.add(os.path.join(work, name), arcname=name, recursive=True)
     shutil.rmtree(work)                                                                 # the working folder this tool just made
     desc = {"format": FORMAT, "format_version": 2, "note": note, "taken_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "run": ident,

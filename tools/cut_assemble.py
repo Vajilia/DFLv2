@@ -192,7 +192,8 @@ def assemble(base, package_tar, cutdir, work, out, preflight=True):
             args.append("--no-preflight")
         p = subprocess.run([sys.executable, "-I", "-B"] + args, capture_output=True, text=True)
         need(p.returncode == 0, "recovery_set create refused: %s" % (p.stdout + p.stderr)[-500:])
-        facts["create"] = {"preflight_run": preflight, "result": json.loads(p.stdout).get("components", {})}
+        cj_ = json.loads(p.stdout)
+        facts["create"] = {"preflight_run": preflight, "seconds": cj_.get("seconds"), "public_events": (cj_.get("public") or {}).get("public_events"), "built_events": (cj_.get("store") or {}).get("built_events"), "league_events": (cj_.get("league") or {}).get("events")}
         p = subprocess.run([sys.executable, "-I", "-B", os.path.join(HERE, "recovery_set.py"), "verify", out, "--deep"], capture_output=True, text=True)
         need(p.returncode == 0, "the set did not verify deeply: %s" % (p.stdout + p.stderr)[-500:])
         facts["deep_verify"] = True
