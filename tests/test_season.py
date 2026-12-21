@@ -31,7 +31,7 @@ def fixture_game(gid):
 class Rig:
     """A store with a three-block, two-window year. `slot` is the nominal window length (a short one forces an overrun)."""
 
-    def __init__(self, tmp, slot=960, built=3, games=None):
+    def __init__(self, tmp, slot=960, built=3, games=None, w0=200):
         self.store, self.public = os.path.join(tmp, 'store'), os.path.join(tmp, 'public')
         self.slot = slot
         self.gids = games or ['S901/reg:w01:g01', 'S901/reg:w01:g02', 'S901/reg:w02:g01']
@@ -43,7 +43,6 @@ class Rig:
             self.entries[gid] = (PB.index_entry(g, rel, size, sha), rec, g)
             self.lengths[gid] = rec['length_s']
         self.D = math.ceil(max(self.lengths.values()) + B.DELAY_S)
-        w0 = 200
         w0_end = w0 + slot
         self.t = {'w0': w0, 'r1': w0_end, 'w1': w0_end + 600 + 300, 'r2': w0_end + 600 + 300 + slot}
         self.plan = {'format': S.PLAN_FORMAT, 'format_version': 1, 'season': 901, 'total_s': self.t['r2'] + 600, 'params': {'slot_s': slot}, 'rounds': {}, 'round_sizes': {}, 'single': {},
