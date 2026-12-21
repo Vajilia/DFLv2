@@ -35,6 +35,15 @@ Mixed runs (league id, package id, plan, install-time manifest), a cut whose fre
 
 See the handoff note for the numbers: freeze (pause to resume) 31.1 s, of which the cut tool 25.5 s (two passes over 268,605 files); cut.tar 13.3 MB; rollback 181 s of broadcast, one release, one note; assembly 205 s.
 
+## 5b. Rehearsal 3 (cut at 16,279.9 s with public playback; 63 of 64 steps pass) — measured
+
+Same-host continuation control (the original keeps running after the cut; the restored host is compared with it; no parallel host). Package 1371432, harness 82b35bd (the run used 58c2c53; the one failed step was a harness defect, below).
+* Playback is public only with the event release that ends a block of games, so the cut was taken between two result releases: 24 playback entries (week 1) public at the cut, five game windows' playback unreleased, next release (e00014) 380 s ahead. After the loss the restored public folder held exactly the 24 entries; after the authorized resume the restored host published e00014 and the 20 new entries once, in the original's order (44 = 24 + 20, byte-identical playback folder and release directories).
+* Cut: first attempt refused (a note was saved during capture; partial kept), retry under the same pause succeeded; both notes in the cut; 7 of 266,013 store files changed; cut.tar 125.4 MB. Viewer pause pause-to-resume 23.4 s (tool wall 17.9 s over both attempts; successful copy 11.3 s). Pull after resume 0.7 s.
+* Assembly under strace 1,948 s (880,128 distinct paths opened; 0 forbidden, 0 unexpected); guarded host-only restore 67.4 s; restored catch-up to the next release 518 s. Whole run 19,532 s.
+* Space (observed minimum free): disk 0.83 GB, RAM-backed folder 5.8 GB. Rechecks with actual sizes before the cut, the assembly and the restore all passed.
+* The failed step: the release-order clause of the publication-history step compared the last N releases of the restored host (2, it started at the cut release) with the last N of the original (3). The histories agree (original from the cut release on = restored); the predicate is fixed; the run was not repeated and the failure stays in its report.json.
+
 ## 6. Not shown
 
 Real host, systemd units, a real access layer, real network, Python older than 3.13; the freeze time scales with the number of store files (hashed twice); the disk needed off-host is about twice the store (rebuilt store + set) plus the restored copy.
