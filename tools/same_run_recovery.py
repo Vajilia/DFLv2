@@ -153,6 +153,47 @@ def distinct_releases(rels):
     return [r for i, r in enumerate(rels) if i == 0 or rels[i - 1] != r]
 
 
+REL_RE = re.compile(r"^e(\d{5})-[0-9a-f]{10}$")
+
+
+def release_order_problems(recs, cut_release, expected_next, original=False):
+    """Diagnostics (empty list = good) for the order in which releases went on air in a publication history, anchored to the independently recorded cut release and the expected next release.
+    The restored history must START at the cut release and go to the expected next release; the original's observed order must contain the cut release followed directly by the expected next one.
+    Rejects missing, empty, unknown-named, reordered, regressed, repeated and late histories. Only what the polls saw: a release that went on air and was replaced between two polls is not observed."""
+    bad = []
+    if not isinstance(cut_release, str) or not REL_RE.match(cut_release):
+        return ["the recorded cut release is missing or unknown: %r" % (cut_release,)]
+    if not isinstance(expected_next, str) or not REL_RE.match(expected_next):
+        return ["the expected next release is missing or unknown: %r" % (expected_next,)]
+    rels = []
+    for r in (recs or []):
+        v = r.get("release") if isinstance(r, dict) else None
+        if v:
+            rels.append(v)
+    if not rels:
+        return ["the history observed no release at all"]
+    seq = distinct_releases(rels)
+    unknown = [x for x in seq if not isinstance(x, str) or not REL_RE.match(x)]
+    if unknown:
+        bad.append("unknown release names observed: %s" % unknown[:3])
+        return bad
+    nums = [int(REL_RE.match(x).group(1)) for x in seq]
+    for i in range(1, len(seq)):
+        if nums[i] <= nums[i - 1]:
+            bad.append("release order regressed or repeated: %s then %s" % (seq[i - 1], seq[i]))
+    if cut_release not in seq:
+        bad.append("the cut release %s was never observed (first observed %s)" % (cut_release, seq[0]))
+        return bad
+    i = seq.index(cut_release)
+    if not original and i != 0:
+        bad.append("the history does not start at the cut release: starts at %s" % seq[0])
+    if i + 1 >= len(seq):
+        bad.append("the expected next release %s was never observed after the cut release" % expected_next)
+    elif seq[i + 1] != expected_next:
+        bad.append("the release after the cut is %s, expected %s" % (seq[i + 1], expected_next))
+    return bad
+
+
 def new_ids_in_order(hist):
     out = []
     for r in hist:
@@ -876,6 +917,10 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         ent_ok = all(bld["games"].get(g, {}).get("entry") == e for g, e in idx_B.items())
         rep.step("INDEPENDENT CHECK against the package's build record (not the original): every playback entry equals the entry the build recorded for that game, and every release directory carries the name the build recorded", rel_ok and ent_ok and bool(idx_B),
                  "%d entries equal: %s; releases equal: %s" % (len(idx_B), ent_ok, rel_ok))
+        cut_release_rec = rel1                                   # the release the cut recorded (CUT.json), not read from either history
+        n_cut_ev = int(REL_RE.match(rel1).group(1)) if REL_RE.match(rel1 or "") else None
+        later = sorted(int(k) for k in bld["events"] if n_cut_ev is not None and int(k) > n_cut_ev)
+        expected_next_rec = bld["events"][str(later[0])]["release"] if later else None    # the package's build record: the next event's release (valid when the next block has one event, as here)
         histB_recs = history_facts(histB)
         histA_recs = history_facts(run / "publication_history_original.jsonl")
         probB = publication_problems(histB_recs)
@@ -885,7 +930,7 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         relsA = [r["release"] for r in histA_recs if r["release"]]
         relsB = [r["release"] for r in histB_recs if r["release"]]
         rep.step("PUBLICATION HISTORY of the restored host: every release on air once, every playback id once and never withdrawn, each release directory created once; the new entries and releases after the cut are exactly the original's, in the same order",
-                 not probB and newA == newB and len(newB) == len(set(newB)) and distinct_releases(relsB) == distinct_releases(relsA)[distinct_releases(relsA).index(distinct_releases(relsB)[0]):],
+                 not probB and newA == newB and len(newB) == len(set(newB)) and not release_order_problems(histB_recs, cut_release_rec, expected_next_rec) and not release_order_problems(histA_recs, cut_release_rec, expected_next_rec, original=True) and distinct_releases(relsB) == distinct_releases(relsA)[distinct_releases(relsA).index(cut_release_rec):],
                  "%d new entries; problems %s" % (len(newB), probB[:3]))
         B.call("broadcast_run.py", ["pause", "--root", srvB])
         time.sleep(3)
