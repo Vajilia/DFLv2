@@ -81,35 +81,56 @@ class Route(unittest.TestCase):
             X.serve([str(self.ev)], str(self.tokfile), 0, '192.0.2.1')
         self.assertEqual(self.srv.server_address[0], '127.0.0.1')
 
-    def test_pull_is_incremental_verified_and_never_leaves_a_half_file(self):
+    def test_pull_stages_generations_links_what_is_unchanged_and_never_leaves_a_half_file(self):
         into = Path(self.tmp.name) / 'copy'
         r = X.pull(self.url, TOKEN, str(into))
-        self.assertTrue(r['ok'], r)
-        self.assertEqual((r['fetched'], r['unchanged']), (3, 0))
-        self.assertEqual((into / 'evidence' / 'sub' / 'b.txt').read_text(), 'bee')
+        self.assertTrue(r['ok'] and r['promoted'], r)
+        self.assertEqual((r['fetched'], r['linked']), (3, 0))
+        g1 = X.current_generation(str(into))
+        self.assertEqual((Path(g1) / 'evidence' / 'sub' / 'b.txt').read_text(), 'bee')
         r = X.pull(self.url, TOKEN, str(into))
-        self.assertEqual((r['fetched'], r['unchanged']), (0, 3), 'a repeat copies nothing')
+        self.assertTrue(r['ok'] and not r['promoted'] and r['fetched'] == 0, 'a repeat makes no new generation')
+        self.assertEqual(X.current_generation(str(into)), g1)
         (self.st / 'owner_control' / 'review' / 'notes.jsonl').write_text('{"seq": 1}\n{"seq": 2}\n')      # a late note
         r = X.pull(self.url, TOKEN, str(into))
-        self.assertEqual((r['fetched'], r['unchanged']), (1, 2))
-        self.assertEqual((into / 'store' / 'owner_control' / 'review' / 'notes.jsonl').read_text().count('\n'), 2)
+        self.assertEqual((r['fetched'], r['linked'], r['promoted']), (1, 2, True))
+        g2 = X.current_generation(str(into))
+        self.assertNotEqual(g1, g2)
+        self.assertEqual((Path(g2) / 'store' / 'owner_control' / 'review' / 'notes.jsonl').read_text().count('\n'), 2)
+        self.assertEqual((Path(g1) / 'store' / 'owner_control' / 'review' / 'notes.jsonl').read_text().count('\n'), 1, 'the earlier generation is untouched')
         self.assertEqual([p for p in into.rglob('*.partial')], [])
+        self.assertEqual(oct((Path(g2) / 'evidence' / 'a.json').stat().st_mode & 0o777), '0o444')
 
-    def test_a_corrupted_transfer_or_a_hostile_manifest_is_a_failure_not_a_copy(self):
+    def test_a_tampered_or_hostile_copy_is_a_failure_not_a_copy_and_the_url_is_checked_before_the_token_is_sent(self):
         into = Path(self.tmp.name) / 'copy2'
-        r0 = X.pull(self.url, TOKEN, str(into))
-        self.assertTrue(r0['ok'])
-        p = into / 'evidence' / 'a.json'
-        p.write_text('tampered locally')
+        self.assertTrue(X.pull(self.url, TOKEN, str(into))['ok'])
+        g1 = X.current_generation(str(into))
+        a = Path(g1) / 'evidence' / 'a.json'
+        os.chmod(a, 0o644)
+        a.write_text('tampered locally')
+        (self.ev / 'c.txt').write_text('new file')
         r = X.pull(self.url, TOKEN, str(into))
-        self.assertTrue(r['ok'] and r['fetched'] == 1, 'a differing local file is replaced by the verified one')
-        self.assertEqual(p.read_text(), '{"a": 1}')
+        self.assertTrue(r['ok'] and r['fetched'] == 2, 'a differing earlier file is fetched again, not linked: %r' % r)
+        self.assertEqual((Path(X.current_generation(str(into))) / 'evidence' / 'a.json').read_text(), '{"a": 1}')
         with self.assertRaises(SystemExit):
             X.pull(self.url, 'nope' * 12, str(Path(self.tmp.name) / 'copy3'))
-        # a manifest naming a path outside the target is refused by the client
         self.assertFalse(X.allowed_rel('../x'))
         self.assertFalse(X.allowed_rel('/abs'))
         self.assertTrue(X.allowed_rel('evidence/a.json'))
+
+    def test_only_cleartext_loopback_is_allowed_and_nothing_is_sent_to_anything_else(self):
+        seen = []
+        real = http.client.HTTPConnection.request
+        http.client.HTTPConnection.request = lambda *a, **k: seen.append(a)
+        try:
+            for bad in ('https://127.0.0.1:%d' % self.port, 'http://192.0.2.1:80', 'http://example.com:80', 'ftp://127.0.0.1:21',
+                        'http://user:pw@127.0.0.1:%d' % self.port, 'http://127.0.0.1:%d/x?y=1' % self.port, 'http://127.0.0.1', 'http://[bad'):
+                with self.assertRaises(SystemExit, msg=bad):
+                    X.pull(bad, TOKEN, str(Path(self.tmp.name) / 'never'))
+        finally:
+            http.client.HTTPConnection.request = real
+        self.assertEqual(seen, [], 'no request, so no credential, left for a refused URL')
+        self.assertFalse((Path(self.tmp.name) / 'never').exists())
 
 
 if __name__ == '__main__':

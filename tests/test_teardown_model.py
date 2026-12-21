@@ -18,6 +18,7 @@ class FakeHost:
         self.quiet = False
         self.fail_export = False
         self.fail_quiesce = False
+        self.deep_verifies = True          # the off-host deep verification of what arrived
 
     def write(self, name, data):
         assert not self.quiet, 'a quiesced host does not write'
@@ -26,7 +27,7 @@ class FakeHost:
     def export(self):
         if self.fail_export:
             raise OSError('host unreachable')
-        return {'files': dict(self.files), 'as_of': self.t}
+        return {'files': dict(self.files), 'as_of': self.t, 'verified': self.deep_verifies}
 
     def manifest(self):
         return {k: T.sha(v) for k, v in self.files.items()}
@@ -164,6 +165,29 @@ class Teardown(unittest.TestCase):
         run(p, st, host, prov, [0, p.quiesce_at, DEADLINE + H])
         self.assertEqual(len(prov.list()), 2)
         self.assertTrue(any('quiesce' in a[1] for a in st.alerts))
+
+    def test_the_age_of_the_newest_verified_recovery_point_is_tracked_and_an_unverified_copy_does_not_advance_it(self):
+        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        run(p, st, host, prov, [0, 6 * H])
+        self.assertEqual(st.verified_as_of, 6 * H)
+        host.deep_verifies = False                                                  # copies keep arriving but fail deep verification
+        run(p, st, host, prov, [12 * H, 18 * H, 24 * H])
+        self.assertEqual(st.verified_as_of, 6 * H, 'the recovery point stayed where it was')
+        self.assertEqual(T.watchdog(p, st, prov, 17 * H), [], 'still inside the limit')
+        late = T.watchdog(p, st, prov, 24 * H)
+        self.assertTrue(any('verified off-host recovery point is 18.0 h old' in a for a in late), late)
+        host.deep_verifies = True
+        run(p, st, host, prov, [30 * H])
+        self.assertEqual(st.verified_as_of, 30 * H)
+        self.assertEqual(T.watchdog(p, st, prov, 31 * H), [])
+
+    def test_no_verified_point_at_all_is_an_alert_and_failed_exports_never_look_like_a_recovery_point(self):
+        p, st, host, prov = plan(), T.State(), FakeHost(), FakeProvider()
+        host.fail_export = True
+        run(p, st, host, prov, [0, 6 * H, 12 * H, 18 * H])
+        self.assertIsNone(st.verified_as_of)
+        late = T.watchdog(p, st, prov, 18 * H)
+        self.assertTrue(any('absent' in a for a in late), late)
 
 
 if __name__ == '__main__':

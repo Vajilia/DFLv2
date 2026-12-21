@@ -2,15 +2,17 @@
 """READ-ONLY EXPORT ROUTE for the off-host teardown job (docs/OWNER_DECISION_SHEET_ACCESS.md). The host opens NO inbound port to the internet: this server listens on the loopback address only and is
 reached through the host's own outbound tunnel (the same way the viewer is), behind its own sign-in policy and a bearer token that can read and nothing else.
 
-  export_readonly.py serve --folder DIR [--folder DIR ...] --token-file F [--port N]      (the host)
-  export_readonly.py pull  --url URL --token-file F --into DIR                           (the off-host job; incremental, verified)
+  export_readonly.py serve --folder DIR [--folder DIR ...] | --set FINISHED_SET  --token-file F [--port N]      (the host)
+  export_readonly.py pull  --url http://127.0.0.1:PORT --token-file F --into DIR [--set]                         (the off-host job)
 
 What it serves: GET /manifest (every file under the chosen folders with size and SHA-256, plus the server's own time) and GET /file?path=REL (the bytes). Nothing else: any other method, any path
 outside the chosen folders (including '..', absolute paths and symbolic links), any credential-looking file and any hidden file is refused, and no verb writes, deletes or runs anything. A wrong or
 missing token gets 401. Binding to a non-loopback address is refused.
 
-`pull` copies only files that are missing or different, writes each file as NAME.partial and renames it after its SHA-256 matches the manifest (a cut-off transfer never leaves a file that looks
-complete), refuses a manifest entry whose path would leave the target folder, and exits non-zero unless every file in the manifest is present and verified.
+`pull` never overwrites its destination: it stages a NEW generation (hard-linking unchanged files from the last good one), checks that the staged tree equals the manifest exactly
+(omissions and stale extras fail), deep-verifies a recovery set (--set), and only then promotes it by an atomic rename of the CURRENT pointer. The previous generation is kept untouched; a failed or
+interrupted one is kept as NAME.rejected / NAME.staging and is never CURRENT. The URL is checked before any connection: http to loopback only (a remote client needs verified HTTPS and its own
+access-layer authentication).
 """
 import argparse
 import hashlib
@@ -36,31 +38,52 @@ def sha(path):
     return h.hexdigest()
 
 
-def allowed_rel(rel):
+def allowed_rel(rel, hidden_ok=False):
+    """hidden_ok is for a sealed recovery set only: its own lock and bookkeeping files start with a dot (feed/.export_inputs.json, feed/.publish.lock) and the set is incomplete without them.
+    '.', '..', empty parts, credential-looking names and symbolic links stay refused either way."""
     if not rel or rel.startswith("/") or "\\" in rel or "\x00" in rel:
         return False
     parts = rel.split("/")
-    return not any(p in ("", ".", "..") or p.startswith(".") for p in parts) and not SECRET.search(rel)
+    return not any(p in ("", ".", "..") or (p.startswith(".") and not hidden_ok) for p in parts) and not SECRET.search(rel)
 
 
-def scan(folders):
+def scan(folders, hidden_ok=False):
     """-> {rel: (path, size, sha)} where rel is 'FOLDERNAME/inner/path'. Symbolic links and anything unsafe are skipped."""
     out = {}
     for top in folders:
         top = os.path.realpath(top)
         base = os.path.basename(top)
         for d, dn, names in os.walk(top, followlinks=False):
-            dn[:] = [x for x in dn if not x.startswith(".") and not os.path.islink(os.path.join(d, x))]
+            dn[:] = [x for x in dn if (hidden_ok or not x.startswith(".")) and not os.path.islink(os.path.join(d, x))]
             for n in names:
                 p = os.path.join(d, n)
                 rel = base + "/" + os.path.relpath(p, top).replace(os.sep, "/")
-                if os.path.islink(p) or not os.path.isfile(p) or not allowed_rel(rel):
+                if os.path.islink(p) or not os.path.isfile(p) or not allowed_rel(rel, hidden_ok):
                     continue
                 out[rel] = (p, os.path.getsize(p), None)
     return out
 
 
-def make_handler(folders, token):
+def resolve(folders, rel, hidden_ok=False):
+    """One file by its rel path without walking the whole tree: -> real path or None. Same rules as scan (no symlink anywhere on the path, nothing hidden or credential-looking)."""
+    if not allowed_rel(rel, hidden_ok) or "/" not in rel:
+        return None
+    top, inner = rel.split("/", 1)
+    for f in folders:
+        base = os.path.realpath(f)
+        if os.path.basename(base) != top:
+            continue
+        cur = base
+        for part in inner.split("/"):
+            cur = os.path.join(cur, part)
+            if os.path.islink(cur):
+                return None
+        if os.path.isfile(cur) and os.path.realpath(cur).startswith(base + os.sep):
+            return cur
+    return None
+
+
+def make_handler(folders, token, hidden_ok=False):
     class H(BaseHTTPRequestHandler):
         server_version = "dfl-export"
 
@@ -85,15 +108,15 @@ def make_handler(folders, token):
                 return self._send(401, b'{"error":"unauthorized"}')
             u = urllib.parse.urlsplit(self.path)
             if u.path == "/manifest":
-                files = scan(folders)
+                files = scan(folders, hidden_ok)
                 man = {rel: {"size": s, "sha256": sha(p)} for rel, (p, s, _) in sorted(files.items())}
                 return self._send(200, json.dumps({"at": time.time(), "files": man}, sort_keys=True).encode())
             if u.path == "/file":
                 rel = urllib.parse.parse_qs(u.query).get("path", [""])[0]
-                files = scan(folders)
-                if not allowed_rel(rel) or rel not in files:
+                path = resolve(folders, rel, hidden_ok)
+                if path is None:
                     return self._send(404, b'{"error":"no such file"}')
-                with open(files[rel][0], "rb") as f:
+                with open(path, "rb") as f:
                     return self._send(200, f.read(), "application/octet-stream")
             return self._send(404, b'{"error":"not found"}')
 
@@ -103,20 +126,66 @@ def make_handler(folders, token):
     return H
 
 
-def serve(folders, token_file, port=0, host="127.0.0.1"):
+def serve(folders, token_file, port=0, host="127.0.0.1", hidden_ok=False):
     if host not in LOOPBACK:
         raise SystemExit("refused: the export route binds to the loopback address only (%s given)" % host)
     with open(token_file) as f:
         token = f.read().strip()
     if len(token) < 24:
         raise SystemExit("refused: the token is too short")
-    srv = ThreadingHTTPServer((host, port), make_handler(folders, token))
+    srv = ThreadingHTTPServer((host, port), make_handler(folders, token, hidden_ok))
     return srv
 
 
-def pull(url, token, into):
-    u = urllib.parse.urlsplit(url)
-    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=30)
+def check_url(url):
+    """Reject before ANY connection (so before the credential is sent). Cleartext HTTP only to a loopback host; no user-info, no path, query or fragment; HTTPS is not
+    supported yet (a remote client needs verified TLS and its own access-layer authentication, which this tool does not have)."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        raise SystemExit("refused: the URL cannot be read")
+    if u.scheme != "http":
+        raise SystemExit("refused: only http to the loopback address is supported (%r given); a remote client needs verified HTTPS and separate access-layer authentication" % u.scheme)
+    if u.hostname not in LOOPBACK:
+        raise SystemExit("refused: cleartext is for loopback only (%r given)" % u.hostname)
+    if u.username or u.password or u.query or u.fragment or u.path not in ("", "/") or not port:
+        raise SystemExit("refused: the URL must be http://HOST:PORT only")
+    return u.hostname, port
+
+
+class Interrupted(Exception):
+    pass
+
+
+def _walk_files(top):
+    out = set()
+    for d, dn, names in os.walk(top, followlinks=False):
+        for n in names:
+            out.add(os.path.relpath(os.path.join(d, n), top).replace(os.sep, "/"))
+        out.update(os.path.relpath(os.path.join(d, x), top).replace(os.sep, "/") for x in dn if os.path.islink(os.path.join(d, x)))
+    return out
+
+
+def current_generation(into):
+    """-> the directory of the last promoted generation, or None."""
+    try:
+        with open(os.path.join(into, "CURRENT")) as f:
+            name = f.read().strip()
+    except OSError:
+        return None
+    d = os.path.join(into, "generations", name)
+    return d if name and os.path.isdir(d) else None
+
+
+def pull(url, token, into, sealed_set=False, verify_set=None, hook=None):
+    """Stage a NEW immutable generation under INTO/generations/, verify it, then promote it by an atomic rename of the CURRENT pointer. The previous generation is never changed or
+    removed. Files unchanged since the last good generation are hard-linked (never written through), the rest are fetched, written as .partial and renamed after their SHA-256 matches.
+    The staged tree must equal the manifest EXACTLY (an omitted file or an extra stale file fails). With sealed_set the manifest must hold exactly one top folder with RECOVERY_SET.json in it,
+    and verify_set(path_to_set) -> {ok, problems} (deep verification) must pass. A failed generation is renamed to NAME.rejected and kept as evidence; an interrupted one stays NAME.staging."""
+    host, port = check_url(url)
+    into = os.path.abspath(into)
+    conn = http.client.HTTPConnection(host, port, timeout=30)
     hdr = {"Authorization": "Bearer " + token}
 
     def get(path):
@@ -127,38 +196,89 @@ def pull(url, token, into):
     if st != 200:
         raise SystemExit("manifest refused: HTTP %d" % st)
     man = json.loads(body)["files"]
-    into = os.path.abspath(into)
-    os.makedirs(into, exist_ok=True)
-    got = skipped = 0
-    bad = []
-    for rel, meta in man.items():
-        dst = os.path.abspath(os.path.join(into, rel))
-        if not allowed_rel(rel) or not dst.startswith(into + os.sep):
-            bad.append("%s: path refused" % rel)
-            continue
-        if os.path.isfile(dst) and os.path.getsize(dst) == meta["size"] and sha(dst) == meta["sha256"]:
-            skipped += 1
+    problems = []
+    for rel in man:
+        if not allowed_rel(rel, sealed_set):
+            problems.append("%s: path refused" % rel)
+    tops = {rel.split("/")[0] for rel in man}
+    if sealed_set:
+        if len(tops) != 1:
+            problems.append("a sealed set is exactly one folder (found %d)" % len(tops))
+        elif (list(tops)[0] + "/RECOVERY_SET.json") not in man:
+            problems.append("the sealed set has no RECOVERY_SET.json (an unfinished set, or not a recovery set)")
+    digest = hashlib.sha256(json.dumps(man, sort_keys=True).encode()).hexdigest()
+    prev = current_generation(into)
+    if prev and not problems:
+        try:
+            with open(prev + ".digest") as f:
+                if f.read().strip() == digest:
+                    return {"ok": True, "unchanged_generation": os.path.basename(prev), "files": len(man), "fetched": 0, "problems": [], "promoted": False}
+        except OSError:
+            pass
+    gens = os.path.join(into, "generations")
+    os.makedirs(gens, exist_ok=True)
+    name = "g-%s-%s-%d" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), digest[:8], os.getpid())
+    stage = os.path.join(gens, name + ".staging")
+    result = {"ok": False, "generation": name, "files": len(man), "fetched": 0, "linked": 0, "problems": problems, "promoted": False}
+    if problems:
+        return result
+    os.makedirs(stage)
+    fetched = 0
+    for rel, meta in sorted(man.items()):
+        dst = os.path.join(stage, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        old = os.path.join(prev, rel) if prev else None
+        if old and os.path.isfile(old) and not os.path.islink(old) and os.path.getsize(old) == meta["size"] and sha(old) == meta["sha256"]:
+            os.link(old, dst)
+            result["linked"] += 1
             continue
         st, data = get("/file?path=" + urllib.parse.quote(rel))
         if st != 200 or hashlib.sha256(data).hexdigest() != meta["sha256"]:
-            bad.append("%s: transfer failed or checksum differs" % rel)
+            problems.append("%s: transfer failed or checksum differs" % rel)
             continue
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
         with open(dst + ".partial", "wb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
         os.replace(dst + ".partial", dst)
-        got += 1
-    missing = [rel for rel in man if not os.path.isfile(os.path.join(into, rel))]
-    return {"ok": not bad and not missing, "fetched": got, "unchanged": skipped, "problems": bad, "missing": missing, "files": len(man)}
+        os.chmod(dst, 0o444)       # linked into later generations: never written through
+        fetched += 1
+        result["fetched"] = fetched
+        if hook:
+            hook(fetched, rel)
+    have = _walk_files(stage)
+    missing, extra = sorted(set(man) - have), sorted(have - set(man))
+    problems += ["missing from the staged copy: %s" % m for m in missing[:20]] + ["not in the manifest (stale): %s" % e for e in extra[:20]]
+    if not problems and sealed_set:
+        v = (verify_set or (lambda d: {"ok": False, "problems": ["no verifier given"]}))(os.path.join(stage, list(tops)[0]))
+        if not v.get("ok"):
+            problems += ["deep verification: " + x for x in v.get("problems", ["failed"])[:10]]
+    if problems:
+        os.rename(stage, os.path.join(gens, name + ".rejected"))
+        result["problems"] = problems
+        return result
+    final = os.path.join(gens, name)
+    os.rename(stage, final)
+    with open(final + ".digest", "w") as f:
+        f.write(digest + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    tmp = os.path.join(into, "CURRENT.tmp")
+    with open(tmp, "w") as f:
+        f.write(name + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, os.path.join(into, "CURRENT"))
+    result.update(ok=True, promoted=True, problems=[])
+    return result
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve")
-    s.add_argument("--folder", action="append", required=True)
+    s.add_argument("--folder", action="append")
+    s.add_argument("--set", help="serve one finished recovery set (refused if it is unfinished or has no RECOVERY_SET.json)")
     s.add_argument("--token-file", required=True)
     s.add_argument("--port", type=int, default=0)
     s.add_argument("--host", default="127.0.0.1")
@@ -166,15 +286,28 @@ def main(argv=None):
     c.add_argument("--url", required=True)
     c.add_argument("--token-file", required=True)
     c.add_argument("--into", required=True)
+    c.add_argument("--set", action="store_true", help="the served folder is one sealed recovery set: require RECOVERY_SET.json and deep-verify before promoting")
     a = ap.parse_args(argv)
     if a.cmd == "serve":
-        srv = serve(a.folder, a.token_file, a.port, a.host)
+        folders = list(a.folder or [])
+        if a.set:
+            sd = os.path.abspath(a.set)
+            if sd.endswith(".partial") or not os.path.isfile(os.path.join(sd, "RECOVERY_SET.json")):
+                raise SystemExit("refused: %s is not a finished recovery set" % sd)
+            folders.append(sd)
+        if not folders:
+            raise SystemExit("refused: nothing to serve")
+        srv = serve(folders, a.token_file, a.port, a.host, hidden_ok=bool(a.set and not a.folder))
         print(json.dumps({"listening": "%s:%d" % srv.server_address[:2]}), flush=True)
         srv.serve_forever()
         return 0
     with open(a.token_file) as f:
         tok = f.read().strip()
-    res = pull(a.url, tok, a.into)
+    ver = None
+    if a.set:
+        import recovery_set as RS
+        ver = lambda d: RS.verify(d, deep=True)  # noqa: E731
+    res = pull(a.url, tok, a.into, sealed_set=a.set, verify_set=ver)
     print(json.dumps(res, sort_keys=True))
     return 0 if res["ok"] else 1
 

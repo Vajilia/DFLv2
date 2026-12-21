@@ -283,7 +283,14 @@
       offered = true;
       var saved = null, l = livePos();
       try { saved = JSON.parse(localStorage.getItem(storeKey) || 'null'); } catch (e) { saved = null; }
-      if (!saved || saved.v !== 2 || saved.run !== runKey() || !Number.isFinite(saved.pos) || saved.pos < 0 || saved.pos > l + 3) return;      // a little ahead of the first clock sample is the same moment; far ahead is another run
+      if (!saved || saved.v !== 2 || saved.run !== runKey() || !Number.isFinite(saved.pos) || saved.pos < 0 || l === null) return;      // another run, or nothing saved
+      if (saved.pos > l + 3) {      // the SAME run, but the broadcast now stands EARLIER than this view did: it was restored from a backup. Stay paused at the restored point, say so, show nothing later, never jump to live
+        selected = opts.gid && windowFor(opts.gid) ? opts.gid : windowFor(saved.gid) ? saved.gid : selected;
+        vp = l; follow = false; lastLists = ''; held = l;
+        offerText.textContent = 'This broadcast was restored from a backup that is behind where you were watching (you had seen ' + duration(saved.pos - l) + ' beyond the restored point). Your view is paused at the restored point and nothing later is shown. Resume from here, or jump to live.';
+        offerBox.hidden = false;
+        return;
+      }      // a little ahead of the first clock sample is the same moment
       saved.pos = Math.min(saved.pos, l);
       var lag = l - saved.pos;
       // an explicit pause comes back at any lag, even zero; a view that was running behind keeps running behind; a view that was at live is offered only after a real absence

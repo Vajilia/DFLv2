@@ -678,6 +678,35 @@ class BroadcastPage(unittest.TestCase):
         self.assertLessEqual(st['view'],saved['pos']+3)
         self.assertEqual(self.errors,[])
 
+    def test_a_saved_position_ahead_of_a_restored_broadcast_stays_paused_with_a_notice_and_shows_nothing_later(self):
+        plays,_,length=B.timeline(self.game,960)
+        late, early = plays[8], plays[2]
+        self.move(late['t0']+.5+B.DELAY_S,'paused')
+        p=self.page(spy=True)
+        p.wait_for_function("document.querySelector('.broadcast').dataset.play === '%s'" % late['i'],timeout=15000)
+        p.wait_for_function("Object.keys(localStorage).some(function (k) { return k.indexOf('dfl.watch.v1') === 0; })",timeout=10000)
+        saved=json.loads(p.evaluate("localStorage.getItem(Object.keys(localStorage).find(function (k) { return k.indexOf('dfl.watch.v1') === 0; }))"))
+        self.assertGreater(saved['pos'],early['t0']+B.DELAY_S+5,'the saved view really is far beyond the restored point')
+        self.move(early['t0']+.5+B.DELAY_S,'paused')          # the SAME run restored from an earlier backup: its clock stands earlier than the saved view
+        p.evaluate('window.__presented.length = 0; window.__seq.length = 0')
+        p.reload()
+        p.wait_for_selector('.bc-offer:not([hidden])',timeout=15000)
+        p.wait_for_timeout(1500)
+        text=p.locator('.bc-offer').inner_text()
+        self.assertIn('restored from a backup',text)
+        st=p.evaluate('DFL_VIEWER.broadcast().state()')
+        self.assertTrue(st['held'],'paused')
+        self.assertFalse(st['follow'],'it did not jump to live')
+        self.assertLessEqual(st['view'],early['t0']+.5+B.DELAY_S+.6,'nothing beyond the restored point')
+        shown=p.evaluate('window.__presented.map(function (x) { return x.play.i; })')
+        self.assertTrue(all(int(i)<=int(early['i']) for i in shown),('no later play was shown',shown))
+        self.assertEqual(p.evaluate("document.querySelector('.broadcast').dataset.play"),str(early['i']))
+        v0=st['view']; p.wait_for_timeout(1200)
+        self.assertEqual(p.evaluate('DFL_VIEWER.broadcast().state().view'),v0,'it stays paused until the person chooses')
+        p.locator('.bc-offer').get_by_role('button',name='Jump to live',exact=True).click()
+        self.assertTrue(p.evaluate('DFL_VIEWER.broadcast().state().follow'))
+        self.assertEqual(self.errors,[])
+
     def test_a_saved_position_from_another_run_or_schedule_is_ignored(self):
         plays,_,length=B.timeline(self.game,960)
         a=plays[4]

@@ -21,8 +21,9 @@ def sha(b):
 
 
 class Plan:
-    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR):
+    def __init__(self, deadline, quiesce_lead=2 * HOUR, export_every=6 * HOUR, hourly_cost=0.0, emergency=None, watchdog_stale=3 * HOUR, max_recovery_age=12 * HOUR):
         self.deadline, self.quiesce_lead, self.export_every, self.hourly_cost, self.watchdog_stale = deadline, quiesce_lead, export_every, hourly_cost, watchdog_stale
+        self.max_recovery_age = max_recovery_age   # the oldest verified off-host recovery point the owner accepts
         self.emergency = emergency        # None, or {"hard_deadline", "recovery_point", "possible_loss", "extra_cost", "approved_by_owner": True}
 
     @property
@@ -35,6 +36,8 @@ class State:
         self.copy = {}                    # file name -> sha256 held off the host
         self.copy_as_of = None            # the host's own time stamp of the newest state the copy holds
         self.last_export = None
+        self.verified_as_of = None        # host time of the newest state held off the host AND deep-verified there (an unverified copy does not count)
+        self.first_seen = None
         self.quiesced_at = None
         self.verified_final = False
         self.deleted_at = None
@@ -61,6 +64,10 @@ def export(st, host, now, final=False):
     st.copy = {k: sha(v) for k, v in snap["files"].items()}
     st.copy_as_of = snap["as_of"]
     st.last_export = now
+    if snap.get("verified") is True:
+        st.verified_as_of = snap["as_of"]
+    else:
+        st.log.append((now, "the export arrived but its verification did not pass: the recovery point does not advance"))
     st.log.append((now, "export ok (%s)" % ("final delta" if final else "periodic")))
     return True
 
@@ -90,6 +97,8 @@ def delete_all(st, provider, now):
 def step(plan, st, host, provider, now):
     """One wake-up. Safe to call again at any time (every action is repeatable)."""
     st.heartbeat = now
+    if st.first_seen is None:
+        st.first_seen = now
     if st.done:
         left = provider.list()                                   # a finished job still checks, so a resource that appears later is noticed
         if left:
@@ -139,6 +148,12 @@ def watchdog(plan, st, provider, now):
     out = []
     if not st.done and (st.heartbeat is None or now - st.heartbeat > plan.watchdog_stale):
         out.append("the teardown job has not run for %s: it may be disabled or its credential expired" % ("ever" if st.heartbeat is None else "%.1f h" % ((now - st.heartbeat) / HOUR)))
+    if not st.done:
+        ref = st.verified_as_of if st.verified_as_of is not None else st.first_seen
+        if ref is not None and now - ref > plan.max_recovery_age:
+            out.append("the newest verified off-host recovery point is %s old (limit %.1f h): %s" % (
+                "%.1f h" % ((now - st.verified_as_of) / HOUR) if st.verified_as_of is not None else "absent, none verified since the job began %.1f h ago" % ((now - st.first_seen) / HOUR),
+                plan.max_recovery_age / HOUR, "exports are failing, unverified or not running"))
     if now > plan.deadline and provider.list():
         out.append("past the deadline and the project still holds %d resource(s); extra cost so far %.4f" % (len(provider.list()), cost_since(plan, now)))
     return out
