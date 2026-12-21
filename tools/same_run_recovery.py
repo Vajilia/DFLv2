@@ -148,6 +148,11 @@ def publication_problems(hist):
     return bad
 
 
+def distinct_releases(rels):
+    """Consecutive duplicates removed: the releases in the order they went on air."""
+    return [r for i, r in enumerate(rels) if i == 0 or rels[i - 1] != r]
+
+
 def new_ids_in_order(hist):
     out = []
     for r in hist:
@@ -880,7 +885,7 @@ def phase_b(rep, run, off, package, sset, ref, cd, pos_cut, rel1, rel2, pos_loss
         relsA = [r["release"] for r in histA_recs if r["release"]]
         relsB = [r["release"] for r in histB_recs if r["release"]]
         rep.step("PUBLICATION HISTORY of the restored host: every release on air once, every playback id once and never withdrawn, each release directory created once; the new entries and releases after the cut are exactly the original's, in the same order",
-                 not probB and newA == newB and len(newB) == len(set(newB)) and [r for i, r in enumerate(relsB) if i == 0 or relsB[i - 1] != r][-len(relsA[len(relsA) - 3:]):] == [r for i, r in enumerate(relsA) if i == 0 or relsA[i - 1] != r][-len(relsA[len(relsA) - 3:]):],
+                 not probB and newA == newB and len(newB) == len(set(newB)) and distinct_releases(relsB) == distinct_releases(relsA)[distinct_releases(relsA).index(distinct_releases(relsB)[0]):],
                  "%d new entries; problems %s" % (len(newB), probB[:3]))
         B.call("broadcast_run.py", ["pause", "--root", srvB])
         time.sleep(3)
