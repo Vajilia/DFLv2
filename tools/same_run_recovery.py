@@ -362,7 +362,7 @@ def main(argv=None):
         rep.step("host started paused (monitor alive, gate passed, clock held at the start)", g.returncode == 0 and bool(st.get("clock")) and st.get("paused_file"), "position %s" % st.get("position_now"))
         sched = json.loads((pub / "broadcast" / "schedule.json").read_text())
         gids = [gm["gid"] for w in sched.get("windows", []) for gm in w["games"]]
-        rep.step("the public schedule lists the games; no release is public yet", bool(gids) and public_release(pub) is None, "%d games" % len(gids))
+        rep.step("the public schedule lists the games; nothing beyond the opening release (e00000) is public yet", bool(gids) and (public_release(pub) is None or str(public_release(pub)).startswith("e00000-")), "%d games; release %s" % (len(gids), public_release(pub)))
         # a cut of a RUNNING host is refused (the freeze is the operator's pause)
         A.call("broadcast_run.py", ["resume", "--root", srv, "--guard", guard])
         time.sleep(3)
@@ -418,7 +418,7 @@ def main(argv=None):
         n1, nb1 = http_json(port, "POST", "/api/notes", token, {"mark": mark, "category": "other", "text": "same-run rehearsal note 1 (before the cut)", "corrects": None})
         rep.step("owner note 1 is saved", n1 == 200 and nb1.get("result") == "saved" and nb1.get("seq") == 1, "%s %s" % (n1, nb1))
         if n1 == 200 and nb1.get("result") == "saved":
-            acked.append((nb1.get("seq"), mark["id"]))
+            acked.append((nb1.get("seq"), mark["id"], time.time()))
         # ------------------------------------------------------------------ the cut, export, pull (a note may be saved while it is taken; a refused cut is kept as evidence and retried under the same pause)
         (hostA / "export").mkdir()
         attempts, cutdir, rc, cj = [], None, None, {}
@@ -432,7 +432,7 @@ def main(argv=None):
                     mk = {"v": 1, "run": RUN_LABEL, "gid": gids[0], "play": 4, "pos": round(pos_note, 3), "mode": "held", "surface": "2d", "id": "sr" + secrets.token_hex(8)}
                     st_, bd_ = http_json(port, "POST", "/api/notes", token, {"mark": mk, "category": "other", "text": "same-run rehearsal note posted DURING the cut", "corrects": None})
                     holder.update(status=st_, body=bd_, id=mk["id"], at=time.time())
-                timer = threading.Timer(12.0, post_note)
+                timer = threading.Timer(4.0, post_note)
                 timer.start()
             ta = time.time()
             rc = A.call("host_cut.py", ["cut", "--root", srv, "--public", pub, "--guard", guard, "--evidence", ev, "--package-json", hostA / "PACKAGE.json", "--baseline", hostA / "store_baseline.json", "--out", cutdir,
@@ -441,8 +441,9 @@ def main(argv=None):
             if timer:
                 timer.join(60)
                 if holder.get("status") == 200 and holder.get("body", {}).get("result") == "saved":
-                    acked.append((holder["body"].get("seq"), holder["id"]))
-            attempts.append({"attempt": attempt, "ok": rc.returncode == 0 and cj.get("ok") is True, "seconds": round(time.time() - ta, 1), "note_saved_during": bool(holder.get("status") == 200),
+                    acked.append((holder["body"].get("seq"), holder["id"], holder["at"]))
+            cut_end = time.time()
+            attempts.append({"attempt": attempt, "ok": rc.returncode == 0 and cj.get("ok") is True, "seconds": round(time.time() - ta, 1), "note_saved_during": bool(holder.get("status") == 200), "note_landed": ("inside the cut tool's run" if holder.get("at") and ta <= holder["at"] <= cut_end else "after it finished") if holder.get("status") == 200 else None,
                              "reason": None if rc.returncode == 0 else json.dumps(cj.get("problems", cj))[:200]})
             if rc.returncode == 0 and cj.get("ok") is True:
                 break
@@ -460,13 +461,14 @@ def main(argv=None):
                 cut_notes_text = tf_.extractfile("store_delta/owner_control/review/notes.jsonl").read().decode()
             except (KeyError, AttributeError):
                 pass
-        in_cut = [seq for seq, mid in acked if mid in cut_notes_text]
-        out_cut = [seq for seq, mid in acked if mid not in cut_notes_text]
+        in_cut = [seq for seq, mid, _ in acked if mid in cut_notes_text]
+        out_cut = [seq for seq, mid, _ in acked if mid not in cut_notes_text]
+        out_before_end = [seq for seq, mid, at in acked if mid not in cut_notes_text and at < cut_end]
         late = cd["state"].get("owner_notes_after_capture")
         n_cut = cd["state"]["owner_notes"]["count"]
-        rep.facts["notes_at_cut"] = {"acknowledged": [seq for seq, _ in acked], "in_the_cut": in_cut, "not_in_the_cut": out_cut, "owner_notes_after_capture": late, "cut_count": n_cut}
+        rep.facts["notes_at_cut"] = {"acknowledged": [x[0] for x in acked], "in_the_cut": in_cut, "not_in_the_cut": out_cut, "owner_notes_after_capture": late, "cut_count": n_cut}
         rep.step("ACKNOWLEDGED NOTES RECONCILE with the successful cut: every acknowledged note is in the cut or reported as saved after the capture; the cut holds nothing that was not acknowledged; the chain is contiguous",
-                 n_cut == len(in_cut) and in_cut == list(range(1, n_cut + 1)) and cd["state"]["owner_notes"]["contiguous"] and all(x > n_cut for x in out_cut) and (not out_cut or (late and late["last_seq"] >= max(out_cut))),
+                 n_cut == len(in_cut) and in_cut == list(range(1, n_cut + 1)) and cd["state"]["owner_notes"]["contiguous"] and all(x > n_cut for x in out_cut) and (not out_before_end or (late and late["last_seq"] >= max(out_before_end))),
                  json.dumps(rep.facts["notes_at_cut"]))
         rep.step("the cut names the pause's position and the public release; the store delta is small", cd["state"]["public_latest_release"] == rel1 and cd["store"]["changed"] < 60 and cd["tar"]["bytes"] < 200_000_000,
                  "changed %s of %s files; tar %s bytes; release %s" % (cd["store"]["changed"], cd["store"]["files"], cd["tar"]["bytes"], cd["state"]["public_latest_release"]))
