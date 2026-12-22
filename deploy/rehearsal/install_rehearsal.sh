@@ -12,7 +12,7 @@
 #   ETC_DIR [/etc/dflv2]   MIN_FREE_GB [6: the floor the monitor stops the broadcast at]   MAX_PUBLIC_GB [3]   CHECK_URL [https://$HOST]   CHECK_WAIT_S [180]
 #   FORCE_DNS=1 (go on although the host does not resolve here)   ALLOW_NON_ROOT=1 (tests only)
 #   TLS_MODE [external when HOST is an IPv4 address, else acme-name; external for a certificate pair Certbot issued (the plan for an IP-address host); acme-ip only if native issuance was verified for the pinned Caddy: docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md]
-#   TLS_DIR [/etc/dfl-tls]   MIN_CERT_HOURS [84]   AUTH_FILE [$ETC_DIR/rehearsal_auth.caddy: ONE `basic_auth` block with a bcrypt hash made on this
+#   CADDY_TESTS_RECEIPT [$ETC_DIR/caddy_tests_receipt.json: required, for this commit]   TLS_DIR [/etc/dfl-tls]   MIN_CERT_HOURS [84]   AUTH_FILE [$ETC_DIR/rehearsal_auth.caddy: ONE `basic_auth` block with a bcrypt hash made on this
 #   server by `caddy hash-password`, root-owned, mode 0640, readable by Caddy's group; the installer refuses to go on without it and never prints it]
 #   DFL_REHEARSAL_BASIC=user:password (the same credentials, ONLY to run the authenticated checks at the end; typed with `read -rs`, never on a command line)
 # Exit codes: 2 package/paths/commands, 3 no rollback copy, 4 DNS, 5 pre-flight, 6 Caddy rejected the block (before any change), 7 the live server check failed (block removed again),
@@ -98,6 +98,10 @@ COMMIT="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['commi
 case "$COMMIT" in *[!0-9a-f]*|"") die 2 "PACKAGE.json has no 40-hex commit";; esac
 [ "${#COMMIT}" = 40 ] || die 2 "PACKAGE.json has no 40-hex commit"
 say "rehearsal package for commit $COMMIT verified"
+# the real-Caddy tests must have RUN and PASSED on this host for this commit (a skipped test is not a pass): tools/caddy_tests_receipt.py run ... writes the receipt
+CADDY_TESTS_RECEIPT="${CADDY_TESTS_RECEIPT:-$ETC_DIR/caddy_tests_receipt.json}"
+if [ "${SKIP_CADDY_RECEIPT:-}" = 1 ] && [ "${ALLOW_NON_ROOT:-}" = 1 ]; then say "NOTE: real-Caddy receipt not required (tests only)"
+else python3 -I "$PKG/repo/tools/caddy_tests_receipt.py" verify "$CADDY_TESTS_RECEIPT" --commit "$COMMIT" || die 6 "no passing real-Caddy test receipt for commit $COMMIT at $CADDY_TESTS_RECEIPT. Run the 11 tests with a real Caddy first (docs/SINGLE_HOST_REHEARSAL_PROPOSAL_2026-12-22.md, step 5). Nothing was changed."; fi
 case "$REH" in /srv/dflv2|/srv/dflv2/*|/var/www|/var/www/*|/|"") die 2 "REH=$REH is a production or system path";; esac
 case "$(basename "$REH")" in *rehearsal*) ;; *) die 2 "REH must be a folder with 'rehearsal' in its name (got $REH)";; esac
 [ ! -e "$REH" ] || die 2 "$REH already exists. Nothing is overwritten: remove it with  sh uninstall_rehearsal.sh --purge  first."

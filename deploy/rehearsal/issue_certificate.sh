@@ -7,14 +7,14 @@
 #   1. refuses unless Certbot >= 5.4 is installed (older versions cannot do a WEBROOT challenge for an IP address); never installs software itself
 #   2. creates ONE folder for challenge files, $WEBROOT, owned by root, with nothing else in it, and installs a Caddy block that serves ONLY /.well-known/acme-challenge/* from it
 #      over plain HTTP and redirects everything else to https://HOST (render-acme80; no viewer, no feed, no log, no listing); validates; reloads (never restarts)
-#   3. runs  certbot certonly --preferred-profile shortlived --webroot --webroot-path $WEBROOT --ip-address HOST --deploy-hook deploy/rehearsal/certbot_deploy_hook.sh
+#   3. only if the OWNER has already read and accepted the subscriber agreement by registering an account (this script never passes --agree-tos): runs  certbot certonly --preferred-profile shortlived --webroot --webroot-path $WEBROOT --ip-address HOST --deploy-hook deploy/rehearsal/certbot_deploy_hook.sh
 #      (adds --staging for CERT_MODE=staging); the hook copies the pair to $TLS_DIR/HOST/, checks it (key not world-readable, key matches, names HOST, valid >= MIN_CERT_HOURS) and reloads
 #   4. production only: checks the pair once more and says what it found (never any key material)
 # It never reads or writes the viewer, feed, private or monitor folders, never creates credentials, never opens another port, never uses a bypass. Everything it adds is listed on exit.
 # Environment (defaults in brackets): HOST (required, a public IPv4)  CERT_MODE (required: staging or production)  WEBROOT [/var/lib/dfl-acme/webroot]  TLS_DIR [/etc/dfl-tls]
-#   CADDY_DIR [/etc/caddy]  CONF_D [$CADDY_DIR/conf.d]  CADDYFILE [$CADDY_DIR/Caddyfile]  CADDY_GROUP [caddy]  MIN_CERT_HOURS [84]  CERTBOT [certbot]  EMAIL [none: --register-unsafely-without-email]
+#   CADDY_DIR [/etc/caddy]  CONF_D [$CADDY_DIR/conf.d]  CADDYFILE [$CADDY_DIR/Caddyfile]  CADDY_GROUP [caddy]  MIN_CERT_HOURS [84]  CERTBOT [certbot]  LE_ACCOUNTS [/etc/letsencrypt/accounts]
 #   ALLOW_NON_ROOT=1 (tests only)
-# Exit codes: 2 usage/paths/commands, 3 Certbot too old, 6 Caddy rejected the challenge block (nothing changed), 9 Certbot failed, 10 the issued pair failed its checks.
+# Exit codes: 2 usage/paths/commands, 3 Certbot too old, 6 Caddy rejected the challenge block (nothing changed), 9 Certbot failed, 10 the issued pair failed its checks, 11 the owner has not registered a Let's Encrypt account (subscriber agreement) yet.
 set -eu
 umask 022
 PKG="${1:?usage: issue_certificate.sh PACKAGE_DIR}"
@@ -54,13 +54,22 @@ fi
 rm -f "$BLOCK.before"
 say "challenge block installed: $BLOCK (serves only /.well-known/acme-challenge/* from $WEBROOT)"
 
+# ---- 3a. The subscriber agreement is the OWNER's to accept: this script never passes --agree-tos, never registers an account and never picks an e-mail address.
+# The owner reads the agreement and registers once per server, by hand, before this step:   certbot register [--staging] [--email ADDRESS | --register-unsafely-without-email]
+case "$CERT_MODE" in staging) SERVER_DIR=acme-staging-v02.api.letsencrypt.org;; *) SERVER_DIR=acme-v02.api.letsencrypt.org;; esac
+LE_ACCOUNTS="${LE_ACCOUNTS:-/etc/letsencrypt/accounts}"
+if [ -z "$(ls -A "$LE_ACCOUNTS/$SERVER_DIR/directory" 2>/dev/null || true)" ]; then
+  say "the challenge block stays in place (it serves nothing but challenge files)."
+  die 11 "no Let's Encrypt account exists for the $CERT_MODE server. The owner must read the subscriber agreement (https://letsencrypt.org/repository/) and register once, by hand:  $CERTBOT register$( [ "$CERT_MODE" = staging ] && printf ' --staging' ) --agree-tos  (adding --email ADDRESS or --register-unsafely-without-email). Then run this again."
+fi
+say "a Let's Encrypt account for the $CERT_MODE server exists (registered by the owner)"
+
 # ---- 3. Certbot, explicit issuance; the deploy hook installs and checks the pair
 mkdir -p "$TLS_DIR"; chmod 755 "$TLS_DIR"
 HOOK="$PKG/repo/deploy/rehearsal/certbot_deploy_hook.sh"
 LINEAGE="$HOST"; [ "$CERT_MODE" = staging ] && LINEAGE="$HOST-staging"
-set -- certonly --non-interactive --agree-tos --preferred-profile shortlived --webroot --webroot-path "$WEBROOT" --ip-address "$HOST" --cert-name "$LINEAGE" \
+set -- certonly --non-interactive --preferred-profile shortlived --webroot --webroot-path "$WEBROOT" --ip-address "$HOST" --cert-name "$LINEAGE" \
   --deploy-hook "env TLS_DIR=$TLS_DIR CADDY_GROUP=$CADDY_GROUP CADDYFILE=$CADDYFILE MIN_CERT_HOURS=$MIN_CERT_HOURS TOOLS=$PKG/repo/tools sh $HOOK"
-if [ -n "${EMAIL:-}" ]; then set -- "$@" --email "$EMAIL"; else set -- "$@" --register-unsafely-without-email; fi
 [ "$CERT_MODE" = staging ] && set -- "$@" --staging
 say "running certbot ($CERT_MODE)"
 "$CERTBOT" "$@" || die 9 "Certbot failed (see above). Nothing else was changed; the challenge block stays until uninstall."

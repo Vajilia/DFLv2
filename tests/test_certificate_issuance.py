@@ -47,10 +47,13 @@ class Issuance(unittest.TestCase):
         Path(self.d, 'caddy', 'Caddyfile').write_text('import /etc/caddy/conf.d/*.caddy\n')
         self.web = os.path.join(self.d, 'var', 'lib', 'dfl-acme', 'webroot')
         self.tls = os.path.join(self.d, 'etc-dfl-tls')
+        self.acc = os.path.join(self.d, 'le-accounts')
+        for srv in ('acme-v02.api.letsencrypt.org', 'acme-staging-v02.api.letsencrypt.org'):
+            os.makedirs(os.path.join(self.acc, srv, 'directory', 'owner-registered-account'))
 
     def run_sh(self, **env):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', HOST=HOST, CERT_MODE='production', WEBROOT=self.web.replace(self.d, '/tmp/' + os.path.basename(self.d), 1),
-                 TLS_DIR=self.tls, CADDY_GROUP='root', CADDY_DIR=os.path.join(self.d, 'caddy'), CADDYFILE=os.path.join(self.d, 'caddy', 'Caddyfile'), CERTBOT='certbot')
+                 TLS_DIR=self.tls, CADDY_GROUP='root', LE_ACCOUNTS=self.acc, CADDY_DIR=os.path.join(self.d, 'caddy'), CADDYFILE=os.path.join(self.d, 'caddy', 'Caddyfile'), CERTBOT='certbot')
         e.update(env)
         return subprocess.run(['sh', str(DEPLOY / 'issue_certificate.sh'), self.pkg], capture_output=True, text=True, env=e)
 
@@ -70,9 +73,11 @@ class Issuance(unittest.TestCase):
         self.assertLess(i_validate, i_reload)
         self.assertLess(i_reload, i_certbot, 'the challenge block must be live before Certbot asks the CA')
         cb = calls[i_certbot]
-        for want in ('--preferred-profile shortlived', '--webroot', '--ip-address ' + HOST, '--deploy-hook', '--cert-name ' + HOST + ' ', '--register-unsafely-without-email'):
+        for want in ('--preferred-profile shortlived', '--webroot', '--ip-address ' + HOST, '--deploy-hook', '--cert-name ' + HOST + ' '):
             self.assertIn(want, cb)
         self.assertNotIn('--staging', cb)
+        for never in ('--agree-tos', '--email', '--register-unsafely-without-email', 'register'):
+            self.assertNotIn(never, cb, 'the owner accepts the subscriber agreement, never this script')
         self.assertNotIn('restart', self.calls())
         self.assertTrue(os.path.exists(os.path.join(self.tls, HOST, 'fullchain.pem')))
         self.assertEqual(os.stat(os.path.join(self.tls, HOST, 'privkey.pem')).st_mode & 0o777, 0o640)
@@ -88,6 +93,7 @@ class Issuance(unittest.TestCase):
         r = self.run_sh(CERT_MODE='staging')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn('--staging', self.calls())
+        self.assertNotIn('--agree-tos', self.calls())
         self.assertIn('--cert-name %s-staging' % HOST, self.calls())
         self.assertIn('NOT trusted', r.stdout)
         self.assertTrue(os.path.exists(os.path.join(self.tls, HOST, 'fullchain.pem')), 'the hook strips the -staging suffix: same place as the real pair, replaced by it later')
@@ -120,6 +126,16 @@ class Issuance(unittest.TestCase):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertFalse(os.path.exists(self.block()))
         self.assertNotIn('certbot certonly', self.calls())
+
+    def test_without_the_owners_account_nothing_is_requested_and_nothing_is_registered(self):
+        shutil.rmtree(os.path.join(self.acc, 'acme-v02.api.letsencrypt.org'))
+        r = self.run_sh()
+        self.assertEqual(r.returncode, 11, r.stdout + r.stderr)
+        self.assertIn('subscriber agreement', r.stderr)
+        self.assertNotIn('certbot certonly', self.calls())
+        self.assertNotIn('certbot register', self.calls())
+        self.assertFalse(os.path.exists(os.path.join(self.tls, HOST)))
+        self.assertEqual(self.run_sh(CERT_MODE='staging').returncode, 0, 'the staging account is separate and exists')
 
     def test_caddy_rejecting_the_block_removes_it_and_never_asks_the_ca(self):
         r = self.run_sh(CADDY_RC='1')

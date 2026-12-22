@@ -65,7 +65,7 @@ class Deploy(unittest.TestCase):
 
     def run_sh(self, script, *args, **env):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', REH=self.reh, SRC_ROOT=self.src, CADDY_DIR=self.caddy_dir,
-                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0', AUTH_FILE=self.auth, DFL_REHEARSAL_BASIC='viewer:dummy-test-password')
+                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0', AUTH_FILE=self.auth, DFL_REHEARSAL_BASIC='viewer:dummy-test-password', SKIP_CADDY_RECEIPT='1')
         e.update(env)
         return subprocess.run(['sh', str(DEPLOY / script), *args], capture_output=True, text=True, env=e)
 
@@ -134,6 +134,23 @@ class Deploy(unittest.TestCase):
         os.makedirs(os.path.join(web, 'feed'))
         open(os.path.join(web, 'index.html'), 'w').write('<!doctype html><script src="a.js"></script>')
         return web
+
+    def test_without_a_passing_real_caddy_receipt_for_this_commit_nothing_is_installed(self):
+        import json, time
+        rec = os.path.join(self.d, 'receipt.json')
+        r = self.run_sh('install_rehearsal.sh', self.pkg, SKIP_CADDY_RECEIPT='', CADDY_TESTS_RECEIPT=rec)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn('real-Caddy', r.stderr)
+        self.untouched()
+        base = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": self.meta['commit'], "caddy_version": "v2 test", "tests_run": 11, "skipped": 0, "failures": 0, "errors": 0, "time": time.time()}
+        for bad in ({"skipped": 11, "ok": False}, {"commit": "0" * 40}, {"tests_run": 7}):
+            open(rec, 'w').write(json.dumps(dict(base, **bad)))
+            r = self.run_sh('install_rehearsal.sh', self.pkg, SKIP_CADDY_RECEIPT='', CADDY_TESTS_RECEIPT=rec)
+            self.assertEqual(r.returncode, 6, (bad, r.stdout + r.stderr))
+            self.untouched()
+        open(rec, 'w').write(json.dumps(base))                                        # a good receipt gets past this gate (and stops at the next, with a failing pre-flight)
+        r = self.run_sh('install_rehearsal.sh', self.pkg, SKIP_CADDY_RECEIPT='', CADDY_TESTS_RECEIPT=rec, REAL_PREFLIGHT='1')
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
 
     def test_without_the_credentials_file_nothing_is_installed_and_there_is_no_open_fallback(self):
         os.remove(self.auth)
