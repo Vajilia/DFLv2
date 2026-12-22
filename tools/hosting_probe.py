@@ -192,9 +192,8 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("--scale", type=float, default=1.0)
     ap.add_argument("--cpu-seconds", type=int, default=60)
-    ap.add_argument("--allow-privileged", action="store_true", help="tests only; the real run must be unprivileged")
     a = ap.parse_args(argv)
-    if os.geteuid() == 0 and not a.allow_privileged:
+    if os.geteuid() == 0:
         refuse("run as an ordinary user, not root")
     if not 0 < a.scale <= 1.0:
         refuse("scale must be above 0 and at most 1")

@@ -4,7 +4,7 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
 import hosting_probe as hp
 
-TINY = ["--scale", "0.002", "--cpu-seconds", "1", "--allow-privileged"]
+TINY = ["--scale", "0.002", "--cpu-seconds", "1"]
 
 
 def slurp(path):
@@ -14,6 +14,10 @@ def slurp(path):
 
 class HostingProbe(unittest.TestCase):
     def setUp(self):
+        # the probe refuses root with no override; the tests pretend to be an ordinary user
+        patcher = mock.patch.object(hp.os, "geteuid", return_value=1000)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.t = tempfile.TemporaryDirectory()
         self.addCleanup(self.t.cleanup)
         self.work = os.path.join(self.t.name, "work")
@@ -97,15 +101,18 @@ class HostingProbe(unittest.TestCase):
     def test_bounds_on_scale_and_cpu_seconds(self):
         for bad in (["--scale", "0"], ["--scale", "1.5"], ["--scale", "-1"], ["--cpu-seconds", "0"], ["--cpu-seconds", "121"]):
             with self.assertRaises(SystemExit):
-                self.run_main("--allow-privileged", *bad)
+                self.run_main(*bad)
         self.assertFalse(os.path.exists(self.work))
         self.assertFalse(os.path.exists(self.out))
 
-    def test_refuses_root_unless_told(self):
+    def test_refuses_root_and_has_no_override(self):
         with mock.patch.object(hp.os, "geteuid", return_value=0):
-            with self.assertRaises(SystemExit):
-                self.run_main("--scale", "0.002", "--cpu-seconds", "1")
+            for extra in ([], ["--allow-privileged"]):
+                with self.assertRaises(SystemExit):
+                    self.run_main("--scale", "0.002", "--cpu-seconds", "1", *extra)
         self.assertFalse(os.path.exists(self.work))
+        self.assertFalse(os.path.exists(self.out))
+        self.assertNotIn("privileged", slurp(hp.__file__))
 
     def test_refuses_when_inodes_or_allocated_blocks_are_short(self):
         real = os.statvfs(self.t.name)
