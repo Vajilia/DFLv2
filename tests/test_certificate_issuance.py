@@ -40,9 +40,13 @@ class Issuance(unittest.TestCase):
              'mkdir -p %s/$lin && cp %s/pair/fullchain.pem %s/pair/privkey.pem %s/$lin/ && chmod 600 %s/$lin/privkey.pem\n'
              'RENEWED_LINEAGE=%s/$lin sh -c "$hook"\n' % (self.log, self.live, self.d, self.d, self.live, self.live, self.live))
         make_pair(os.path.join(self.d, 'pair'), HOST)
-        self.pkg = os.path.join(self.d, 'pkg'); os.makedirs(self.pkg)
-        shutil.copytree(ROOT / 'tools', os.path.join(self.pkg, 'repo', 'tools'), ignore=shutil.ignore_patterns('__pycache__'))
-        shutil.copytree(DEPLOY, os.path.join(self.pkg, 'repo', 'deploy', 'rehearsal'))
+        self.lay = os.path.join(self.d, 'layout')                          # tools-only: two tools, the scripts and templates; no package, no repo/ folder
+        os.makedirs(os.path.join(self.lay, 'tools')); os.makedirs(os.path.join(self.lay, 'deploy', 'rehearsal'))
+        for n in ('render_rehearsal_caddy.py',):
+            shutil.copy(ROOT / 'tools' / n, os.path.join(self.lay, 'tools', n))
+        for n in os.listdir(DEPLOY):
+            if n.endswith('.sh') or n.endswith('.template'):
+                shutil.copy(DEPLOY / n, os.path.join(self.lay, 'deploy', 'rehearsal', n))
         self.conf = os.path.join(self.d, 'caddy', 'conf.d'); os.makedirs(self.conf)
         Path(self.d, 'caddy', 'Caddyfile').write_text('import /etc/caddy/conf.d/*.caddy\n')
         self.web = os.path.join(self.d, 'var', 'lib', 'dfl-acme', 'webroot')
@@ -55,7 +59,7 @@ class Issuance(unittest.TestCase):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', HOST=HOST, CERT_MODE='production', WEBROOT=self.web.replace(self.d, '/tmp/' + os.path.basename(self.d), 1),
                  TLS_DIR=self.tls, CADDY_GROUP='root', LE_ACCOUNTS=self.acc, CADDY_DIR=os.path.join(self.d, 'caddy'), CADDYFILE=os.path.join(self.d, 'caddy', 'Caddyfile'), CERTBOT='certbot')
         e.update(env)
-        return subprocess.run(['sh', str(DEPLOY / 'issue_certificate.sh'), self.pkg], capture_output=True, text=True, env=e)
+        return subprocess.run(['sh', os.path.join(self.lay, 'deploy', 'rehearsal', 'issue_certificate.sh')], capture_output=True, text=True, env=e)
 
     def calls(self):
         return Path(self.log).read_text() if os.path.exists(self.log) else ''

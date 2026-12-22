@@ -1,6 +1,8 @@
 # One conditional rehearsal on one isolated host: access gate first, same host after (2026-12-22)
 
-Status: a proposal and a repository change. **Nothing was bought, created, requested or deployed.** No certificate was requested, no DNS changed, no server provisioned, no league created. Candidate 5 is untouched.
+Status: **approved in scope by Jeph (relayed by ChatGPT, 08:45 UTC); launch still needs Jeph present at the console.** Repository and stand-in tests only so far.
+
+Original status line: a proposal and a repository change. **Nothing was bought, created, requested or deployed.** No certificate was requested, no DNS changed, no server provisioned, no league created. Candidate 5 is untouched.
 
 ## 1. The decision in one page (for Jeph)
 
@@ -12,8 +14,8 @@ Status: a proposal and a repository change. **Nothing was bought, created, reque
 | If access fails | The rehearsal is **not** moved to a third-party wildcard name automatically. Any other hostname route (a name under the project domain, or a wildcard-IP service) is a new decision for Jeph. |
 | Time budget | Planned window **about 57.5 hours** (45 min access + 0.5 h operator checks + build, hard deadline 90 min + staging + 48 h run with a 54 h daemon cap + cleanup). **Destroy deadline 72 hours from creation, cleanup included.** |
 | Cost | Gate fails: about **$0.02** (1 hour). Planned: about **$1.03**. Everything slips to 72 h: about **$1.29**. (2 GiB, $0.01786 per hour, per second, before tax; a powered-off host is still billed; only destroying stops it.) |
-| Optional costs | 4 GiB plan: about $1.03 more for the window (not recommended blind: the first run measures). Uptime check: first free, $1 a month beyond (provider terms not verifiable from the workspace). Nothing else. |
-| Alert recipient | **Jeph**, at an address he types into the provider's alert form himself (spend alert, CPU/disk alerts, one uptime check). Claude does not know or store it. |
+| Optional costs | None are needed. 4 GiB plan: about $1.03 more (not recommended: the first run measures). One Uptime **PING** check: $1.00 a month billed hourly, so about $0.11 for 72 hours; the account gets 672 free check-hours a month, so $0 if the website's own check has not used them (**[VALIDATE]**: I could not find the Uptime page in the control panel from here; Jeph looks at it). Alerts cost nothing. |
+| Alert recipient | **Jeph**, at an address he types into the provider's alert form himself (a spend alert, CPU and disk alerts, one Uptime ping check). Claude does not know or store it. |
 | Shutdown | **Jeph clicks destroy**, at the latest 72 h after creation. The daemon stops itself at its 54 h cap and the sign-in-protected site keeps nothing public after that, but the host and its bill continue until it is destroyed. Neither chat can destroy it. |
 | What I need from Jeph | A yes or no to the above. No action and no spending until then. |
 
@@ -28,6 +30,8 @@ Status: a proposal and a repository change. **Nothing was bought, created, reque
 | Deploy hook: copies the pair as real files (0640, root:caddy), checks it, validates Caddy's configuration, reloads (never restarts), puts the old pair back on any failure | `deploy/rehearsal/certbot_deploy_hook.sh` | covered by the same tests | |
 | Phase B installer defaults to `external` for an IPv4 host and refuses (exit 6) without a good pair, before any change | `deploy/rehearsal/install_rehearsal.sh` | 3 new tests (18 in the file) | |
 | The gate: certificate with the system's trust (no bypass option), 401 and challenge header on 15 paths x 6 methods, plain HTTP only redirects, authenticated dummy file, wrong credentials refused, `--min-cert-hours` | `tools/rehearsal_tls_gate.py` | 9 tests against a labelled stand-in server | the same against real Caddy |
+| Access phase from a tools-only layout (`access_gate.sh up`/`down`, switching roots re-runs the gate) | `deploy/rehearsal/access_gate.sh` | 8 tests: clean layout (two tools, no src/site/store/package), inert roots, open server and untrusted certificate fail, wrong credentials fail, refusals change nothing, root switch rolls back | on real Caddy |
+| Receipt that the real tests ran | `tools/caddy_tests_receipt.py`, enforced by `install_rehearsal.sh` | 4 + 1 installer test: skipped, failed, too few, other commit, old receipt all refused | the run itself |
 | Real-Caddy tests | `tests/test_caddy_integration.py` | **11 tests, all SKIPPED** (no Caddy binary here; none was obtained) | run them on the host before the build |
 | Monitor with a private sign-in | `tools/rehearsal_check.py` | see section 5 | |
 
@@ -54,15 +58,26 @@ ln -s /opt/certbot/bin/certbot /usr/local/bin/certbot
 
 `5.12.1` is the newest release on the package index today. It has **not** been exercised against an IP certificate; that is what the staging step is for. If a later release is chosen, the exact version used is written into the rehearsal record. The script refuses anything below 5.4 and never installs software itself.
 
-### Order on the host (nothing before step 1 exists on the host)
+### Order on the host (nothing before step 1 exists on the host; every step is Jeph's hands or a line he pastes)
 
-1. Firewall: SSH from the owner, ports 80 and 443 from anywhere (the CA cannot be allow-listed). Install Caddy (from the distribution's published repository, version recorded) and Certbot as above.
-2. `HOST=<ip> CERT_MODE=staging sh issue_certificate.sh PKG` then, if it passes, delete the staging pair and run it again with `CERT_MODE=production`. (Phase A holds no viewer, feed, credentials or league data; its folder serves challenge files only.)
-3. The owner makes the sign-in file with `caddy hash-password` (types the password; Claude never types or sees it).
-4. `sh install_rehearsal.sh PKG` (phase B): refuses without a good pair; installs the private block; runs the gate with the dummy file.
-5. Run the 11 real-Caddy tests on the host (`DFL_CADDY=$(which caddy) python3 -m unittest tests.test_caddy_integration`; they use their own test certificate on `localhost`, never the real pair).
-6. External checks, from outside the host: the CA's successful validation proves port 80; the owner opens `https://<ip>` in his own browser: a **trusted** certificate with no warning, a sign-in prompt, and (after typing the password himself) the dummy file only.
-7. **Minute 45 decision.** Pass: continue (operator checklist B to D). Fail: destroy.
+Pin: the commit named in the final report. The host never receives the league, a store, a package or the viewer build until after the minute-45 decision.
+
+1. Firewall (DigitalOcean Cloud Firewall): SSH from the owner, **ICMP and ports 80 and 443 from anywhere** (the CA cannot be allow-listed). Install Caddy from the distribution's published repository and Certbot as above; record both versions.
+2. Tools-only layout (the repository is public; nothing else is fetched):
+   ```
+   apt-get install -y git
+   git clone --no-checkout https://github.com/Vajilia/DFLv2.git /opt/dfl-src
+   mkdir -p /opt/dfl-access /opt/dfl-check
+   git -C /opt/dfl-src archive <PIN> tools/render_rehearsal_caddy.py tools/rehearsal_tls_gate.py tools/caddy_tests_receipt.py deploy/rehearsal | tar -x -C /opt/dfl-access
+   git -C /opt/dfl-src archive <PIN> tools tests site deploy | tar -x -C /opt/dfl-check      # for the 11 real-Caddy tests only: no src/, no store, no league
+   ```
+3. **Jeph accepts the Let's Encrypt subscriber agreement himself** (https://letsencrypt.org/repository/), once per server, by hand: `certbot register --staging --agree-tos [--email ADDRESS | --register-unsafely-without-email]`, then the same without `--staging`. No script in this repository passes `--agree-tos`, registers an account or chooses an e-mail address; `issue_certificate.sh` stops with exit 11 if the account is missing.
+4. `HOST=<ip> CERT_MODE=staging sh /opt/dfl-access/deploy/rehearsal/issue_certificate.sh`, then delete the staging pair (`certbot delete --cert-name <ip>-staging; rm -rf /etc/dfl-tls/<ip>`) and run again with `CERT_MODE=production`. A staging pair is never served and never trusted: the gate has no option for it.
+5. Jeph makes the sign-in file with `caddy hash-password` (password typed by him) and the 11 real-Caddy tests run: `python3 -I /opt/dfl-check/tools/caddy_tests_receipt.py run --caddy $(command -v caddy) --out /etc/dflv2/caddy_tests_receipt.json`. The receipt is written as passing **only** if all 11 ran, none skipped, none failed; `install_rehearsal.sh` refuses without a passing receipt for its commit (`verify`).
+6. Access phase: `read -rs DFL_REHEARSAL_BASIC; export DFL_REHEARSAL_BASIC` (user:password, typed by Jeph), then `sh /opt/dfl-access/deploy/rehearsal/access_gate.sh up` with `HOST=<ip>`. It serves inert roots only (one placeholder page and the dummy `gate.json`), then runs the gate: trusted certificate matching the address, anonymous callers refused on 15 paths x 6 methods, HTTP only redirects, authenticated dummy file, wrong credentials refused. Failure removes the block again (exit 7).
+7. External checks: the CA's successful validation proves port 80; Jeph opens `https://<ip>` in his own browser: no certificate warning, a sign-in prompt, the dummy file only after he types the password.
+8. **Minute 45 decision.** All of steps 4 to 7 passed: continue. Otherwise destroy and finish cleanup by minute 60.
+9. Switching roots (after the receipt, still before any build): `ALLOW_REAL_ROOTS=1 FEED_ROOT=... SITE_ROOT=... sh access_gate.sh up` renders the block for the real folders and runs the gate again, anonymous and authenticated; the dummy file is removed afterwards. `install_rehearsal.sh` repeats the same proof as its last step with the real server.
 
 Required before **any** build: steps 4, 5 and 6 pass. Archive checks (`verify_archive_records.py --deep`, `verify_archive_independent.py --deep`, `verify_playback_against_archive.py`) are **re-run on the actual rehearsal build before anything is served**, not inferred from the retained fixture.
 
@@ -70,15 +85,15 @@ Required before **any** build: steps 4, 5 and 6 pass. Archive checks (`verify_ar
 
 * Real Caddy validating the private block, failing closed without the credentials file, keeping the 401 challenge, and not auto-redirecting the plain-HTTP block's host (the gate checks the redirect directly).
 * Let's Encrypt issuing an IP certificate with the pinned Certbot, and the exact profile name accepted.
-* The provider's uptime check being able to expect a 401 (otherwise it is a TCP check on 443; neither carries the viewers' credentials).
+* Whether the free Uptime check is already used (Jeph reads the Uptime page); the ping check itself is documented.
 
-## 5. Monitoring and the private sign-in
+## 5. Alerts and monitoring, checked against the provider's published semantics
 
-Finding, fixed and tested (`tests/test_rehearsal_check.py`, `PrivateSiteMonitor`, 3 tests; whole file 31): without credentials, the monitor's probes of the private site would have logged "future URL served" and HTTP-rule violations every cycle on a plain 401, and tripped the guard. Now:
-
-* With `DFL_REHEARSAL_BASIC` in the monitor's own root-only environment file and the site reached by its **public address** (an IP certificate does not match `127.0.0.1`), the checks run normally and report no violations.
-* Without or with wrong credentials the monitor reports one distinct fault, `monitor_auth_refused`, and after three cycles `monitor_blind`: the monitor is blind, which is neither a leak nor an outage, and the daemon's health still comes from its heartbeat.
-* The external uptime check expects 401 (or is TCP). A permanent sign-in prompt is therefore the **normal** state and cannot be reported as an outage.
+* **Correction to my earlier plan.** DigitalOcean's Uptime documentation says an HTTP or HTTPS check counts any response outside 200 to 299 as an outage. A private site answers 401 to everyone without the password, so an HTTPS check would report a **permanent outage**, and an HTTPS check is also the only kind with certificate-expiry alerts. Therefore the external check is an **ICMP PING check** (the types are HTTPS, HTTP and PING; ping needs ICMP allowed in the firewall, step 1). A ping proves the host is reachable, not that Caddy answers; Caddy and the daemon are covered by the monitor below. The viewers' password never goes to the provider.
+* Alerts: one Uptime alert (downtime) by e-mail to Jeph; a spend alert; CPU and disk Insights alerts. Uptime alerts cost nothing and go to e-mail or Slack only. Created by Jeph, nothing else on the account touched.
+* **Daemon and clock, separate from availability** (`rehearsal_check.py watch`, already built and tested): `daemon_silent` fires only when the clock says *running* and its lease has expired and no PAUSE file exists; a paused broadcast never trips it. `clock_mismatch` compares the public and store clocks; `status_stale_running` catches a paused clock with a status that still says running. These pause the broadcast through the guard; they do **not** e-mail anyone if the host dies, which is the ping check's job.
+* **Private sign-in and the monitor** (fixed and tested earlier: `PrivateSiteMonitor`, 3 tests): with `DFL_REHEARSAL_BASIC` in the monitor's own root-only environment and the public address, no violations; without or with wrong credentials one distinct `monitor_auth_refused` (then `monitor_blind`), never a false outage or exposure finding.
+* Hole I am recording rather than hiding: nothing notifies Jeph if the **daemon** stops while the host stays up. The guard pauses the broadcast and the rehearsal is disposable; Jeph's look at the monitor log at the end (and the verdict command) is the check. A second alert path would be a paid extra.
 
 ## 6. Disagreements and open points
 

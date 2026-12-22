@@ -38,7 +38,7 @@ Findings from writing this: the old template had no access control at all; a `ha
 
 ## Monitoring without the viewers' credentials
 
-* Reachability from outside: a TCP or ping check on 443, or an HTTPS check that **expects 401**, if the provider's check can expect a status (not verified: the provider's pages are not reachable from the workspace). The viewers' credentials never go into a third-party monitor.
+* Reachability from outside: an **ICMP ping** Uptime check. DigitalOcean counts any HTTP(S) answer outside 200 to 299 as an outage, so an HTTPS check on this private site would report a permanent outage (corrected 08:50 UTC; see `docs/SINGLE_HOST_REHEARSAL_PROPOSAL_2026-12-22.md`, section 5). The viewers' credentials never go into a third-party monitor.
 * Health of the broadcast itself: the monitor and guard heartbeat already on the host (`rehearsal_check.py watch`, the daemon's `guard`), reported by the independent alerts in `docs/HOSTED_REHEARSAL_PROPOSAL_2026-12-22.md`.
 * The monitor on the host checks the server rules through `127.0.0.1` with the credentials from its own environment file (root-only), never from this repository.
 
