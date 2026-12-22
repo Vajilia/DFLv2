@@ -144,7 +144,9 @@ class Deploy(unittest.TestCase):
         os.symlink('/dev/null', self.auth)                                              # a link, an empty file or a loose mode are refused the same way
         self.assertEqual(self.run_sh('install_rehearsal.sh', self.pkg).returncode, 6)
         os.remove(self.auth)
-        open(self.auth, 'w').write('basic_auth {\n\tviewer $2a$14$' + 'A' * 53 + '\n}\n'); os.chmod(self.auth, 0o644)
+        with open(self.auth, 'w') as f:
+            f.write('basic_auth {\n\tviewer $2a$14$' + 'A' * 53 + '\n}\n')
+        os.chmod(self.auth, 0o644)
         r = self.run_sh('install_rehearsal.sh', self.pkg)
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         self.untouched()

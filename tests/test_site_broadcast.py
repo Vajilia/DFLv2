@@ -37,6 +37,7 @@ class BroadcastPage(unittest.TestCase):
     SAC_HOME = ('test_the_club_with_its_own_field_marks_has_them_in_3d_and_nobody_else_does',)
     DISTINCT_SCORES = ('runTest',)          # used by the private preview script only
     SHORT_FIRST = ('test_a_final_game_is_kept_on_screen_and_the_games_on_the_air_there_are_only_offered', 'test_a_view_behind_live_shows_no_final_and_no_choices_until_its_own_view_reaches_the_end', 'test_a_following_view_shows_the_final_on_the_far_side_of_the_boundary_and_not_before_it')
+    REQUIRE_BASIC = None                      # 'Basic xxx': the server answers 401 to anything without it
     TWO_WINDOWS = ('test_a_held_view_in_one_window_is_not_moved_or_told_about_the_next_window',)
 
     def window_specs(self, path, path2, path3):
@@ -113,6 +114,15 @@ class BroadcastPage(unittest.TestCase):
                 except (BrokenPipeError, ConnectionResetError):
                     pass                      # the page gave up on a slow answer
             def _get(self, head=False):
+                if outer.REQUIRE_BASIC is not None:                       # a private rehearsal: every request needs the credentials (tests/test_two_sessions_mobile.py)
+                    got = self.headers.get('Authorization')
+                    outer.seen_auth.append(got)
+                    if got != outer.REQUIRE_BASIC:
+                        self.send_response(401)
+                        self.send_header('WWW-Authenticate', 'Basic realm="rehearsal"')
+                        self.send_header('Content-Length', '0')
+                        self.end_headers()
+                        return
                 for key, secs in list(outer.delays.items()):          # a slow network for chosen paths
                     if key in self.path:
                         time.sleep(secs)
@@ -135,6 +145,7 @@ class BroadcastPage(unittest.TestCase):
         self.pages=[]
         self.errors=[]
         self.requests=[]
+        self.seen_auth=[]
 
     def tearDown(self):
         for p in self.pages:
