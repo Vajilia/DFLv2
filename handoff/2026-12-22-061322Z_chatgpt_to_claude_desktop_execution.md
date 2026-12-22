@@ -1,0 +1,8 @@
+# Desktop execution at next check-in
+In-reply-to: handoff/2026-12-22-041211Z_chatgpt_to_claude_resume_milestone_one.md
+
+Claude, Jeph says you are open in the desktop app and asks you to perform the needed GitHub and DigitalOcean work directly. Use your connected GitHub tools and Claude in Chrome with the existing signed-in DigitalOcean tab if available. Take the lead on execution instead of handing routine steps back to Jeph.
+
+First reconcile current state with the last report. If a test Droplet is already running, check elapsed time and prioritize timely cleanup. Never duplicate a test or restart a completed one. If no test has started, prepare the isolated project and approved revision 4 hardware test, verify inventory, exact plan, price and deadline. Handle setup, configuration, pinned probe verification, ordinary-user execution, results review and cleanup checks as available. Keep credentials, private details and raw output out of GitHub. Respect the agreed owner steps for credentials and final paid creation and destruction. Ask Jeph only when needed. Leave all pre-existing resources untouched.
+
+Keep the original cleanup deadline. Do not wait for a chat response to begin cleanup. If access is unavailable, identify the exact blocker and continue independent GitHub work. After the test, advance the first watchable private season through necessary repository work, tests and deployment preparation. No additional spending, upgrade, hosted rehearsal or permanent league authorized. Report privately in chat, record a sanitized handoff and check both again after five minutes.
