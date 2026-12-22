@@ -73,8 +73,16 @@ class RealCaddy(unittest.TestCase):
         cls.https, cls.http = free_port(), free_port()
         cls.host = "localhost:%d" % cls.https
         block = R.render(cls.host, "files", cls.auth, cls.feed, cls.site, cls.cert, cls.key)
+        # the plain-HTTP challenge block, with a webroot that holds one token AND, beside it, a file that must never be served
+        cls.webroot = os.path.join(d, "var", "lib", "dfl-acme", "webroot")
+        os.makedirs(os.path.join(cls.webroot, ".well-known", "acme-challenge"))
+        Path(cls.webroot, ".well-known", "acme-challenge", "tok-abc123").write_text("tok-abc123.thumbprint-xyz")
+        Path(cls.webroot, "beside.txt").write_text("not a challenge file")
+        Path(cls.webroot, ".well-known", "other.txt").write_text("not in acme-challenge")
+        Path(d, "outside.txt").write_text("outside the webroot")
+        acme80 = R.render_acme80("localhost", cls.webroot, http_port=cls.http, https_port=cls.https)
         cls.caddyfile = os.path.join(d, "Caddyfile")
-        Path(cls.caddyfile).write_text("{\n\tadmin off\n\thttp_port %d\n\thttps_port %d\n\tskip_install_trust\n}\n\n%s" % (cls.http, cls.https, block))
+        Path(cls.caddyfile).write_text("{\n\tadmin off\n\thttp_port %d\n\thttps_port %d\n\tskip_install_trust\n}\n\n%s\n%s" % (cls.http, cls.https, block, acme80))
         cls.proc = None
 
     @classmethod
@@ -217,5 +225,55 @@ class RealCaddy(unittest.TestCase):
         self.assertNotIn("Authorization", out)
 
 
+    # ---- the plain-HTTP challenge block (the only thing served without TLS)
+    def plain(self, path, method="GET"):
+        import http.client
+        c = http.client.HTTPConnection("127.0.0.1", self.http, timeout=10)
+        try:
+            c.request(method, path, headers={"Host": "localhost:%d" % self.http})
+            r = c.getresponse()
+            return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read()
+        finally:
+            c.close()
+
+    def test_08_the_challenge_token_is_served_over_plain_http_and_only_it(self):
+        self.start()
+        st, hd, body = self.plain("/.well-known/acme-challenge/tok-abc123")
+        self.assertEqual((st, body), (200, b"tok-abc123.thumbprint-xyz"))
+        self.assertIn("no-store", hd.get("cache-control", ""))
+        self.assertEqual(self.plain("/.well-known/acme-challenge/missing")[0], 404)
+        for path in ("/.well-known/acme-challenge/", "/.well-known/acme-challenge"):
+            st, hd, body = self.plain(path)
+            self.assertNotIn(b"tok-abc123", body, path)                                # no listing of the challenge folder
+            self.assertNotIn("<a href", body.decode("utf-8", "replace"), path)
+
+    def test_09_everything_else_over_plain_http_is_a_redirect_to_the_fixed_https_host_with_no_content(self):
+        self.start()
+        for path in ("/", "/index.html", "/feed/gate.json", "/latest.json", "/beside.txt", "/.well-known/other.txt", "/private/store/CANARY.txt", "/x?y=1"):
+            st, hd, body = self.plain(path)
+            self.assertEqual(st, 308, path)
+            self.assertEqual(hd.get("location"), "https://localhost:%d%s" % (self.https, path), path)
+            self.assertNotIn(b"CANARY", body); self.assertNotIn(b"thumbprint", body)
+            self.assertNotIn(b"gate", body)
+
+    def test_10_the_challenge_block_cannot_be_walked_out_of(self):
+        self.start()
+        for path in ("/.well-known/acme-challenge/../../beside.txt", "/.well-known/acme-challenge/..%2f..%2fbeside.txt", "/.well-known/acme-challenge/%2e%2e/%2e%2e/outside.txt",
+                     "/.well-known/acme-challenge/..%5c..%5cbeside.txt", "/.well-known/acme-challenge//..//..//outside.txt"):
+            st, hd, body = self.plain(path)
+            self.assertNotIn(b"not a challenge file", body, path)
+            self.assertNotIn(b"outside the webroot", body, path)
+
+    def test_11_a_wrong_host_header_still_redirects_to_the_fixed_host_never_to_the_header(self):
+        import http.client
+        self.start()
+        c = http.client.HTTPConnection("127.0.0.1", self.http, timeout=10)
+        c.request("GET", "/anything", headers={"Host": "evil.example"})
+        r = c.getresponse(); r.read(); c.close()
+        self.assertIn(r.status, (308, 404, 421))
+        self.assertNotIn("evil.example", r.getheader("Location") or "")
+
+
 if __name__ == "__main__":
     unittest.main()
+
