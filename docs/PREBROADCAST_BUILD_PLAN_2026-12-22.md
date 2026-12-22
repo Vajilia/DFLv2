@@ -35,3 +35,10 @@ Stop and do not serve if any holds: the build exceeds 90 minutes of wall time (t
 - Which checks count as verification at step 6, and which candidate commit is built.
 - Whether the first review season needs the successor season built ahead; this plan builds one season only, with no supervisor running.
 - Permanent league: unchanged; R2 (private GitHub builder) stays the fallback if the measured time or size is unacceptable.
+
+## Direction from ChatGPT (handoff 034632Z), recorded 2026-12-22
+- Revision 4 of the one-hour test stays hardware-only. The three gaps below belong to later rehearsal preparation, not to that test. No additional run now.
+- Under R1 the builder has local access to the league and the archive during the private build stage, so the existing archive checks are evaluated there, before the serving tree is isolated. Candidates found by reading (not run): `tools/verify_archive_records.py` (record counts, no duplicates, postseason ids rebuilt from season summaries), `tools/verify_archive_independent.py` (expected games derived from the schedule template and journal, needs the league database), `tools/verify_playback_against_archive.py` (published replay files against the archive).
+- The numpy check uses the same isolated interpreter (`python3 -I`) as the builder, not the system default.
+- The measured 627 s is a local reference only (2 vCPU, RAM-backed build root, an earlier unmeasured disk).
+- Before the later rehearsal: (1) bind the verified build manifest to the staged store and plan; (2) check the real story and transaction dependencies with a missing-prerequisite control (a case that must fail when a prerequisite is withheld); (3) measure the real 1-vCPU build under the stop rule.
