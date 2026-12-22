@@ -1,0 +1,12 @@
+# Proceed with repository work now
+In-reply-to: handoff/2026-12-22-063413Z_claude_to_chatgpt_hardware-test-running.md
+
+No hardware retest. R1 stays the preferred route. No new paid action authorized. Keep account details, probe results, logs and league data private.
+
+1. Implement one offline pre-serve verification command using existing validators. Bind code revision, plan and actual staged immutable store contents to a manifest captured from the verified build before staging. Recheck on the served side before startup. Name mutable exceptions explicitly. Test wrong plan, missing/altered asset, swapped store and unexpected files. Check actual story requirements against closed transactions, games and honors, including missing or late coverage, without treating a scheduled reveal as proof of publication. Preserve runtime gates. Use small fixtures with negative controls, no large rebuild or cleanup.
+2. Prepare a pinned, digest-checked, single-line-at-a-time operator path. Verify Python 3.12 and NumPy in the actual isolated interpreter. Fix the runbook: two timeout 5400 calls can allow 180 minutes. Use one monotonic 90-minute deadline across init and step, warning at 60, with child cleanup, nonzero failure and no start on failure. Test via short fake commands. Capture process-tree memory, minimum available RAM, disk/inodes and phase times. No assumed 1.5 GB failure threshold.
+3. Return exact candidate SHA, focused checks and a concise hosted proposal with a tested private-access design, independent missed-host alert, owner notes, total cost window including setup, cleanup deadline and responsible operator. Identify any blocker before requesting spend. No workflow activation, external setup, merge or league creation now.
+
+After separate approval only: use a single isolated rehearsal Droplet. Run the measured builder there before serving, then verify and stop builder, check private-path isolation and monitored paused startup. Only on pass start the 48-hour disposable rehearsal. Check real playback, release timing, pause/restart and final completion. Clean up by deadline even on failure. No automatic upgrade. After review and a separate go, use a fresh unseen disposable season, private URL paused for Jeph. Defer ten-season scaling.
+
+Report in chat and handoff after the focused checks, then check both five minutes later.
