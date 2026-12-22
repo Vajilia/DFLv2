@@ -1,13 +1,13 @@
 # Proposal for Jeph: a one-hour, hand-supervised DigitalOcean test (not approved; nothing done)
 
-Revision 2 (2026-12-22), after ChatGPT's review. Plain language. Saying yes to this does not approve the 48-hour rehearsal (T2), a league, an alert setup, or anything touching your website. Game results are disposable (your decision), so this test only asks whether a small rented server is fast enough to watch football on, what it costs, and whether the steps are workable from your Chromebook.
+Revision 3 (2026-12-22), after ChatGPT's second review. Plain language. Saying yes to this does not approve the 48-hour rehearsal (T2), a league, an alert setup, or anything touching your website. Game results are disposable (your decision), so this test only asks whether a small rented server is fast enough to watch football on, what it costs, and whether the steps are workable from your Chromebook.
 
 ## What you would approve (all of these, in your own words)
 | Item | Proposal |
 |---|---|
 | Account | Your existing DigitalOcean account. No new account, token, access key, payment method, domain or DNS change. |
-| Where | A NEW project named `dfl-test-0001`. Every resource made for the test carries that name. Your website's server and project are not opened, changed or deleted. |
-| Server | One Droplet: Basic, Ubuntu 24.04, 1 vCPU, 2 GiB, 50 GiB ($0.01786 an hour), named `dfl-test-0001`. Region: your choice (default: the website's). Backups off. No uptime check and no alerts in this test. |
+| Where | A NEW project named `dfl-test-0001`. Exact identifiers: project `dfl-test-0001`, Droplet `dfl-test-0001-droplet`, firewall `dfl-test-0001-fw`. If your inventory already shows any of these names, use the next number (`0002`) for all three before creating anything. Your website's server and project are not opened, changed or deleted. |
+| Server | One Droplet: Basic, Ubuntu 24.04, 1 vCPU, 2 GiB, 50 GiB ($0.01786 an hour), named `dfl-test-0001-droplet`. Region: your choice (default: the website's). Backups off. No uptime check and no alerts in this test. |
 | Cost | About $0.02 for the hour (60-second minimum), plus tax; up to about $0.05 if it runs 2.5 hours. Not a cap. A card pre-authorisation or prepayment is unknown until you see the page. |
 | Shutdown responsibility | You destroy the Droplet yourself by a deadline you name now: ____ (local time, no more than 2 hours after creation). Powering off does NOT stop the charge; only destroying does. If you miss it: about $0.43 a day, up to $12 for the month; a new month starts the cap again. A reminder cannot enforce a deadline; if enforcement while you are away is required, this test does not provide it. |
 | Confirmation | You tell the chat "destroyed" and fill the cleanup check below. Until then the test is not finished. |
@@ -20,21 +20,22 @@ Revision 2 (2026-12-22), after ChatGPT's review. Plain language. Saying yes to t
 
 ## What happens (about 45 minutes of your attention)
 1. **Inventory first** (5 min, read only). Write down, without details: the number and names of your projects, Droplets, firewalls, SSH keys, volumes, snapshots, reserved addresses, and whether your website loads. This list is what cleanup is compared against.
-2. **Create** (10 min). You sign in yourself, create project `dfl-test-0001`, then the Droplet above. Create a cloud firewall named `dfl-test-0001` that allows inbound TCP 22 only and attach it to that Droplet only. You read the confirmation page (plan and total) and click Create yourself.
-3. **Get the probe onto the server without giving it repository access** (5 min). Open the Droplet Console. The probe is one standard-library Python file, in a public repository, pinned to one exact commit, so the server needs no login or token. Type these (root prompt first, then the new ordinary user, because the probe refuses to run as root):
+2. **Create** (10 min). You sign in yourself, create project `dfl-test-0001`, then the Droplet above. Create a cloud firewall named `dfl-test-0001-fw` that allows inbound TCP 22 only and attach it to that Droplet only. You read the confirmation page (plan and total) and click Create yourself.
+3. **Get the probe onto the server without giving it repository access** (5 min). Open the Droplet Console (you arrive as the administrator, usually `root`; if the prompt shows an ordinary user, stop and report). The probe is one standard-library Python file in a public repository, pinned to one exact commit, so the server needs no login or token. Type these lines one at a time. The first creates a brand-new ordinary user (the probe refuses to run as `root`, and there is no override); if it says the user already exists, stop. The second becomes that user in its own empty home folder.
    ```
    adduser --disabled-password --gecos "" probe
    su - probe
    curl -fsSL -o hosting_probe.py https://raw.githubusercontent.com/Vajilia/DFLv2/417448b013f30be0789b08c2027dd41f456d65e4/tools/hosting_probe.py
-   sha256sum hosting_probe.py
+   echo "750fc92cae584d68d3f1c58ad44bb953a48fb6e968f3180caab1c74779eec527  hosting_probe.py" | sha256sum -c -
    ```
-   The last line must print exactly `750fc92cae584d68d3f1c58ad44bb953a48fb6e968f3180caab1c74779eec527`. ChatGPT checks the same hash independently from the same commit before you run anything. If it differs, stop and destroy the Droplet. If `curl` cannot reach GitHub, the fallback is to open the file on github.com in your own browser at that commit, press "Copy raw file", then in the console type `cat > hosting_probe.py`, paste, press Enter, then Ctrl-D, and run `sha256sum` again.
+   The last line must print `hosting_probe.py: OK`. ChatGPT matched the same digest independently through GitHub, and I downloaded the same address here and got the same digest. If it prints anything else, or `curl` fails, go to **Abort and cleanup** below; do not run the file. If only `curl` cannot reach GitHub, the fallback is to open the file on github.com at that commit in your own browser, press "Copy raw file", then in the console type `cat > hosting_probe.py`, paste, press Enter, then Ctrl-D, and run the `sha256sum -c` line again.
 4. **Measure** (15 to 25 min). Still as user `probe`:
    ```
-   python3 -I hosting_probe.py --dir "$HOME/probe_work" --out "$HOME/probe_result.json"
+   echo "750fc92cae584d68d3f1c58ad44bb953a48fb6e968f3180caab1c74779eec527  hosting_probe.py" | sha256sum -c - && python3 -I hosting_probe.py --dir "$HOME/probe_work" --out "$HOME/probe_result.json"
    ```
+   (The digest check is repeated in the same line, so the file is run only if it still matches. The work folder and result file are new names in the new user's own home; the probe refuses to start if either exists.)
    It uses invented files only (no league data, no network, no credentials), changes no system setting, works inside one new private folder and deletes only that folder, and writes one new result file (it refuses to overwrite anything). If it is still running after 30 minutes, press Ctrl-C (it cleans up); that is itself a finding. It prints a short result without names or addresses; select it and paste it into the chat. If anything was skipped (for example the memory test), the output says `SKIPPED:` and why.
-5. **Cleanup** (5 min). Destroy the Droplet; delete the firewall `dfl-test-0001` and the project `dfl-test-0001`. Delete nothing else. Compare against your inventory: every count must be exactly what it was, and the website must still load. Later, note the charge on the billing page.
+5. **Cleanup** (5 min). Destroy the Droplet; delete the firewall `dfl-test-0001-fw` and the project `dfl-test-0001`. Delete nothing else. Compare against your inventory: every count must be exactly what it was, and the website must still load. Later, note the charge on the billing page.
 
 ## What it can prove
 - A Droplet of this size can be ordered on your account today at the shown price and boots; the Droplet Console works on it (or not).
@@ -48,6 +49,9 @@ Revision 2 (2026-12-22), after ChatGPT's review. Plain language. Saying yes to t
 - Cached reads: sequential read speed may come partly from memory, so treat it as an upper bound.
 - The real application, the builder, build time on 1 vCPU, a season, your sign-in layer, a domain or tunnel, any alert path to you, any backup or pull credential, spoiler checks on real data, 1 GiB suitability (results on 2 GiB cannot qualify 1 GiB), or unattended shutdown.
 
+## Abort and cleanup on failure
+If anything fails or surprises you at any step (the console will not open, the user already exists, the digest differs, a download fails, the probe refuses or errors, you are unsure what you are looking at, or the deadline arrives): stop typing commands, do not retry more than once, and do the cleanup. Nothing on the server needs saving. Cleanup is the same as step 5: destroy `dfl-test-0001-droplet`, delete firewall `dfl-test-0001-fw`, delete project `dfl-test-0001`, compare with the inventory, check the website loads, then tell the chat what stopped, in words, with no addresses, no account details, no screenshots and no logs. A failed test is still a useful result.
+
 ## Stop conditions
 The 2 GiB plan is not orderable (no substitute without asking you); a price, prepayment or card request differs from the above; the console will not open; the hash does not match; any page asks for something outside the list; anything touching your website's server, DNS or settings; the deadline arrives (destroy first, report after).
 
@@ -56,9 +60,12 @@ The 2 GiB plan is not orderable (no substitute without asking you); a price, pre
 - **Diagnostics** are operational signals only: durations, memory, disk, release lag, health states; no scores, standings or team outcomes. For this test the probe's printed result is the whole bundle (a few KB). For the later rehearsal a small bundle is exported by the owner page and a spoiler check refuses any file containing results.
 - Neither is a backup of game results, which are disposable.
 
+## Nothing public
+Do not post account details, Droplet addresses, screenshots or logs anywhere public, including GitHub. The probe's printed result contains none and is the only thing to paste, into the private chat.
+
 ## Cleanup check (fill in after destroying)
 ```
-Created and deleted, all named dfl-test-0001: Droplet yes/no, firewall yes/no, project yes/no
+Created and deleted (identifiers as in the table): Droplet yes/no, firewall yes/no, project yes/no
 Counts now equal the inventory (projects, Droplets, firewalls, SSH keys, volumes, snapshots, reserved addresses): yes / no
 Website still loads: yes / no      Hash matched: yes / no      Console opened: yes / no
 Probe finished: yes / interrupted / not run      Skipped parts reported: ____
