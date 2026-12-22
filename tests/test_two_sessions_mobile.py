@@ -1,7 +1,7 @@
 """Two viewers at once, phones, and a viewer behind the rehearsal's sign-in: real browsers, a fresh isolated public tree, never the production league (the fixture and server of test_site_broadcast.py).
 
-Thresholds were fixed BEFORE measuring and are not adjusted to the result: no horizontal overflow (0 px), every control a finger must hit at least 24 x 24 CSS px (WCAG 2.2 AA 2.5.8; 44 px is
-reported, not required), visible text at least 12 px. Measured sizes are printed to stderr for the handoff."""
+Thresholds were fixed BEFORE measuring and are not adjusted to the result: no horizontal overflow (0 px), every control a finger must hit at least 24 x 24 CSS px (WCAG 2.2 AA 2.5.8; the
+game strip, which was found at 22 px and fixed, must be 44 px), visible text at least 12 px. Measured sizes are printed to stderr for the handoff."""
 import base64
 import hashlib
 import os
@@ -19,7 +19,7 @@ from dflsite import broadcast as B
 import test_site_broadcast as TB
 
 OWN = ("test_two_viewers_pause_and_switch_without_touching_each_other_or_the_clock", "test_two_tabs_of_one_browser_keep_their_own_held_views", "test_a_late_second_viewer_is_not_shown_what_a_held_one_has_not_reached",
-       "test_a_phone_in_portrait_and_landscape_fits_and_is_usable_by_touch", "test_every_touch_target_is_at_least_24_by_24", "test_the_viewer_works_behind_the_rehearsals_sign_in_and_shows_nothing_without_it")
+       "test_a_phone_in_portrait_and_landscape_fits_and_is_usable_by_touch", "test_every_touch_target_is_at_least_24_by_24", "test_the_game_strip_scrolls_to_its_last_game_and_its_buttons_are_44_px_tall", "test_the_viewer_works_behind_the_rehearsals_sign_in_and_shows_nothing_without_it")
 USER, PW = "viewer", "throwaway-" + hashlib.sha256(b"two-sessions").hexdigest()[:10]
 BASIC = "Basic " + base64.b64encode((USER + ":" + PW).encode()).decode()
 G1, G2 = "S901/reg:w01:g01", "S901/reg:w01:g02"
@@ -29,7 +29,7 @@ PHONES = ((390, 844, "iPhone-size portrait"), (360, 740, "small Android portrait
 class TwoSessionsMobile(TB.BroadcastPage):
     @property
     def REQUIRE_BASIC(self):
-        return BASIC if self._testMethodName == OWN[5] else None
+        return BASIC if self._testMethodName == OWN[6] else None
 
     def session(self, context=None, **ctx):
         """A viewer in its OWN browser context (own storage), recording its request methods. -> (page, methods)."""
@@ -179,7 +179,6 @@ class TwoSessionsMobile(TB.BroadcastPage):
         print("\n[mobile report]\n  " + "\n  ".join(report), file=sys.stderr)
         self.assertEqual(self.errors, [])
 
-    @unittest.expectedFailure        # KNOWN DEFECT, found by this test: the game picker buttons are 22 px tall on a phone. The threshold stays; remove this line when the viewer's CSS is fixed (docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md)
     def test_every_touch_target_is_at_least_24_by_24(self):
         plays, _, length = B.timeline(self.game, 960)
         self.move(plays[5]["t0"] + .5 + B.DELAY_S, "running")
@@ -188,11 +187,30 @@ class TwoSessionsMobile(TB.BroadcastPage):
             p, _ = self.session(viewport={"width": w, "height": h}, is_mobile=True, has_touch=True, device_scale_factor=2)
             self.at(p, plays[5]["i"])
             for x in p.evaluate("""() => [...document.querySelectorAll('.broadcast button, .broadcast a, .broadcast [role=button], .bc-game')].map(e => { const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
-                return (!r.width || !r.height || cs.visibility === 'hidden' || cs.display === 'none') ? null : [(e.textContent || e.className).trim().slice(0, 24), Math.round(r.width), Math.round(r.height)]; }).filter(Boolean)"""):
+                return (!r.width || !r.height || cs.visibility === 'hidden' || cs.display === 'none') ? null : [(e.tagName.toLowerCase() + '.' + e.className + ' ' + (e.textContent || '').trim().slice(0, 16)), Math.round(r.width), Math.round(r.height)]; }).filter(Boolean)"""):
                 if x[1] < 24 or x[2] < 24:
                     tiny.append((label, *x))
         print("\n[touch targets under 24 px] %s" % tiny, file=sys.stderr)
         self.assertEqual(tiny, [])
+
+    def test_the_game_strip_scrolls_to_its_last_game_and_its_buttons_are_44_px_tall(self):
+        """Geometry only: the fixture has two games, so twelve copies of the strip's button stand in for a busy day (they have no handlers; switching itself is covered above)."""
+        plays, _, length = B.timeline(self.game, 960)
+        self.move(plays[5]["t0"] + .5 + B.DELAY_S, "running")
+        for w, h, label in PHONES:
+            with self.subTest(label):
+                self.move(plays[5]["t0"] + .5 + B.DELAY_S, "running")
+                p, _ = self.session(viewport={"width": w, "height": h}, is_mobile=True, has_touch=True, device_scale_factor=2)
+                self.at(p, plays[5]["i"])
+                r = p.evaluate("""() => { const strip = document.querySelector('.pb-tick'), first = strip.querySelector('.pb-tk');
+                    for (let i = 0; i < 12; i++) { const c = first.cloneNode(true); c.dataset.copy = String(i); strip.appendChild(c); }
+                    strip.scrollIntoView({block: 'center', inline: 'nearest'}); strip.scrollLeft = strip.scrollWidth; const last = strip.lastElementChild, b = last.getBoundingClientRect(), mid = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+                    return {scrolls: strip.scrollWidth > strip.clientWidth, right: b.right, vw: window.innerWidth, height: first.getBoundingClientRect().height, hit: mid === last || last.contains(mid), page: document.documentElement.scrollWidth - window.innerWidth}; }""")
+                self.assertTrue(r["scrolls"], r)
+                self.assertLessEqual(r["right"], r["vw"] + 1, "the last game is not reachable: " + str(r))
+                self.assertTrue(r["hit"], "something covers the last game: " + str(r))
+                self.assertGreaterEqual(r["height"], 44, r)
+                self.assertLessEqual(r["page"], 0, "the page itself scrolls sideways: " + str(r))
 
     def test_the_viewer_works_behind_the_rehearsals_sign_in_and_shows_nothing_without_it(self):
         plays, _, length = B.timeline(self.game, 960)
