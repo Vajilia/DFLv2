@@ -1,3 +1,5 @@
+> **Superseded provider (2026-12-21):** Jeph chose DigitalOcean and the Hetzner evaluation is closed. Euro figures, Hetzner type names and the region advice below are historical. The active material is `docs/DIGITALOCEAN_UNATTENDED_OPERATIONS_2026-12-21.md` and `docs/OWNER_CHECKLIST_AVAILABILITY_CHECK.md`. Nothing here is approved.
+
 # Owner decision sheet: browser access for the review season (DRAFT, revision 3)
 
 Draft for the technical director's review. It asks Jeph for nothing yet. No account exists, nothing is ordered or provisioned, and Jeph's viewing season is untouched. The design and its tests are in `docs/BROWSER_ACCESS_DESIGN.md`.

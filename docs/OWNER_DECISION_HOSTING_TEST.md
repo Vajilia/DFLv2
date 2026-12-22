@@ -1,3 +1,5 @@
+> **Superseded provider (2026-12-21):** Jeph chose DigitalOcean and the Hetzner evaluation is closed. Euro figures, Hetzner type names and the region advice below are historical. The active material is `docs/DIGITALOCEAN_UNATTENDED_OPERATIONS_2026-12-21.md` and `docs/OWNER_CHECKLIST_AVAILABILITY_CHECK.md`. Nothing here is approved.
+
 # Decision for Jeph: checking hosting, then (only if you approve) a one-hour test
 
 Nothing here has been done. No account exists, nothing has been ordered, nothing is paid, and the permanent viewing league has not been generated. This is two separate decisions; saying yes to the first does not approve the second.
