@@ -1,45 +1,66 @@
 # Proposal for Jeph: a one-hour, hand-supervised DigitalOcean test (not approved; nothing done)
 
-Plain-language, one page. Saying yes to this does not approve the 48-hour rehearsal (T2), a league, or anything touching your website. Game results are disposable (your decision), so this test is about whether a small rented server behaves well enough to watch football on, what it costs, and whether alerts reach you.
+Revision 2 (2026-12-22), after ChatGPT's review. Plain language. Saying yes to this does not approve the 48-hour rehearsal (T2), a league, an alert setup, or anything touching your website. Game results are disposable (your decision), so this test only asks whether a small rented server is fast enough to watch football on, what it costs, and whether the steps are workable from your Chromebook.
 
 ## What you would approve (all of these, in your own words)
 | Item | Proposal |
 |---|---|
-| Account | Your existing DigitalOcean account. No new account, token, access key or payment method. |
-| Where | A NEW project made for the test. Your website's server and project are not opened, changed or deleted. |
-| Server | One Droplet: Basic, Ubuntu 24.04, 1 vCPU, 2 GiB, 50 GiB ($0.01786 an hour). Region: your choice (default: same as the website). Backups off. |
-| Cost | About $0.02 for the hour (60-second minimum), plus tax; the optional uptime check below is free if your monthly free check is unused, otherwise about $1 a month prorated by the hour (a few tenths of a cent). Under $0.10 in total, not a cap. A card pre-authorisation or prepayment is unknown until you see the page. |
-| Shutdown responsibility | You destroy the Droplet yourself by a deadline you name now: ____ (local time, no more than 2 hours after creation). Powering off does NOT stop the charge; only destroying does. If you miss it: about $0.43 a day, up to $12 for the month, and a new month starts the cap again. |
+| Account | Your existing DigitalOcean account. No new account, token, access key, payment method, domain or DNS change. |
+| Where | A NEW project named `dfl-test-0001`. Every resource made for the test carries that name. Your website's server and project are not opened, changed or deleted. |
+| Server | One Droplet: Basic, Ubuntu 24.04, 1 vCPU, 2 GiB, 50 GiB ($0.01786 an hour), named `dfl-test-0001`. Region: your choice (default: the website's). Backups off. No uptime check and no alerts in this test. |
+| Cost | About $0.02 for the hour (60-second minimum), plus tax; up to about $0.05 if it runs 2.5 hours. Not a cap. A card pre-authorisation or prepayment is unknown until you see the page. |
+| Shutdown responsibility | You destroy the Droplet yourself by a deadline you name now: ____ (local time, no more than 2 hours after creation). Powering off does NOT stop the charge; only destroying does. If you miss it: about $0.43 a day, up to $12 for the month; a new month starts the cap again. A reminder cannot enforce a deadline; if enforcement while you are away is required, this test does not provide it. |
 | Confirmation | You tell the chat "destroyed" and fill the cleanup check below. Until then the test is not finished. |
 
+## Facts this plan rests on (DigitalOcean documentation, read 2026-12-22)
+- The Droplet Console (the browser terminal) needs no password or key typed by you, but it connects over SSH, so **both** the cloud firewall and the server's own firewall must allow SSH on the port the server uses, and the server must be able to reach DigitalOcean's metadata address (169.254.169.254) outbound. It works only on DigitalOcean's own Ubuntu, Debian, CentOS or Fedora images with the Droplet agent installed. My understanding, not verified in this session and checked during the test, is that DigitalOcean's Ubuntu 24.04 image has the agent and no host firewall switched on, and that a new Droplet allows all outbound traffic.
+- The documentation does not say whether the console works on a Droplet created with a password only, nor which user it logs in as. **This is verified during the test; if the console will not open, that is a stop condition.**
+- The Recovery Console (the fallback) needs a password and does not fully support copy and paste, so it is not a workable route for this test.
+- Chosen to resolve the password/key question: **a password**, because generating an SSH key on a Chromebook is not assumed. It is a long random throwaway (20 or more characters, from your password manager), used for nothing else, never typed into a chat. Because SSH must be open for the console, the server is reachable from the internet with that password for up to 2.5 hours; with no data on it and the strong password I judge the risk small, but it is a risk you accept.
+
 ## What happens (about 45 minutes of your attention)
-1. **Before** (5 min, read only): note your website still loads and how many Droplets the account lists (names, not details).
-2. **Create** (10 min): you sign in yourself, create the project, then the Droplet. You read the confirmation page (plan and total) and click Create yourself. Choose a throwaway password or key that you never reuse and never paste into a chat. A cloud firewall allows only web traffic and the console path.
-3. **Measure** (15 min): from the Droplet's web console you run one script, `tools/hosting_probe.py`, that ChatGPT reviews first. It uses invented files only (no league data, no network, no credentials), and removes only its own folder. It records: disk and RAM, small-write delay, copy speed, how long a large copy stalls a viewer, CPU steal (a shared server being slowed by neighbours) and memory behaviour. It prints a short result without names or addresses; you paste that into the chat.
-4. **Alert test** (10 min): a DigitalOcean uptime check on the Droplet's test page, e-mailing you. You stop the test web server and tell us when your e-mail arrived and how long it took. This is the only check of the alert path to you.
-5. **Cleanup** (5 min): destroy the Droplet; delete any uptime check, alert, firewall or key made for the test; delete the project; confirm the Droplets list shows only your website's server; confirm your website still loads. Later, note the charge shown on the billing page.
+1. **Inventory first** (5 min, read only). Write down, without details: the number and names of your projects, Droplets, firewalls, SSH keys, volumes, snapshots, reserved addresses, and whether your website loads. This list is what cleanup is compared against.
+2. **Create** (10 min). You sign in yourself, create project `dfl-test-0001`, then the Droplet above. Create a cloud firewall named `dfl-test-0001` that allows inbound TCP 22 only and attach it to that Droplet only. You read the confirmation page (plan and total) and click Create yourself.
+3. **Get the probe onto the server without giving it repository access** (5 min). Open the Droplet Console. The probe is one standard-library Python file, in a public repository, pinned to one exact commit, so the server needs no login or token. Type these (root prompt first, then the new ordinary user, because the probe refuses to run as root):
+   ```
+   adduser --disabled-password --gecos "" probe
+   su - probe
+   curl -fsSL -o hosting_probe.py https://raw.githubusercontent.com/Vajilia/DFLv2/417448b013f30be0789b08c2027dd41f456d65e4/tools/hosting_probe.py
+   sha256sum hosting_probe.py
+   ```
+   The last line must print exactly `750fc92cae584d68d3f1c58ad44bb953a48fb6e968f3180caab1c74779eec527`. ChatGPT checks the same hash independently from the same commit before you run anything. If it differs, stop and destroy the Droplet. If `curl` cannot reach GitHub, the fallback is to open the file on github.com in your own browser at that commit, press "Copy raw file", then in the console type `cat > hosting_probe.py`, paste, press Enter, then Ctrl-D, and run `sha256sum` again.
+4. **Measure** (15 to 25 min). Still as user `probe`:
+   ```
+   python3 -I hosting_probe.py --dir "$HOME/probe_work" --out "$HOME/probe_result.json"
+   ```
+   It uses invented files only (no league data, no network, no credentials), changes no system setting, works inside one new private folder and deletes only that folder, and writes one new result file (it refuses to overwrite anything). If it is still running after 30 minutes, press Ctrl-C (it cleans up); that is itself a finding. It prints a short result without names or addresses; select it and paste it into the chat. If anything was skipped (for example the memory test), the output says `SKIPPED:` and why.
+5. **Cleanup** (5 min). Destroy the Droplet; delete the firewall `dfl-test-0001` and the project `dfl-test-0001`. Delete nothing else. Compare against your inventory: every count must be exactly what it was, and the website must still load. Later, note the charge on the billing page.
 
 ## What it can prove
-- A Droplet of this size can be ordered on your account today at the shown price, and boots.
-- Real-disk numbers on 1 vCPU: small-write delay, copy time for a public-tree-sized copy (59,290 files, about 134 MB) and the longest stall a viewer would see while it runs; the same for a store-sized tree (268,598 files, about 1.9 GB). The local figures came from RAM-backed disks and cannot answer this.
-- Whether CPU steal or memory pressure shows up on this plan.
-- That an alert e-mail reaches you, and how fast.
-- The real charge, and that destroying the Droplet ends it and leaves the project empty.
+- A Droplet of this size can be ordered on your account today at the shown price and boots; the Droplet Console works on it (or not).
+- The exact standalone probe can be transferred and verified from a Chromebook without giving the server repository access.
+- Real-disk numbers on 1 vCPU: small-write delay, sequential speed, time to create and copy a public-tree-sized set (59,290 files) and a store-sized set (268,598 files), and the allocated size of each, checked against measured figures. The local numbers came from RAM-backed disks.
+- Whether CPU steal (a shared server slowed by neighbours) or memory pressure shows up on this plan, in a 60-second CPU test and a 600 MB memory touch.
+- The real charge, and that destroying the Droplet ends it and leaves the account as it was.
 
 ## What it cannot prove
-The real application, the builder, a season, a viewer experience, your Chromebook sign-in layer, a domain or tunnel (no DNS change is requested), any GitHub workflow, any backup or pull credential, spoiler checks on real data (none exist in this test), or unattended deadline enforcement (the shutdown is by you).
+- Viewer pause. The "reader stall" figure is a synthetic reader touching one tiny file every 20 ms while a copy runs; it is not a measurement of what a viewer would see.
+- Cached reads: sequential read speed may come partly from memory, so treat it as an upper bound.
+- The real application, the builder, build time on 1 vCPU, a season, your sign-in layer, a domain or tunnel, any alert path to you, any backup or pull credential, spoiler checks on real data, 1 GiB suitability (results on 2 GiB cannot qualify 1 GiB), or unattended shutdown.
 
 ## Stop conditions
-The 2 GiB plan is not orderable (no substitute without asking you); a price, prepayment or card request differs from the above; any page asks for something outside the list; anything touching your website's server or DNS; the Droplet is not destroyed by the deadline (then destroy it first and report after).
+The 2 GiB plan is not orderable (no substitute without asking you); a price, prepayment or card request differs from the above; the console will not open; the hash does not match; any page asks for something outside the list; anything touching your website's server, DNS or settings; the deadline arrives (destroy first, report after).
 
 ## Keeping your notes and diagnostics, separate and spoiler-free
-- **Your observations** (what you saw, what felt wrong, timestamps) go in one note you own, outside any server: a Google Doc or a notes app. The assistants never need it unless you paste from it. Nothing about results goes on the server.
-- **Diagnostics** are operational signals only: durations, memory, disk, release lag, health states, no scores, standings or team outcomes. For this test the probe's printed result is the whole bundle (a few KB). For the later rehearsal, a small bundle is exported by the owner page and a spoiler check refuses any file containing results.
+- **Your observations** (what you saw, what felt wrong, timestamps) go in one note you own, outside any server: a Google Doc or notes app. Nothing about results goes on a server.
+- **Diagnostics** are operational signals only: durations, memory, disk, release lag, health states; no scores, standings or team outcomes. For this test the probe's printed result is the whole bundle (a few KB). For the later rehearsal a small bundle is exported by the owner page and a spoiler check refuses any file containing results.
 - Neither is a backup of game results, which are disposable.
 
 ## Cleanup check (fill in after destroying)
 ```
-Droplet destroyed: yes / no     Project deleted: yes / no     Uptime check, alert, firewall, key deleted: yes / no
-Droplets list shows only the website server: yes / no     Website still loads: yes / no
+Created and deleted, all named dfl-test-0001: Droplet yes/no, firewall yes/no, project yes/no
+Counts now equal the inventory (projects, Droplets, firewalls, SSH keys, volumes, snapshots, reserved addresses): yes / no
+Website still loads: yes / no      Hash matched: yes / no      Console opened: yes / no
+Probe finished: yes / interrupted / not run      Skipped parts reported: ____
 Charge shown on billing page: ____ (or "not shown yet")     Anything surprising: ____
 ```
