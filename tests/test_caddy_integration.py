@@ -156,9 +156,16 @@ class RealCaddy(unittest.TestCase):
         self.start()
         old = dict(RC.CLIENT)
         RC.CLIENT.update(cafile=self.cert, basic=self.user + ":" + self.pw)
+        # before_start=True checks the state before the daemon has written its pointer files (they must be 404 and still never cached for long).
+        # The shared fixture holds a latest.json for the other tests, so it is set aside for this one check and put back whatever happens
+        # (harness correction 2026-12-22: the fixture contradicted the before_start flag; no rule or threshold was changed).
+        pointer = Path(self.feed, "latest.json")
+        kept = pointer.read_text()
+        pointer.unlink()
         try:
             res = RC.http_rules(self.url(), None, 20, True, self.canary)
         finally:
+            pointer.write_text(kept)
             RC.CLIENT.update(old)
         bad = [w for ok, w in res if not ok]
         self.assertEqual(bad, [], "\n".join(bad))

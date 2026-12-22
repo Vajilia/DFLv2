@@ -62,14 +62,14 @@ ln -s /opt/certbot/bin/certbot /usr/local/bin/certbot
 
 Pin: the commit named in the final report. The host never receives the league, a store, a package or the viewer build until after the minute-45 decision.
 
-1. Firewall (DigitalOcean Cloud Firewall): SSH from the owner, **ICMP and ports 80 and 443 from anywhere** (the CA cannot be allow-listed). Install Caddy from the distribution's published repository and Certbot as above; record both versions.
+1. Firewall (DigitalOcean Cloud Firewall): SSH from the owner, **ICMP and ports 80 and 443 from anywhere** (the CA cannot be allow-listed). Install Caddy and Certbot as above; record both versions. **Caddy must be 2.8 or newer** (the sign-in block uses `basic_auth`, which Ubuntu 24.04's packaged Caddy 2.6.2 rejects; found on the real host 2026-12-22, where all 11 real-Caddy tests failed on 2.6.2). Use the Caddy project's own signed apt repository (Jeph approved that source for this rehearsal; it is a source other than the Ubuntu archive, so it is named here on purpose). Ubuntu's default `/etc/caddy/Caddyfile` has no `conf.d` import and serves a default page on port 80, which would clash with our blocks: replace it with the single line `import /etc/caddy/conf.d/*.caddy`, create `/etc/caddy/conf.d`, keep a copy of the original, validate and reload (`issue_certificate.sh` stops with exit 2 until `conf.d` exists).
 2. Tools-only layout (the repository is public; nothing else is fetched):
    ```
    apt-get install -y git
    git clone --no-checkout https://github.com/Vajilia/DFLv2.git /opt/dfl-src
    mkdir -p /opt/dfl-access /opt/dfl-check
    git -C /opt/dfl-src archive <PIN> tools/render_rehearsal_caddy.py tools/rehearsal_tls_gate.py tools/caddy_tests_receipt.py deploy/rehearsal | tar -x -C /opt/dfl-access
-   git -C /opt/dfl-src archive <PIN> tools tests site deploy | tar -x -C /opt/dfl-check      # for the 11 real-Caddy tests only: no src/, no store, no league
+   git -C /opt/dfl-src archive <PIN> tools tests site deploy src | tar -x -C /opt/dfl-check      # for the 11 real-Caddy tests only: `src/` is code only (the tests import dflsite through rehearsal_check); no store, no league, no data
    ```
 3. **Jeph accepts the Let's Encrypt subscriber agreement himself** (https://letsencrypt.org/repository/), once per server, by hand: `certbot register --staging --agree-tos [--email ADDRESS | --register-unsafely-without-email]`, then the same without `--staging`. No script in this repository passes `--agree-tos`, registers an account or chooses an e-mail address; `issue_certificate.sh` stops with exit 11 if the account is missing.
 4. `HOST=<ip> CERT_MODE=staging sh /opt/dfl-access/deploy/rehearsal/issue_certificate.sh`, then delete the staging pair (`certbot delete --cert-name <ip>-staging; rm -rf /etc/dfl-tls/<ip>`) and run again with `CERT_MODE=production`. A staging pair is never served and never trusted: the gate has no option for it.
