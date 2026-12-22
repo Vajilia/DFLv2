@@ -174,6 +174,41 @@ class Deploy(unittest.TestCase):
         import render_rehearsal_caddy as RR
         self.assertEqual(RR.lint(text), [])
 
+    def ip_env(self, **kw):
+        e = dict(HOST='8.8.8.8', TLS_DIR=os.path.join(self.d, 'tls'), GETENT_OUT='10.0.0.5 STREAM x')
+        e.update(kw)
+        return e
+
+    def test_an_ip_address_host_defaults_to_the_certbot_pair_and_refuses_without_one(self):
+        r = self.run_sh('install_rehearsal.sh', self.pkg, **self.ip_env())
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn('certificate pair', r.stderr)
+        self.untouched()
+
+    def test_a_defective_pair_stops_the_install_before_any_change(self):
+        from test_render_rehearsal_caddy import make_pair
+        env = self.ip_env()
+        make_pair(os.path.join(env['TLS_DIR'], '8.8.8.8'), '8.8.8.8', days=2)               # would expire inside the 84-hour margin
+        r = self.run_sh('install_rehearsal.sh', self.pkg, **env)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn('expires in less than', r.stdout + r.stderr)
+        self.untouched()
+
+    def test_a_good_pair_is_loaded_by_the_private_block_and_by_nothing_else(self):
+        from test_render_rehearsal_caddy import make_pair
+        env = self.ip_env()
+        make_pair(os.path.join(env['TLS_DIR'], '8.8.8.8'), '8.8.8.8')
+        srv = serve(self.web())
+        try:
+            r = self.run_sh('install_rehearsal.sh', self.pkg, CHECK_URL='http://127.0.0.1:%d' % srv.server_address[1], CHECK_WAIT_S='0', **env)
+        finally:
+            srv.shutdown()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = open(os.path.join(self.caddy_dir, 'conf.d', 'dflv2-rehearsal.caddy')).read()
+        self.assertIn('\ttls %s/8.8.8.8/fullchain.pem %s/8.8.8.8/privkey.pem' % (env['TLS_DIR'], env['TLS_DIR']), text)
+        self.assertNotIn('acme', text.replace('# ', '').split('route {')[0])
+        self.assertNotIn('restart', self.calls())
+
     def test_the_real_caddy_rejecting_the_block_on_its_own_stops_everything_before_any_change(self):
         r = self.run_sh('install_rehearsal.sh', self.pkg, CADDY_RC='1')
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)

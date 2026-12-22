@@ -3,6 +3,7 @@ These are text-level tests. They do NOT prove what Caddy does with the block: te
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -172,6 +173,113 @@ class Render(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o644)
         with self.assertRaises(FileExistsError):
             R.main(args)
+
+
+def make_pair(folder, host="8.8.8.8", days=30, chain=True, san=None):
+    """A test CA, a leaf for `host` signed by it, written as fullchain.pem + privkey.pem into `folder`. Test material only: no public CA is involved."""
+    os.makedirs(folder, exist_ok=True)
+    def sh(*a):
+        subprocess.run(a, check=True, capture_output=True, cwd=folder)
+    sh("openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "30", "-subj", "/CN=test-ca")
+    sh("openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "privkey.pem", "-out", "leaf.csr", "-subj", "/CN=leaf")
+    ident = san or ("IP:" + host if host.replace(".", "").isdigit() else "DNS:" + host)
+    Path(folder, "ext").write_text("subjectAltName=%s\n" % ident)
+    sh("openssl", "x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "leaf.pem", "-days", str(days), "-extfile", "ext")
+    Path(folder, "fullchain.pem").write_text(Path(folder, "leaf.pem").read_text() + (Path(folder, "ca.pem").read_text() if chain else ""))
+    os.chmod(os.path.join(folder, "privkey.pem"), 0o640)
+    os.chmod(os.path.join(folder, "fullchain.pem"), 0o644)
+
+
+@unittest.skipUnless(shutil.which("openssl"), "no openssl")
+class ExternalPair(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.folder = os.path.join(self.d, "8.8.8.8")
+        make_pair(self.folder)
+        self.auth = os.path.join(self.d, "auth")
+        Path(self.auth).write_text(GOOD)
+        os.chmod(self.auth, 0o640)
+
+    def test_a_good_pair_passes(self):
+        self.assertEqual(R.check_tls_pair("8.8.8.8", self.folder, 84), [])
+
+    def test_each_defect_in_a_pair_is_named(self):
+        cases = {
+            "a key anyone can read": lambda: os.chmod(os.path.join(self.folder, "privkey.pem"), 0o644),
+            "a key the group can write": lambda: os.chmod(os.path.join(self.folder, "privkey.pem"), 0o660),
+            "a leaf only (no intermediate)": lambda: make_pair(self.folder, chain=False),
+            "a certificate for another address": lambda: make_pair(self.folder, host="1.1.1.1"),
+            "a short-lived certificate": lambda: make_pair(self.folder, days=2),
+            "a missing key": lambda: os.remove(os.path.join(self.folder, "privkey.pem")),
+            "a key from another pair": lambda: shutil.copy(os.path.join(self.d, "other", "privkey.pem"), os.path.join(self.folder, "privkey.pem")),
+        }
+        make_pair(os.path.join(self.d, "other"))
+        for name, mutate in cases.items():
+            make_pair(self.folder)
+            mutate()
+            self.assertTrue(R.check_tls_pair("8.8.8.8", self.folder, 84), "not caught: " + name)
+
+    def test_a_key_link_is_refused(self):
+        key = os.path.join(self.folder, "privkey.pem")
+        os.rename(key, key + ".real")
+        os.symlink(key + ".real", key)
+        self.assertTrue(R.check_tls_pair("8.8.8.8", self.folder, 84))
+
+    def test_external_mode_loads_exactly_the_pair_in_the_certificate_folder(self):
+        text = R.render("8.8.8.8", "external", self.auth, FEED, SITE, tls_dir=self.d)
+        self.assertIn("\ttls %s/8.8.8.8/fullchain.pem %s/8.8.8.8/privkey.pem" % (self.d, self.d), text)
+        self.assertEqual(R.lint(text), [])
+        with self.assertRaises(R.Refused):
+            R.render("10.1.1.1", "external", self.auth, FEED, SITE, tls_dir=self.d)
+        t = R.render("rehearsal.example-host.org", "external", self.auth, FEED, SITE, tls_dir=self.d)
+        self.assertIn("rehearsal.example-host.org/fullchain.pem", t)
+
+
+class Acme80(unittest.TestCase):
+    def render(self, host="8.8.8.8", webroot="/var/lib/dfl-acme/webroot", **kw):
+        return R.render_acme80(host, webroot, **kw)
+
+    def test_it_serves_only_the_challenge_and_redirects_the_rest_to_the_fixed_host(self):
+        t = self.render()
+        code = [ln.strip() for ln in t.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+        self.assertEqual(code[0], "http://8.8.8.8 {")
+        self.assertIn("root * /var/lib/dfl-acme/webroot", code)
+        self.assertIn("redir https://8.8.8.8{uri} 308", code)
+        self.assertEqual(R.lint_acme80(t), [])
+        self.assertEqual(sum(1 for c in code if c == "file_server"), 1)
+
+    def test_unsuitable_hosts_and_folders_are_refused(self):
+        for host in ("10.0.0.1", "", "*.example.org", "https://8.8.8.8", "8.8.8.8:80"):
+            with self.assertRaises(R.Refused, msg=host):
+                self.render(host)
+        for root in ("/srv/dflv2-rehearsal/feed", "/srv/dflv2-rehearsal/site", "/srv/x/private/acme", "relative", "/var/lib/../etc", "/var/lib/a b"):
+            with self.assertRaises(R.Refused, msg=root):
+                self.render(webroot=root)
+        with self.assertRaises(R.Refused):
+            self.render(http_port=80)                                                   # ports may be named for a test host only
+
+    def test_a_test_host_may_name_its_ports(self):
+        t = self.render("localhost", "/tmp/acme-web", http_port=18080, https_port=18443)
+        self.assertIn("http://localhost:18080 {", t)
+        self.assertIn("redir https://localhost:18443{uri} 308", t)
+
+    def test_the_lint_catches_each_mutant(self):
+        good = self.render()
+        mutants = {
+            "a listing": good.replace("file_server", "file_server browse"),
+            "a log": good.replace("\thandle {", "\tlog\n\thandle {", 1),
+            "a second handler": good.replace("\thandle {", "\thandle /feed/* {\n\t\trespond 200\n\t}\n\thandle {", 1),
+            "an https address": good.replace("http://8.8.8.8 {", "8.8.8.8 {", 1),
+            "a host-header redirect": good.replace("https://8.8.8.8{uri}", "https://{host}{uri}"),
+            "a proxy": good.replace("\t\tfile_server", "\t\treverse_proxy 127.0.0.1:9\n\t\tfile_server", 1),
+            "an import": good.replace("\thandle {", "\timport /etc/caddy/x\n\thandle {", 1),
+            "a left-over placeholder": good.replace("8.8.8.8 {", "__SITE__ {", 1),
+            "no redirect": "\n".join(ln for ln in good.splitlines() if "redir" not in ln),
+        }
+        for name, text in mutants.items():
+            self.assertNotEqual(text, good, name)
+            self.assertTrue(R.lint_acme80(text), "missed: " + name)
 
 
 if __name__ == "__main__":

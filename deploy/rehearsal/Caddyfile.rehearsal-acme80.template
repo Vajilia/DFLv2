@@ -1,0 +1,14 @@
+# The ONLY thing the private rehearsal host serves over plain HTTP: the CA's HTTP-01 challenge files, from a folder that holds nothing else, and a redirect to HTTPS for every other request.
+# Filled in by tools/render_rehearsal_caddy.py (render-acme80). No viewer content, no feed, no credentials, no log, no listing; the redirect target is the fixed host, never the Host header.
+# __WEBROOT__ is a folder of its own (default /var/lib/dfl-acme/webroot) that only Certbot writes (`.well-known/acme-challenge/<token>`, deleted by Certbot after validation); it is never
+# under, and never contains, a viewer, feed, private or monitor folder. Caddy needs read access to it and to nothing above it.
+__SITE__ {
+	handle /.well-known/acme-challenge/* {
+		header Cache-Control "no-store"
+		root * __WEBROOT__
+		file_server
+	}
+	handle {
+		redir https://__HTTPS_HOST__{uri} 308
+	}
+}

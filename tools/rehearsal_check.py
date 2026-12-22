@@ -269,6 +269,18 @@ def request(base, path, method="GET", timeout=20):
         c.close()
 
 
+class MonitorAuthRefused(Exception):
+    """The private site answered 401 to the MONITOR: the monitor cannot see, which is a monitor fault (credentials missing, wrong or rotated), not an exposure and not an outage of the site."""
+
+
+def monitor_request(base, path, **kw):
+    st, h, body = request(base, path, **kw)
+    if st == 401:
+        raise MonitorAuthRefused("the site answered 401 to the monitor's request for %s (%s): the monitor cannot check the site" % (
+            path, "its credentials were refused" if CLIENT["basic"] else "it has no credentials: set DFL_REHEARSAL_BASIC in the monitor's environment file"))
+    return st, h, body
+
+
 def cache_kind(cc):
     cc = (cc or "").lower()
     if "no-store" in cc:
@@ -684,7 +696,9 @@ class Watch:
             bad = []
             for rel in fut[:15]:
                 try:
-                    st, _, _ = request(self.a.url, FEED + "/" + rel)
+                    st, _, _ = monitor_request(self.a.url, FEED + "/" + rel)
+                except MonitorAuthRefused as e:
+                    self.violation("monitor_auth_refused", str(e)); bad = []; break
                 except Exception as e:
                     self.violation("http_error", "%s: %s" % (rel, e)); continue
                 if st != 404:
@@ -738,12 +752,17 @@ class Watch:
             if self.a.url:
                 try:
                     for rel in ("status.json", "broadcast/clock.json"):
-                        st, h, _ = request(self.a.url, FEED + "/" + rel)
+                        st, h, _ = monitor_request(self.a.url, FEED + "/" + rel)
                         if st != 200 or cache_kind(h.get("cache-control")) != "no-store":
                             if st == 404 and not os.path.exists(os.path.join(self.public, rel)):
                                 continue                                      # not published yet (the daemon has not started)
                             self.violation("http_rule", "%s -> %d %r" % (rel, st, h.get("cache-control")), {"headers": h})
                     self.blind = 0
+                except MonitorAuthRefused as e:
+                    self.blind += 1
+                    self.violation("monitor_auth_refused", "%s (%d in a row)" % (e, self.blind))
+                    if self.blind >= 3:
+                        self.violation("monitor_blind", "the site refused the monitor %d cycles in a row" % self.blind)
                 except Exception as e:
                     self.blind += 1
                     self.violation("http_error", "%s (%d in a row)" % (e, self.blind))
@@ -967,6 +986,7 @@ def main(argv=None):
     p.add_argument("--root", required=True)
     p.add_argument("--public", required=True)
     p.add_argument("--url")
+    p.add_argument("--cafile", help="explicit trust for a TEST certificate only; credentials for a private site come from DFL_REHEARSAL_BASIC")
     p.add_argument("--log")
     p.add_argument("--evidence")
     p.add_argument("--every", type=float, default=10.0)
@@ -994,6 +1014,9 @@ def main(argv=None):
         return release(a)
     if a.cmd == "verdict":
         return verdict(a)
+    if a.cmd in ("http", "watch"):
+        CLIENT["cafile"] = a.cafile
+        CLIENT["basic"] = os.environ.get("DFL_REHEARSAL_BASIC") or None
     if a.cmd == "http":
         CLIENT["cafile"] = a.cafile
         CLIENT["basic"] = os.environ.get("DFL_REHEARSAL_BASIC") or None          # "user:password", only ever from the environment

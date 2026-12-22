@@ -11,7 +11,8 @@
 #   CONF_D [$CADDY_DIR/conf.d]   ROLLBACK_ROOT [/root/dfl-rollback]   SNAPSHOT_MAX_AGE_MIN [1440]   SERVICE_USER [dflv2]   SYSTEMD_DIR [/etc/systemd/system]
 #   ETC_DIR [/etc/dflv2]   MIN_FREE_GB [6: the floor the monitor stops the broadcast at]   MAX_PUBLIC_GB [3]   CHECK_URL [https://$HOST]   CHECK_WAIT_S [180]
 #   FORCE_DNS=1 (go on although the host does not resolve here)   ALLOW_NON_ROOT=1 (tests only)
-#   TLS_MODE [acme-name; or acme-ip for a public IPv4 host: see docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md]   AUTH_FILE [$ETC_DIR/rehearsal_auth.caddy: ONE `basic_auth` block with a bcrypt hash made on this
+#   TLS_MODE [external when HOST is an IPv4 address, else acme-name; external for a certificate pair Certbot issued (the plan for an IP-address host); acme-ip only if native issuance was verified for the pinned Caddy: docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md]
+#   TLS_DIR [/etc/dfl-tls]   MIN_CERT_HOURS [84]   AUTH_FILE [$ETC_DIR/rehearsal_auth.caddy: ONE `basic_auth` block with a bcrypt hash made on this
 #   server by `caddy hash-password`, root-owned, mode 0640, readable by Caddy's group; the installer refuses to go on without it and never prints it]
 #   DFL_REHEARSAL_BASIC=user:password (the same credentials, ONLY to run the authenticated checks at the end; typed with `read -rs`, never on a command line)
 # Exit codes: 2 package/paths/commands, 3 no rollback copy, 4 DNS, 5 pre-flight, 6 Caddy rejected the block (before any change), 7 the live server check failed (block removed again),
@@ -43,7 +44,10 @@ MAX_PUBLIC_GB="${MAX_PUBLIC_GB:-3}"
 CHECK_WAIT_S="${CHECK_WAIT_S:-180}"
 SNIPPET="$CONF_D/dflv2-rehearsal.caddy"
 CHECK_URL="${CHECK_URL:-https://$HOST}"
-TLS_MODE="${TLS_MODE:-acme-name}"
+case "$HOST" in *[!0-9.]*|"") DEFAULT_TLS=acme-name;; *) DEFAULT_TLS=external;; esac        # an IPv4 host: the pair Certbot issued (issue_certificate.sh); a name: Caddy's own
+TLS_MODE="${TLS_MODE:-$DEFAULT_TLS}"
+TLS_DIR="${TLS_DIR:-/etc/dfl-tls}"                 # TLS_MODE=external: $TLS_DIR/$HOST/{fullchain,privkey}.pem, put there by deploy/rehearsal/certbot_deploy_hook.sh
+MIN_CERT_HOURS="${MIN_CERT_HOURS:-84}"             # the certificate must outlive the rehearsal's 72-hour manual destruction deadline plus a margin
 AUTH_FILE="${AUTH_FILE:-$ETC_DIR/rehearsal_auth.caddy}"
 say() { printf '%s\n' "$*"; }
 die() { code="$1"; shift; say "STOPPED: $*" >&2; exit "$code"; }
@@ -102,7 +106,10 @@ case "$(basename "$REH")" in *rehearsal*) ;; *) die 2 "REH must be a folder with
 RENDERED="$(mktemp)"; trap 'rm -f "$RENDERED"' EXIT
 # the block is PRIVATE: the renderer refuses (and so does this script) unless the credentials file is there, well-formed and not readable by everyone; there is no open variant
 ROOT_OWNER_FLAG="--require-root-owner"; [ "${ALLOW_NON_ROOT:-}" = 1 ] && ROOT_OWNER_FLAG=""
-render_block() { python3 -I "$PKG/repo/tools/render_rehearsal_caddy.py" render --host "$HOST" --tls "$TLS_MODE" --auth-file "$AUTH_FILE" --feed-root "$REH/feed" --site-root "$REH/site" $ROOT_OWNER_FLAG --out "$1"; }
+render_block() { python3 -I "$PKG/repo/tools/render_rehearsal_caddy.py" render --host "$HOST" --tls "$TLS_MODE" --tls-dir "$TLS_DIR" --auth-file "$AUTH_FILE" --feed-root "$REH/feed" --site-root "$REH/site" $ROOT_OWNER_FLAG --out "$1"; }
+if [ "$TLS_MODE" = external ]; then
+  python3 -I "$PKG/repo/tools/render_rehearsal_caddy.py" check-tls-pair --host "$HOST" --folder "$TLS_DIR/$HOST" --min-hours "$MIN_CERT_HOURS" $ROOT_OWNER_FLAG || die 6 "the certificate pair in $TLS_DIR/$HOST is not usable (see above): nothing was changed."
+fi
 rm -f "$RENDERED"; render_block "$RENDERED" || die 6 "the private rehearsal block cannot be rendered (see above): nothing was changed. Create $AUTH_FILE first (docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md)."
 caddy validate --config "$RENDERED" --adapter caddyfile >/dev/null 2>"$RENDERED.err" || { cat "$RENDERED.err" >&2; rm -f "$RENDERED.err"; die 6 "the real Caddy rejects the rehearsal block on its own: nothing was changed."; }
 rm -f "$RENDERED.err"
@@ -217,7 +224,7 @@ case "$CHECK_URL" in https://*) printf '{"gate": "dfl-gate-ok"}\n' > "$REH/feed/
 CHECK_LOG="$(mktemp)"; ok=0; waited=0
 while :; do
   gate_ok=1
-  case "$CHECK_URL" in https://*) python3 -I "$dest/tools/rehearsal_tls_gate.py" check --url "$CHECK_URL" --authed >"$CHECK_LOG" 2>&1 || gate_ok=0 ;; esac
+  case "$CHECK_URL" in https://*) python3 -I "$dest/tools/rehearsal_tls_gate.py" check --url "$CHECK_URL" --authed --http-port 80 --min-cert-hours "$MIN_CERT_HOURS" >"$CHECK_LOG" 2>&1 || gate_ok=0 ;; esac
   if [ "$gate_ok" = 1 ] && python3 -I "$dest/tools/rehearsal_check.py" http --url "$CHECK_URL" --before-start --canary "$REH/private/store/CANARY.txt" >>"$CHECK_LOG" 2>&1; then ok=1; break; fi
   [ "$waited" -ge "$CHECK_WAIT_S" ] && break
   sleep 10; waited=$((waited + 10))                                            # a new host may need a minute for its certificate

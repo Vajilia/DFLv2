@@ -11,6 +11,8 @@ and the rendered text is linted before it is returned (credentials first, no log
 TLS modes (docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md):
   acme-name  the host is a DNS name; Caddy's automatic HTTPS (ACME) issues the certificate. Needs a DNS record that this effort has not made.
   acme-ip    the host is a public IPv4 address; Let's Encrypt's `shortlived` profile issues an IP-address certificate (6 days). Needs Caddy support for the profile (first gate on the host).
+  external   a certificate pair that Certbot issued (explicit issuance) and a deploy hook copied to /etc/dfl-tls/HOST/{fullchain,privkey}.pem; Caddy only loads it. Host: public IPv4 or DNS name.
+             The pair must pass `check-tls-pair` first. Preferred for an IP address until native issuance is verified for the pinned Caddy version.
   files      TESTS ONLY: an explicit certificate and key, and only for localhost / 127.0.0.1 / *.localhost / *.test, so a certificate that browsers do not trust can never sit on a public name.
 """
 import argparse
@@ -22,7 +24,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(os.path.dirname(HERE), "deploy", "rehearsal", "Caddyfile.rehearsal.template")
-MODES = ("acme-name", "acme-ip", "files")
+MODES = ("acme-name", "acme-ip", "files", "external")
+ACME80_TEMPLATE = os.path.join(os.path.dirname(HERE), "deploy", "rehearsal", "Caddyfile.rehearsal-acme80.template")
+TLS_DIR = "/etc/dfl-tls"
 PATH_RE = re.compile(r"^/[A-Za-z0-9_./-]{1,200}$")
 USER_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 HASH_RE = re.compile(r"^\$2[aby]\$(\d\d)\$[./A-Za-z0-9]{53}$")
@@ -52,7 +56,10 @@ def check_host(host, mode):
         if base != "localhost" and base != "127.0.0.1" and not all(LABEL_RE.match(x) for x in base.split(".")):
             raise Refused("bad test host name")
         return host
-    if mode == "acme-ip":
+    if mode in ("acme-ip", "external") and not _is_ip(host):
+        if mode == "external":
+            return check_host(host, "acme-name")
+    if mode in ("acme-ip", "external"):
         try:
             ip = ipaddress.IPv4Address(host)
         except ValueError:
@@ -70,12 +77,25 @@ def check_host(host, mode):
     raise Refused("unknown TLS mode %r (one of %s)" % (mode, ", ".join(MODES)))
 
 
+def _is_ip(host):
+    try:
+        ipaddress.IPv4Address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def external_paths(host, tls_dir=TLS_DIR):
+    d = _path(tls_dir, "the certificate folder") + "/" + host
+    return d + "/fullchain.pem", d + "/privkey.pem"
+
+
 def tls_block(mode, cert=None, key=None):
     if mode == "acme-name":
         return "# tls: Caddy's automatic HTTPS (ACME) for this DNS name; no certificate file, no `tls internal`, no `insecure`"
     if mode == "acme-ip":
         return "tls {\n\t\tissuer acme {\n\t\t\tprofile shortlived\n\t\t}\n\t}"
-    if mode == "files":
+    if mode in ("files", "external"):
         return "tls %s %s" % (_path(cert, "the test certificate"), _path(key, "the test key"))
     raise Refused("unknown TLS mode")
 
@@ -161,8 +181,10 @@ def lint(text):
     return bad
 
 
-def render(host, mode, auth_file, feed_root, site_root, cert=None, key=None, template=TEMPLATE, require_root_owner=False):
+def render(host, mode, auth_file, feed_root, site_root, cert=None, key=None, template=TEMPLATE, require_root_owner=False, tls_dir=TLS_DIR):
     addr = check_host(host, mode)
+    if mode == "external":
+        cert, key = external_paths(addr, tls_dir)
     problems = check_auth_file(auth_file, require_root_owner)
     if problems:
         raise Refused("the credentials file is not acceptable: " + "; ".join(problems))
@@ -192,6 +214,114 @@ def render(host, mode, auth_file, feed_root, site_root, cert=None, key=None, tem
     return text
 
 
+# ---------------------------------------------------------------------------------------------------------------------------------- the plain-HTTP challenge block
+def render_acme80(host, webroot, mode="external", http_port=None, https_port=None, template=ACME80_TEMPLATE):
+    """The plain-HTTP block that serves ONLY the CA's HTTP-01 challenge files and redirects everything else to HTTPS. Test hosts (localhost) may name their two ports."""
+    base = host.partition(":")[0]
+    test = base in ("localhost", "127.0.0.1") or base.endswith(".localhost") or base.endswith(".test")
+    if ":" in host and not test:
+        raise Refused("a public host is named without a port")
+    addr = check_host(base, "files" if test else ("acme-ip" if _is_ip(host) else "acme-name"))
+    webroot = _path(webroot, "the challenge folder")
+    if re.search(r"(^|/)(private|monitor|owner_control|league|store|guard|feed|site)(/|$)", webroot):
+        raise Refused("the challenge folder must be a folder of its own, never a viewer, feed or private folder")
+    if not test and (http_port or https_port):
+        raise Refused("ports may be named only for a test host")
+    site = "http://%s%s" % (addr, ":%d" % http_port if http_port else "")
+    target = "%s%s" % (addr, ":%d" % https_port if https_port else "")
+    with open(template, encoding="utf-8") as f:
+        text = f.read()
+    out = []
+    for ln in text.splitlines(True):
+        if not ln.lstrip().startswith("#"):
+            ln = ln.replace("__SITE__", site).replace("__WEBROOT__", webroot).replace("__HTTPS_HOST__", target)
+        out.append(ln)
+    text = "".join(out)
+    problems = lint_acme80(text)
+    if problems:
+        raise Refused("the rendered challenge block fails its own lint: " + "; ".join(problems))
+    return text
+
+
+def lint_acme80(text):
+    bad = []
+    code = [re.sub(r"\s+#.*$", "", ln).rstrip() for ln in text.splitlines()]
+    code = [ln for ln in code if ln.strip() and not ln.strip().startswith("#")]
+    if any(re.search(r"__[A-Z_]+__", ln) for ln in code):
+        bad.append("an unfilled placeholder is left")
+    if not code or not re.match(r"^http://[a-z0-9.:-]+ \{$", code[0]):
+        return bad + ["the block must open with exactly one plain-HTTP address"]
+    if sum(1 for ln in code if re.match(r"^\S", ln) and ln != "}") != 1:
+        bad.append("exactly one top-level block is allowed")
+    body = "\n".join(code[1:-1])
+    want = ["handle /.well-known/acme-challenge/* {", "header Cache-Control \"no-store\"", "root * ", "file_server", "}", "handle {", "redir https://", "}"]
+    if [ln.strip() for ln in code[1:-1] if ln.strip()][0] != want[0]:
+        bad.append("the challenge path must be the first and only thing served")
+    for ln in code[1:-1]:
+        t = ln.strip()
+        if not (t in ("handle /.well-known/acme-challenge/* {", "header Cache-Control \"no-store\"", "file_server", "}", "handle {") or re.match(r"^root \* /[A-Za-z0-9_./-]+$", t)
+                or re.match(r"^redir https://[a-z0-9.:-]+\{uri\} 308$", t)):
+            bad.append("a line outside the allowed set: " + t[:40])
+    for rx, why in ((r"\bbrowse\b", "no listing"), (r"^\s*log\b", "no log"), (r"reverse_proxy|import|basic_auth|respond", "nothing but the challenge and the redirect")):
+        if re.search(rx, body, re.M):
+            bad.append("not allowed: " + why)
+    if code[-1] != "}" or "file_server" not in body or "redir https://" not in body:
+        bad.append("the challenge server and the redirect are both required")
+    return bad
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------- the certificate pair
+def _openssl(*args, data=None):
+    import subprocess
+    r = subprocess.run(["openssl", *args], input=data, capture_output=True, text=True, timeout=30)
+    return r.returncode, r.stdout, r.stderr
+
+
+def check_tls_pair(host, folder, min_hours=84.0, require_root_owner=False):
+    """The pair Caddy will load: both files plain, the key not readable by everyone, the key belongs to the certificate, the certificate names this host, it is valid for at least
+    `min_hours` more, and the chain file holds more than the leaf. -> list of problems (never any key material)."""
+    import time
+    bad = []
+    cert, key = os.path.join(folder, "fullchain.pem"), os.path.join(folder, "privkey.pem")
+    for p, what in ((cert, "certificate chain"), (key, "private key")):
+        try:
+            st = os.lstat(p)
+        except OSError:
+            bad.append("the %s file is missing" % what)
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            bad.append("the %s is not a plain file" % what)
+        if require_root_owner and st.st_uid != 0:
+            bad.append("the %s is not owned by root" % what)
+    if bad:
+        return bad
+    if os.lstat(key).st_mode & 0o137:
+        bad.append("the private key is readable by everyone or writable by its group (mode %o): use 0640 root:<Caddy's group>" % (os.lstat(key).st_mode & 0o777))
+    if os.lstat(cert).st_mode & 0o022:
+        bad.append("the certificate file is writable by group or others")
+    try:
+        with open(cert, encoding="ascii") as f:
+            chain = f.read()
+    except (OSError, UnicodeDecodeError):
+        return bad + ["the certificate file cannot be read as PEM text"]
+    if chain.count("-----BEGIN CERTIFICATE-----") < 2:
+        bad.append("the chain file holds only one certificate: the intermediate is missing (use fullchain.pem)")
+    rc, pub1, _ = _openssl("x509", "-in", cert, "-noout", "-pubkey")
+    rc2, pub2, _ = _openssl("pkey", "-in", key, "-pubout")
+    if rc or rc2:
+        return bad + ["openssl could not read the certificate or the key"]
+    if pub1.strip() != pub2.strip():
+        bad.append("the private key does not belong to the certificate")
+    rc, out, _ = _openssl("x509", "-in", cert, "-noout", "-ext", "subjectAltName")
+    names = re.findall(r"(?:DNS:|IP Address:)([^,\s]+)", out) if rc == 0 else []
+    if host not in names:
+        bad.append("the certificate does not name %s (it names %d other identifier(s))" % (host, len(names)))
+    rc, out, _ = _openssl("x509", "-in", cert, "-noout", "-checkend", str(int(min_hours * 3600)))
+    if rc != 0:
+        bad.append("the certificate expires in less than %.0f hours" % min_hours)
+    return bad
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="render_rehearsal_caddy")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -203,7 +333,19 @@ def main(argv=None):
     p.add_argument("--site-root", required=True)
     p.add_argument("--tls-cert")
     p.add_argument("--tls-key")
+    p.add_argument("--tls-dir", default=TLS_DIR)
     p.add_argument("--out")
+    p.add_argument("--require-root-owner", action="store_true")
+    p = sub.add_parser("render-acme80")
+    p.add_argument("--host", required=True)
+    p.add_argument("--webroot", required=True)
+    p.add_argument("--http-port", type=int)
+    p.add_argument("--https-port", type=int)
+    p.add_argument("--out")
+    p = sub.add_parser("check-tls-pair")
+    p.add_argument("--host", required=True)
+    p.add_argument("--folder", required=True)
+    p.add_argument("--min-hours", type=float, default=84.0)
     p.add_argument("--require-root-owner", action="store_true")
     p = sub.add_parser("check-auth")
     p.add_argument("file")
@@ -213,7 +355,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.cmd == "render":
-            text = render(a.host, a.tls, a.auth_file, a.feed_root, a.site_root, a.tls_cert, a.tls_key, require_root_owner=a.require_root_owner)
+            text = render(a.host, a.tls, a.auth_file, a.feed_root, a.site_root, a.tls_cert, a.tls_key, require_root_owner=a.require_root_owner, tls_dir=a.tls_dir)
             if a.out:
                 fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -221,6 +363,22 @@ def main(argv=None):
             else:
                 sys.stdout.write(text)
             return 0
+        if a.cmd == "render-acme80":
+            text = render_acme80(a.host, a.webroot, http_port=a.http_port, https_port=a.https_port)
+            if a.out:
+                fd = os.open(a.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(text)
+            else:
+                sys.stdout.write(text)
+            return 0
+        if a.cmd == "check-tls-pair":
+            bad = check_tls_pair(a.host, a.folder, a.min_hours, a.require_root_owner)
+            for b in bad:
+                print("FAIL " + b)
+            if not bad:
+                print("PASS the pair is complete, matches, names %s and is valid for at least %.0f more hours" % (a.host, a.min_hours))
+            return 1 if bad else 0
         if a.cmd == "check-auth":
             bad = check_auth_file(a.file, a.require_root_owner)
             for b in bad:

@@ -143,6 +143,63 @@ def serve(directory, broken=()):
     return srv
 
 
+class PrivateSiteMonitor(WatchTests):
+    """A PRIVATE rehearsal answers 401 to anyone without the sign-in. The monitor must neither call that a spoiler exposure nor an outage of the site: with its credentials the checks run as before;
+    without them (or with refused ones) it reports ONE clear monitor fault, so the guard pauses the broadcast for a reason the operator can read."""
+
+    def server(self, accept):
+        import http.server
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if self.headers.get('Authorization') != accept:
+                    self.send_response(401); self.send_header('WWW-Authenticate', 'Basic realm="r"'); self.send_header('Content-Length', '0'); self.end_headers()
+                    return
+                self.send_response(404); self.send_header('Cache-Control', 'no-cache'); self.send_header('Content-Length', '0'); self.end_headers()
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.shutdown)
+        return 'http://127.0.0.1:%d' % srv.server_address[1]
+
+    def run_full(self, url, basic):
+        old = dict(RC.CLIENT)
+        RC.CLIENT.update(basic=basic)
+        self.addCleanup(RC.CLIENT.update, old)
+        run(self.bc, T0, T0 + 150)
+        w = RC.Watch(args(self.tmp.name, self.pubdir, self.tmp.name, url=url))
+        with mock.patch.object(RC.time, 'time', lambda: T0 + 150):
+            pos = w.cheap(T0 + 150)
+            w.full(T0 + 150, pos)
+        return [l['violation'] for l in self.lines() if 'violation' in l]
+
+    def test_with_its_credentials_the_monitor_finds_nothing_wrong(self):
+        import base64
+        good = 'Basic ' + base64.b64encode(b'viewer:pw').decode()
+        self.assertEqual(self.run_full(self.server(good), 'viewer:pw'), [])
+
+    def test_without_credentials_it_reports_a_monitor_fault_and_not_an_exposure(self):
+        import base64
+        good = 'Basic ' + base64.b64encode(b'viewer:pw').decode()
+        kinds = self.run_full(self.server(good), None)
+        self.assertIn('monitor_auth_refused', kinds)
+        self.assertNotIn('future_url_served', kinds)
+        self.assertNotIn('http_error', kinds)
+
+    def test_with_refused_credentials_it_says_so(self):
+        import base64
+        good = 'Basic ' + base64.b64encode(b'viewer:pw').decode()
+        kinds = self.run_full(self.server(good), 'viewer:wrong')
+        self.assertIn('monitor_auth_refused', kinds)
+        self.assertNotIn('future_url_served', kinds)
+
+
+for _n in [n for n in dir(WatchTests) if n.startswith('test_')]:       # PrivateSiteMonitor reuses WatchTests' set-up only, not its tests
+    setattr(PrivateSiteMonitor, _n, None)
+
+
 class HttpRules(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
