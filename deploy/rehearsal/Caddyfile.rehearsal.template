@@ -1,27 +1,38 @@
-# The broadcast REHEARSAL site: the viewer (a pinned copy of site/) plus the feed that tools/broadcast_run.py fills. Caddy only serves files.
-# __HOST__ is filled in on the server by install_rehearsal.sh (default rehearsal.diamondfootballleague.com) and written to /etc/caddy/conf.d/dflv2-rehearsal.caddy.
-#
+# The PRIVATE broadcast REHEARSAL site: the viewer (a pinned copy of site/) plus the feed that tools/broadcast_run.py fills, served ONLY over HTTPS and ONLY to a caller who
+# presents the rehearsal's Basic credentials. There is no open variant of this template and none may be added: a rehearsal must never be reachable without them.
+# Placeholders are filled by tools/render_rehearsal_caddy.py (the installer and tests/test_caddy_integration.py both use it):
+#   __HOST__ the exact site address   __TLS__ the certificate block for that address (docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md)   __AUTH_FILE__ the credentials file   __FEED_ROOT__ __SITE_ROOT__ the two served roots
+# The credentials are NOT in this repository, not in this file, not in Caddy's environment and not in any log: `__AUTH_FILE__` is a root-owned file (mode 0640, group = Caddy's group)
+# made on the server by the operator with `caddy hash-password` (it prompts for the password; the hash is a bcrypt hash, never the password) and holds ONE `basic_auth` block.
+# It is pulled in by `import` at config-load time, so `systemctl reload caddy` re-reads it (an environment variable would need a restart). Caddy writes no access log here (no `log`
+# directive; never add `log_credentials`). FAIL CLOSED: (1) the `import` names ONE file, never a glob: a missing file is a config error, `caddy validate` fails and the installer stops
+# (a glob that matches nothing is silently empty, which would be an OPEN site, so no glob is ever used); (2) `basic_auth` is the first rule of the route, before any file, header
+# rule, redirect or error page, so an anonymous caller gets 401 for every path, including paths that do not exist; (3) tools/render_rehearsal_caddy.py refuses to render when the
+# auth file is missing, unreadable, not exactly one bcrypt entry, or readable by everyone, and lints the rendered text (auth first, no log, no proxy, no open site address).
+# There is NO owner route, no proxy and no other handler: the owner control listens on 127.0.0.1 only and is not reachable through this site.
 # Layout under /srv/dflv2-rehearsal:   feed/ = the daemon's public folder      site/ = the viewer      private/ = the unreleased season (NEVER a served root)      monitor/
-# The feed file server is rooted DIRECTLY at /srv/dflv2-rehearsal/feed. `handle_path /feed/*` strips the /feed prefix, so /feed/latest.json is read from
-# /srv/dflv2-rehearsal/feed/latest.json, and there is no directory above that root that any served path could name. Everything else is served from site/.
-# Two independent layers keep private files out of reach: (1) the roots never include private/, and Caddy's file server joins paths with its own sanitiser, which
-# resolves `..` inside the root; (2) explicit 404s for dotfiles, `private`, and the private file names, matched on the decoded path.
+# The feed file server is rooted DIRECTLY at the feed folder. `handle_path /feed/*` strips the /feed prefix, so /feed/latest.json is read from <feed>/latest.json, and there is no
+# directory above that root that any served path could name. Everything else is served from site/. Two independent layers keep private files out of reach even for a caller WITH
+# the credentials: (1) the roots never include private/, and Caddy's file server joins paths with its own sanitiser; (2) explicit 404s for dotfiles, private folders and private
+# file names, matched on the decoded path, after authentication.
 #
-# VALIDATION: this block has been checked against a stand-in server in tests, NOT parsed by Caddy in the workspace where it was written (no Caddy binary was
-# obtainable there). install_rehearsal.sh therefore (a) runs `caddy validate` on this block ALONE before touching /etc/caddy, (b) validates the whole
-# configuration again after the block is in place, (c) reloads only if both pass, and (d) right after the reload runs `rehearsal_check.py http --before-start
-# --canary ...` (cache headers, directory listings, write methods, 290+ encoded path-traversal requests aimed at a harmless private canary file) and takes the block
-# out again, reloading, if any check fails.
+# VALIDATION: no Caddy binary has been available in the workspace where this was written, so tests/test_caddy_integration.py (a real Caddy with local TLS and explicit test trust)
+# is SKIPPED there and the FIRST GATE on the isolated host is `caddy validate` followed by `python3 -I tools/rehearsal_tls_gate.py`, before anything is built or mounted. install_rehearsal.sh
+# validates this block on its own before touching /etc/caddy, validates the whole configuration again, reloads only if both pass, and right after the reload requires that an
+# anonymous caller is refused on every path over trusted HTTPS (`rehearsal_tls_gate.py check`), taking the block out again otherwise.
 #
-# Cache rules (docs/BROADCAST_FRONTEND_CONTRACT.md):
+# Cache rules (docs/BROADCAST_FRONTEND_CONTRACT.md), all `private` because the responses are behind authentication:
 #   never stored      latest.json, status.json, playback/index.json, broadcast/{clock,schedule}.json, broadcast/replays/index.json, broadcast/honors/index.json,
 #                     broadcast/live/<game>/manifest.json
 #   immutable         only a file that EXISTS (the `file` matcher): releases/*, playback/games/*, live/<game>/{head,sNNNN,end}.json, replays/<file>, honors/sNNN/<part>.json
 #   everything else   no-cache (revalidate). A missing file is a 404 with no-cache (also from handle_errors): a browser never keeps a "not yet" for long.
 # No directory is listed (file_server without `browse`); write methods are 405; the response carries Caddy's Date header, which the viewer uses as its time source.
 __HOST__ {
+	__TLS__
 	encode gzip
 	route {
+		# everything after this is behind the rehearsal credentials; an anonymous caller is refused here for every path
+		import __AUTH_FILE__
 		@writes not method GET HEAD OPTIONS
 		respond @writes 405
 		header {
@@ -35,7 +46,7 @@ __HOST__ {
 		@hidden path_regexp (^|/)\.[^/]
 		respond @hidden 404
 		# the private folders and file names are never served, wherever they are asked for
-		@private path_regexp (?i)(^/(private|monitor)(/|$))|((^|/)(CANARY[^/]*|PAUSE|daemon\.lock|clock_log\.jsonl|plan\.json|builds\.json)$)
+		@private path_regexp (?i)(^/(private|monitor|owner_control|league|store|guard)(/|$))|((^|/)(CANARY[^/]*|PAUSE|daemon\.lock|clock_log\.jsonl|clock\.json_|plan\.json|builds\.json|guard_binding[^/]*|[^/]*\.(sqlite|db|token|env|pem|key))$)
 		respond @private 404
 		handle_path /feed/* {
 			route {
@@ -44,27 +55,31 @@ __HOST__ {
 				@published {
 					path /releases/* /playback/games/* /broadcast/live/*/head.json /broadcast/live/*/s*.json /broadcast/live/*/end.json /broadcast/replays/* /broadcast/honors/s*/*
 					file {
-						root /srv/dflv2-rehearsal/feed
+						root __FEED_ROOT__
 					}
 				}
 				# order matters: later `header` lines replace earlier ones for a path they both match
-				header @published Cache-Control "public, max-age=31536000, immutable"
+				header @published Cache-Control "private, max-age=31536000, immutable"
 				header @pointers Cache-Control "no-store"
 				header @livemanifest Cache-Control "no-store"
 				file_server {
-					root /srv/dflv2-rehearsal/feed
+					root __FEED_ROOT__
 				}
 			}
 		}
 		handle {
 			file_server {
-				root /srv/dflv2-rehearsal/site
+				root __SITE_ROOT__
 			}
 		}
 	}
-	# a 404 (or any error) is never cached for long, whatever header the matching rule had set
+	# a 404 is never cached for long, whatever header the matching rule had set. Only 404 is handled here: the 401 of `basic_auth` must keep its WWW-Authenticate challenge
+	# (without it a browser never asks for the credentials), so every other error takes Caddy's default response untouched.
 	handle_errors {
-		header Cache-Control "no-cache"
-		respond "{http.error.status_code} {http.error.status_text}" {http.error.status_code}
+		@notfound expression `{http.error.status_code} == 404`
+		handle @notfound {
+			header Cache-Control "no-cache"
+			respond "404 Not Found" 404
+		}
 	}
 }

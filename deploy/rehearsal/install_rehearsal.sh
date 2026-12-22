@@ -11,6 +11,9 @@
 #   CONF_D [$CADDY_DIR/conf.d]   ROLLBACK_ROOT [/root/dfl-rollback]   SNAPSHOT_MAX_AGE_MIN [1440]   SERVICE_USER [dflv2]   SYSTEMD_DIR [/etc/systemd/system]
 #   ETC_DIR [/etc/dflv2]   MIN_FREE_GB [6: the floor the monitor stops the broadcast at]   MAX_PUBLIC_GB [3]   CHECK_URL [https://$HOST]   CHECK_WAIT_S [180]
 #   FORCE_DNS=1 (go on although the host does not resolve here)   ALLOW_NON_ROOT=1 (tests only)
+#   TLS_MODE [acme-name; or acme-ip for a public IPv4 host: see docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md]   AUTH_FILE [$ETC_DIR/rehearsal_auth.caddy: ONE `basic_auth` block with a bcrypt hash made on this
+#   server by `caddy hash-password`, root-owned, mode 0640, readable by Caddy's group; the installer refuses to go on without it and never prints it]
+#   DFL_REHEARSAL_BASIC=user:password (the same credentials, ONLY to run the authenticated checks at the end; typed with `read -rs`, never on a command line)
 # Exit codes: 2 package/paths/commands, 3 no rollback copy, 4 DNS, 5 pre-flight, 6 Caddy rejected the block (before any change), 7 the live server check failed (block removed again),
 #             8 access check failed: something this install put in place cannot be read (or, for private data, can be reached) by the user that must (or must not) reach it.
 #
@@ -40,6 +43,8 @@ MAX_PUBLIC_GB="${MAX_PUBLIC_GB:-3}"
 CHECK_WAIT_S="${CHECK_WAIT_S:-180}"
 SNIPPET="$CONF_D/dflv2-rehearsal.caddy"
 CHECK_URL="${CHECK_URL:-https://$HOST}"
+TLS_MODE="${TLS_MODE:-acme-name}"
+AUTH_FILE="${AUTH_FILE:-$ETC_DIR/rehearsal_auth.caddy}"
 say() { printf '%s\n' "$*"; }
 die() { code="$1"; shift; say "STOPPED: $*" >&2; exit "$code"; }
 
@@ -78,6 +83,11 @@ need_hidden() {   # private data: user $1 must not be able to read or enter $2
 # ---- 0. preconditions (nothing is changed before all of these hold)
 [ "$(id -u)" = 0 ] || [ "${ALLOW_NON_ROOT:-}" = 1 ] || die 2 "run as root"
 for c in caddy systemctl python3 sha256sum tar; do command -v "$c" >/dev/null 2>&1 || die 2 "missing command: $c"; done
+# the proof at the end needs the credentials: asked for NOW, before anything is changed (an install that could only prove the anonymous half is refused)
+case "$CHECK_URL" in
+  https://*) [ -n "${DFL_REHEARSAL_BASIC:-}" ] || die 2 "set DFL_REHEARSAL_BASIC to user:password (typed with  read -rs  and exported, never on a command line): the authenticated checks at the end need it. Nothing was changed." ;;
+  *) [ "${ALLOW_NON_ROOT:-}" = 1 ] || die 2 "CHECK_URL must be https:// (a private rehearsal is never checked or served over plain HTTP)" ;;
+esac
 [ -f "$PKG/PACKAGE.json" ] && [ -f "$PKG/SHA256SUMS" ] && [ -d "$PKG/repo" ] && [ -f "$PKG/store.tar.gz" ] || die 2 "$PKG is not an unpacked rehearsal package"
 (cd "$PKG" && sha256sum -c SHA256SUMS --quiet) || die 2 "the package does not match its SHA256SUMS: do not install it"
 COMMIT="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['commit'])" "$PKG/PACKAGE.json")"
@@ -90,7 +100,10 @@ case "$(basename "$REH")" in *rehearsal*) ;; *) die 2 "REH must be a folder with
 [ -f "$CADDYFILE" ] || die 2 "no Caddyfile at $CADDYFILE (set CADDYFILE if it lives elsewhere)"
 # the block, rendered, must be accepted by the server's real Caddy on its own BEFORE anything is installed or changed
 RENDERED="$(mktemp)"; trap 'rm -f "$RENDERED"' EXIT
-sed "s/__HOST__/$HOST/g" "$PKG/repo/deploy/rehearsal/Caddyfile.rehearsal.template" > "$RENDERED"
+# the block is PRIVATE: the renderer refuses (and so does this script) unless the credentials file is there, well-formed and not readable by everyone; there is no open variant
+ROOT_OWNER_FLAG="--require-root-owner"; [ "${ALLOW_NON_ROOT:-}" = 1 ] && ROOT_OWNER_FLAG=""
+render_block() { python3 -I "$PKG/repo/tools/render_rehearsal_caddy.py" render --host "$HOST" --tls "$TLS_MODE" --auth-file "$AUTH_FILE" --feed-root "$REH/feed" --site-root "$REH/site" $ROOT_OWNER_FLAG --out "$1"; }
+rm -f "$RENDERED"; render_block "$RENDERED" || die 6 "the private rehearsal block cannot be rendered (see above): nothing was changed. Create $AUTH_FILE first (docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md)."
 caddy validate --config "$RENDERED" --adapter caddyfile >/dev/null 2>"$RENDERED.err" || { cat "$RENDERED.err" >&2; rm -f "$RENDERED.err"; die 6 "the real Caddy rejects the rehearsal block on its own: nothing was changed."; }
 rm -f "$RENDERED.err"
 say "caddy $(caddy version 2>/dev/null | head -n 1): the rehearsal block validates on its own"
@@ -171,13 +184,14 @@ say "units installed (not enabled, not started); $ETC_DIR/rehearsal.env holds a 
 # ---- 8. Caddy: last, validated, reloaded only if valid, and put back if not
 mkdir -p "$CONF_D"
 had=0; [ -f "$SNIPPET" ] && { cp -a "$SNIPPET" "$SNIPPET.before"; had=1; }
-sed "s/__HOST__/$HOST/g" "$PKG/repo/deploy/rehearsal/Caddyfile.rehearsal.template" > "$SNIPPET"
+rm -f "$SNIPPET"; render_block "$SNIPPET" || { if [ "$had" = 1 ]; then cp -a "$SNIPPET.before" "$SNIPPET"; fi; die 6 "the private rehearsal block cannot be rendered: nothing was reloaded."; }
 chmod 644 "$SNIPPET"
 grep -q '^[[:space:]]*import[[:space:]].*conf\.d' "$CADDYFILE" || say "NOTE: $CADDYFILE has no import line for $CONF_D; the staging install normally added it."
 putback() { if [ "$had" = 1 ]; then cp -a "$SNIPPET.before" "$SNIPPET"; else rm -f "${SNIPPET:?}"; fi; }
 # Caddy reads its configuration as ITS OWN user, not as root: `caddy validate` as root passed on an unreadable snippet once and the reload then failed. Prove the real reader can adapt it.
 if user_checks "$CADDY_USER"; then
   ADAPT_ERR="$(mktemp)"
+  as_user "$CADDY_USER" test -r "$AUTH_FILE" || { if [ "$had" = 1 ]; then cp -a "$SNIPPET.before" "$SNIPPET"; else rm -f "${SNIPPET:?}"; fi; die 8 "$(why "$CADDY_USER" "$AUTH_FILE") (the credentials file must be readable by Caddy's group, mode 0640, and by nobody else): the block was taken out again."; }
   if ! { as_user "$CADDY_USER" test -r "$SNIPPET" && as_user "$CADDY_USER" test -r "$CADDYFILE" && as_user "$CADDY_USER" caddy adapt --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>"$ADAPT_ERR"; }; then
     if as_user "$CADDY_USER" test -r "$SNIPPET" 2>/dev/null && as_user "$CADDY_USER" test -r "$CADDYFILE" 2>/dev/null; then reason="both files are readable, so \`caddy adapt\` itself failed as $CADDY_USER: output above"
     elif as_user "$CADDY_USER" test -r "$SNIPPET" 2>/dev/null; then reason="$(why "$CADDY_USER" "$CADDYFILE")"; else reason="$(why "$CADDY_USER" "$SNIPPET")"; fi
@@ -196,12 +210,19 @@ fi
 
 # ---- 9. the live server rules, proven on the real server before this script says INSTALLED: cache headers per kind of file, no listings, no private names, write
 # methods refused, and a harmless private canary that must be unreachable by ~300 encoded path-traversal requests. The feed is empty (the daemon has not run).
+# The block is private, so the proof has two halves, both over HTTPS with the system's trust (a certificate warning is a stop, never something to click through): (a) rehearsal_tls_gate.py: anonymous
+# callers are refused on every path and method, and with DFL_REHEARSAL_BASIC the credentials work and private paths stay closed; (b) rehearsal_check.py http with the same credentials: every server rule.
+# (A plain-HTTP CHECK_URL is accepted only by the tests, with ALLOW_NON_ROOT=1.)
+case "$CHECK_URL" in https://*) printf '{"gate": "dfl-gate-ok"}\n' > "$REH/feed/gate.json"; chmod 644 "$REH/feed/gate.json" ;; esac     # the dummy file the gate asks for; removed again below
 CHECK_LOG="$(mktemp)"; ok=0; waited=0
 while :; do
-  if python3 -I "$dest/tools/rehearsal_check.py" http --url "$CHECK_URL" --before-start --canary "$REH/private/store/CANARY.txt" >"$CHECK_LOG" 2>&1; then ok=1; break; fi
+  gate_ok=1
+  case "$CHECK_URL" in https://*) python3 -I "$dest/tools/rehearsal_tls_gate.py" check --url "$CHECK_URL" --authed >"$CHECK_LOG" 2>&1 || gate_ok=0 ;; esac
+  if [ "$gate_ok" = 1 ] && python3 -I "$dest/tools/rehearsal_check.py" http --url "$CHECK_URL" --before-start --canary "$REH/private/store/CANARY.txt" >>"$CHECK_LOG" 2>&1; then ok=1; break; fi
   [ "$waited" -ge "$CHECK_WAIT_S" ] && break
   sleep 10; waited=$((waited + 10))                                            # a new host may need a minute for its certificate
 done
+rm -f "$REH/feed/gate.json"
 if [ "$ok" = 1 ]; then tail -n 3 "$CHECK_LOG"; rm -f "$CHECK_LOG"; say "server rules verified live (headers, listings, write methods, traversal, canary)"
 else
   cat "$CHECK_LOG" >&2; cp -a "$CHECK_LOG" "$REH/monitor/install-check.log" 2>/dev/null || true; rm -f "$CHECK_LOG"

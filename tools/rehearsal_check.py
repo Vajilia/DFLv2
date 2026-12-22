@@ -30,6 +30,7 @@
 """
 import argparse
 import collections
+import base64
 import http.client
 import json
 import os
@@ -248,13 +249,19 @@ class MemoryJudge:
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------- HTTP
+CLIENT = {"cafile": None, "basic": None}      # a PRIVATE rehearsal: the credentials (from the environment, never argv) and the explicit trust file (tests only; the system's trust otherwise)
+
+
 def request(base, path, method="GET", timeout=20):
     u = urlsplit(base)
     cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-    kw = {"context": ssl.create_default_context()} if u.scheme == "https" else {}
+    kw = {"context": ssl.create_default_context(cafile=CLIENT["cafile"])} if u.scheme == "https" else {}
     c = cls(u.hostname, u.port, timeout=timeout, **kw)
+    headers = {"User-Agent": "dfl-rehearsal-check", "Accept-Encoding": "identity"}
+    if CLIENT["basic"]:
+        headers["Authorization"] = "Basic " + base64.b64encode(CLIENT["basic"].encode()).decode()
     try:
-        c.request(method, path, headers={"User-Agent": "dfl-rehearsal-check", "Accept-Encoding": "identity"})
+        c.request(method, path, headers=headers)
         r = c.getresponse()
         body = r.read() if method != "HEAD" else b""
         return r.status, {k.lower(): v for k, v in r.getheaders()}, body
@@ -946,6 +953,7 @@ def main(argv=None):
     p.add_argument("--store")
     p.add_argument("--sample", type=int, default=40)
     p.add_argument("--before-start", action="store_true", help="the daemon has not started: only the rules that hold with an empty feed (everything is 404)")
+    p.add_argument("--cafile", help="explicit trust for a TEST certificate (a real rehearsal uses the system's trust: never a bypass); credentials come from the DFL_REHEARSAL_BASIC environment variable")
     p.add_argument("--canary", help="the private canary file on this machine: tries to reach it by path traversal in many encodings (must never be served)")
     p = sub.add_parser("preflight")
     p.add_argument("--root", required=True)
@@ -987,6 +995,8 @@ def main(argv=None):
     if a.cmd == "verdict":
         return verdict(a)
     if a.cmd == "http":
+        CLIENT["cafile"] = a.cafile
+        CLIENT["basic"] = os.environ.get("DFL_REHEARSAL_BASIC") or None          # "user:password", only ever from the environment
         res = http_rules(a.url, a.store, a.sample, a.before_start, a.canary)
         bad = [w for ok, w in res if not ok]
         for ok, w in res:

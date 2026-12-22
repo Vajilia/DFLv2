@@ -46,6 +46,10 @@ class Deploy(unittest.TestCase):
         stub(os.path.join(self.bin, 'python3'), 'case " $* " in *" preflight "*) [ -n "$REAL_PREFLIGHT" ] || { echo "PASS stand-in pre-flight"; exit 0; };; esac\nexec %s "$@"\n' % sys.executable)
         self.caddy_dir = os.path.join(self.d, 'caddy'); os.makedirs(os.path.join(self.caddy_dir, 'conf.d'))
         open(os.path.join(self.caddy_dir, 'Caddyfile'), 'w').write('import /etc/caddy/conf.d/*.caddy\n')
+        self.auth = os.path.join(self.d, 'auth.caddy')                                  # throwaway: ONE basic_auth entry with a well-formed (made-up) bcrypt hash
+        with open(self.auth, 'w') as f:
+            f.write('basic_auth {\n\tviewer $2a$14$' + 'A' * 53 + '\n}\n')
+        os.chmod(self.auth, 0o640)
         self.roll = os.path.join(self.d, 'roll'); os.makedirs(os.path.join(self.roll, '20261105T000000Z'))
         self.reh = os.path.join(self.d, 'srv', 'dflv2-rehearsal')
         self.src = os.path.join(self.d, 'opt', 'dflv2-src')
@@ -61,7 +65,7 @@ class Deploy(unittest.TestCase):
 
     def run_sh(self, script, *args, **env):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', REH=self.reh, SRC_ROOT=self.src, CADDY_DIR=self.caddy_dir,
-                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0')
+                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0', AUTH_FILE=self.auth, DFL_REHEARSAL_BASIC='viewer:dummy-test-password')
         e.update(env)
         return subprocess.run(['sh', str(DEPLOY / script), *args], capture_output=True, text=True, env=e)
 
@@ -130,6 +134,43 @@ class Deploy(unittest.TestCase):
         os.makedirs(os.path.join(web, 'feed'))
         open(os.path.join(web, 'index.html'), 'w').write('<!doctype html><script src="a.js"></script>')
         return web
+
+    def test_without_the_credentials_file_nothing_is_installed_and_there_is_no_open_fallback(self):
+        os.remove(self.auth)
+        r = self.run_sh('install_rehearsal.sh', self.pkg)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertIn('cannot be rendered', r.stderr)
+        self.untouched()
+        os.symlink('/dev/null', self.auth)                                              # a link, an empty file or a loose mode are refused the same way
+        self.assertEqual(self.run_sh('install_rehearsal.sh', self.pkg).returncode, 6)
+        os.remove(self.auth)
+        open(self.auth, 'w').write('basic_auth {\n\tviewer $2a$14$' + 'A' * 53 + '\n}\n'); os.chmod(self.auth, 0o644)
+        r = self.run_sh('install_rehearsal.sh', self.pkg)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.untouched()
+
+    def test_an_https_install_without_the_credentials_for_the_proof_is_refused_before_any_change(self):
+        r = self.run_sh('install_rehearsal.sh', self.pkg, DFL_REHEARSAL_BASIC='', CHECK_URL='https://rehearsal.example-host.org')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('DFL_REHEARSAL_BASIC', r.stderr)
+        self.untouched()
+        r = self.run_sh('install_rehearsal.sh', self.pkg, ALLOW_NON_ROOT='', CHECK_URL='http://127.0.0.1:1')
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn('https', r.stderr)
+        self.untouched()
+
+    def test_the_rendered_block_in_the_installed_snippet_is_the_private_one(self):
+        srv = serve(self.web())
+        try:
+            r = self.run_sh('install_rehearsal.sh', self.pkg, CHECK_URL='http://127.0.0.1:%d' % srv.server_address[1], CHECK_WAIT_S='0')
+        finally:
+            srv.shutdown()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        text = open(os.path.join(self.caddy_dir, 'conf.d', 'dflv2-rehearsal.caddy')).read()
+        self.assertIn('import ' + self.auth, text)
+        self.assertNotIn('$2a$', text)                                                  # the hash stays in its own file
+        import render_rehearsal_caddy as RR
+        self.assertEqual(RR.lint(text), [])
 
     def test_the_real_caddy_rejecting_the_block_on_its_own_stops_everything_before_any_change(self):
         r = self.run_sh('install_rehearsal.sh', self.pkg, CADDY_RC='1')
