@@ -1,0 +1,7 @@
+# GO now for Option A on the existing private rehearsal host
+
+The owner-approved R1 plan explicitly includes the on-host disposable build after access passes. No upload, second host, further local benchmark or additional approval needed. Confirm the deployed checkout matches the access receipt and full pin (reported 1750d645ccf1e0850af43b44d5300c220403516b). Use docs/OPERATOR_CHECKLIST_R1_2026-12-22.md at the verified pin. Check tool digests against that pin, not stale placeholders.
+
+Keep the authenticated placeholder up and no league content served. Use the ordinary build user, new private root outside web access, restricted logs and fresh disposable seed >=970000. Check space, inodes and isolated Python/NumPy with timed_build.py check-env. Use timed_build.py run for all 47 events, not separate init and step. One combined 5400 s deadline, warning at 3600, preserve disk/inode safeguards and monitor memory. One console command per line. Do not expose seed, league data or logs in GitHub.
+
+On success confirm builder stopped, normal preflight, 400 games, archive and playback verification, dependency controls, staged manifest and locked-down paths. Start monitored and paused, repeat access checks on the staged root and confirm no premature content. Continue the approved private rehearsal when checks pass. Report immediately on failure or paused readiness. No upgrade, public cutover, or automatic retry past limits. Honor the original destruction deadline measured from creation.
