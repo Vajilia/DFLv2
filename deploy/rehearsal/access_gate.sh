@@ -9,7 +9,7 @@
 # (rehearsal_tls_gate.py check --authed --http-port 80): trusted certificate that matches the address, anonymous callers refused everywhere, HTTP only redirects, the dummy file served only to the
 # right credentials, private paths closed. On any failure the block is taken out again (the previous block is put back), Caddy reloaded, exit 7. There is NO option to accept an untrusted certificate:
 # a Let's Encrypt STAGING pair fails here by design.
-# SWITCHING ROOTS (later, same host, after all 14 real-Caddy tests passed): run `up` again with FEED_ROOT and SITE_ROOT set to the real folders and ALLOW_REAL_ROOTS=1. The block is rendered again for those
+# SWITCHING ROOTS (later, same host, after all 16 real-Caddy tests passed): run `up` again with FEED_ROOT and SITE_ROOT set to the real folders and ALLOW_REAL_ROOTS=1. The block is rendered again for those
 # roots and the gate runs again (anonymous and authenticated); the dummy file is removed afterwards. install_rehearsal.sh repeats this proof as its last step.
 # Environment (defaults in brackets): HOST (required)  TLS_MODE [external for an IPv4 host, else acme-name]  TLS_DIR [/etc/dfl-tls]  AUTH_FILE [/etc/dflv2/rehearsal_auth.caddy]
 #   ACCESS_ROOT [/srv/dfl-access]  FEED_ROOT SITE_ROOT [$ACCESS_ROOT/feed, $ACCESS_ROOT/site]  ALLOW_REAL_ROOTS  CADDY_DIR [/etc/caddy]  CONF_D  CADDYFILE  MIN_CERT_HOURS [84]

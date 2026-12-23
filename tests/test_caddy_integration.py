@@ -304,10 +304,9 @@ class RealCaddy(unittest.TestCase):
                 label = (host, path, st)
                 if host and host.lower().split(":")[0] == "localhost":
                     # harness correction 2026-12-23: Caddy's host matcher compares the name only and ignores the port in the Host header (observed on real 2.11.9), so the exact
-                    # name with another port is still THE known host: the answer is the fixed redirect (never the header's value) or the challenge file, never content.
-                    self.assertIn(st, (200, 308, 404), label)
-                    if st == 308:
-                        self.assertEqual(hd.get("location"), "https://localhost:%d%s" % (self.https, path), label)
+                    # name with another port is still THE known host. Tightened 2026-12-23 on ChatGPT's review: a 200 is allowed ONLY for the challenge fixture with its exact bytes;
+                    # every other path must be the fixed-origin redirect with no content.
+                    self.assertEqual(known_host_problems(path, st, hd, body, "https://localhost:%d" % self.https), [], label)
                     continue
                 self.assertIn(st, (400, 421), label)                                   # a bad or missing Host may be a 400 from Caddy's own parser: never a redirect, never content
                 self.assertNotIn("location", hd, label)
@@ -364,6 +363,44 @@ class RealCaddy(unittest.TestCase):
         bad = [w for ok, w in res if not ok]
         self.assertEqual(bad, [], "\n".join(bad))
         self.assertGreater(len(res), 40)
+
+CHALLENGE_PATH, CHALLENGE_BYTES = "/.well-known/acme-challenge/tok-abc123", b"tok-abc123.thumbprint-xyz"
+
+
+def known_host_problems(path, status, headers, body, fixed_origin):
+    """What a plain-HTTP answer for the EXACT known host may be: the challenge fixture with exactly its bytes, or a 308 to the fixed https origin with the same path and no content. Nothing else."""
+    if path == CHALLENGE_PATH:
+        return [] if (status, body) == (200, CHALLENGE_BYTES) else ["the challenge fixture must be 200 with exactly its bytes (got %d, %d bytes)" % (status, len(body))]
+    bad = []
+    if status != 308:
+        bad.append("an ordinary path must be a 308 (got %d)" % status)
+    if headers.get("location") != fixed_origin + path:
+        bad.append("the redirect must go to the fixed origin and the same path (got %r)" % headers.get("location"))
+    if body:
+        bad.append("a redirect carries no content (%d bytes)" % len(body))
+    return bad
+
+
+class KnownHostRuleControl(unittest.TestCase):
+    """Negative control, runs everywhere (no Caddy needed): the rule above must fail an accidental 200 and every other wrong answer."""
+    O = "https://localhost:8443"
+
+    def test_good_answers_pass(self):
+        self.assertEqual(known_host_problems(CHALLENGE_PATH, 200, {}, CHALLENGE_BYTES, self.O), [])
+        self.assertEqual(known_host_problems("/feed/gate.json", 308, {"location": self.O + "/feed/gate.json"}, b"", self.O), [])
+
+    def test_an_accidental_200_or_any_protected_payload_fails(self):
+        for path in ("/", "/feed/gate.json", "/latest.json", "/beside.txt", "/.well-known/other.txt", "/private/store/CANARY.txt"):
+            self.assertTrue(known_host_problems(path, 200, {}, b'{"gate": "x"}', self.O), path)
+            self.assertTrue(known_host_problems(path, 200, {}, b"", self.O), path)
+            self.assertTrue(known_host_problems(path, 308, {"location": self.O + path}, b"leak", self.O), path)
+            self.assertTrue(known_host_problems(path, 308, {"location": "https://evil.example" + path}, b"", self.O), path)
+            self.assertTrue(known_host_problems(path, 308, {}, b"", self.O), path)
+            self.assertTrue(known_host_problems(path, 421, {}, b"", self.O), path)
+        self.assertTrue(known_host_problems(CHALLENGE_PATH, 200, {}, b"other bytes", self.O))
+        self.assertTrue(known_host_problems(CHALLENGE_PATH, 308, {"location": self.O + CHALLENGE_PATH}, b"", self.O))
+        self.assertTrue(known_host_problems(CHALLENGE_PATH, 200, {}, CHALLENGE_BYTES + b"x", self.O))
+
 
 if __name__ == "__main__":
     unittest.main()

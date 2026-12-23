@@ -12,7 +12,7 @@ TOOL = str(ROOT / 'tools' / 'caddy_tests_receipt.py')
 
 
 def good(**kw):
-    r = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": "abc", "caddy_version": "v2.x test", "tests_run": 14, "skipped": 0, "failures": 0, "errors": 0, "min_tests": 14, "time": time.time()}
+    r = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": "abc", "caddy_version": "v2.x test", "tests_run": 16, "skipped": 0, "failures": 0, "errors": 0, "min_tests": 16, "time": time.time()}
     r.update(kw)
     return r
 
@@ -33,7 +33,7 @@ class Receipt(unittest.TestCase):
         self.assertEqual(self.verify(good(), '--commit', 'abc').returncode, 0)
 
     def test_each_weakness_is_refused(self):
-        cases = {"skipped": good(skipped=14, ok=False), "one skipped but ok claimed": good(skipped=1), "failures": good(failures=1, ok=False), "too few tests": good(tests_run=7),
+        cases = {"skipped": good(skipped=16, ok=False), "one skipped but ok claimed": good(skipped=1), "failures": good(failures=1, ok=False), "too few tests": good(tests_run=7),
                  "not ok": good(ok=False), "no version": good(caddy_version=""), "other commit": good(commit="zzz"), "old": good(time=time.time() - 3 * 86400),
                  "future": good(time=time.time() + 86400), "not json": "nope", "wrong format": good(format="x")}
         for name, rec in cases.items():

@@ -151,7 +151,7 @@ class Deploy(unittest.TestCase):
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         self.assertIn('real-Caddy', r.stderr)
         self.untouched()
-        base = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": self.meta['commit'], "caddy_version": "v2 test", "tests_run": 14, "skipped": 0, "failures": 0, "errors": 0, "time": time.time()}
+        base = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": self.meta['commit'], "caddy_version": "v2 test", "tests_run": 16, "skipped": 0, "failures": 0, "errors": 0, "time": time.time()}
         for bad in ({"skipped": 11, "ok": False}, {"commit": "0" * 40}, {"tests_run": 7}):
             open(rec, 'w').write(json.dumps(dict(base, **bad)))
             r = self.run_sh('install_rehearsal.sh', self.pkg, SKIP_CADDY_RECEIPT='', CADDY_TESTS_RECEIPT=rec)
