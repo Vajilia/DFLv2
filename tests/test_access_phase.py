@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import rehearsal_tls_standin as S
 from test_render_rehearsal_caddy import make_pair, GOOD
+sys.path.insert(0, str(ROOT / 'tools'))
+import render_rehearsal_caddy as R
 
 HOST = '8.8.8.8'
 
@@ -40,7 +42,7 @@ class AccessPhase(unittest.TestCase):
         stub(os.path.join(self.bin, 'caddy'), 'echo "caddy $*" >> %s\nexit ${CADDY_RC:-0}\n' % self.log)
         stub(os.path.join(self.bin, 'systemctl'), 'echo "systemctl $*" >> %s\n' % self.log)
         self.conf = os.path.join(self.d, 'caddy', 'conf.d'); os.makedirs(self.conf)
-        Path(self.d, 'caddy', 'Caddyfile').write_text('import /etc/caddy/conf.d/*.caddy\n')
+        Path(self.d, 'caddy', 'Caddyfile').write_text(R.render_toplevel())
         self.tls = os.path.join(self.d, 'tls'); make_pair(os.path.join(self.tls, HOST), HOST)
         self.auth = os.path.join(self.d, 'auth.caddy'); Path(self.auth).write_text(GOOD); os.chmod(self.auth, 0o640)
         self.access = os.path.join(self.d, 'access')

@@ -82,7 +82,8 @@ class RealCaddy(unittest.TestCase):
         Path(d, "outside.txt").write_text("outside the webroot")
         acme80 = R.render_acme80("localhost", cls.webroot, http_port=cls.http, https_port=cls.https)
         cls.caddyfile = os.path.join(d, "Caddyfile")
-        Path(cls.caddyfile).write_text("{\n\tadmin off\n\thttp_port %d\n\thttps_port %d\n\tskip_install_trust\n}\n\n%s\n%s" % (cls.http, cls.https, block, acme80))
+        # the ONE global options block: the test's own ports and trust switch plus the single rehearsal switch that stops Caddy's own host-echoing redirect (option A, 2026-12-23)
+        Path(cls.caddyfile).write_text("{\n\tadmin off\n\thttp_port %d\n\thttps_port %d\n\tskip_install_trust\n\t%s\n}\n\n%s\n%s" % (cls.http, cls.https, R.GLOBAL_REDIRECTS_OFF, block, acme80))
         cls.proc = None
 
     @classmethod
@@ -271,15 +272,91 @@ class RealCaddy(unittest.TestCase):
             self.assertNotIn(b"not a challenge file", body, path)
             self.assertNotIn(b"outside the webroot", body, path)
 
-    def test_11_a_wrong_host_header_still_redirects_to_the_fixed_host_never_to_the_header(self):
+    def raw_http(self, path="/anything", host="evil.example", method="GET", target=None):
+        """One plain-HTTP request to the plain port with exactly the Host header given (None: no Host header at all). Returns (status, headers, body)."""
         import http.client
-        self.start()
         c = http.client.HTTPConnection("127.0.0.1", self.http, timeout=10)
-        c.request("GET", "/anything", headers={"Host": "evil.example"})
-        r = c.getresponse(); r.read(); c.close()
-        self.assertIn(r.status, (308, 404, 421))
-        self.assertNotIn("evil.example", r.getheader("Location") or "")
+        try:
+            c.putrequest(method, target or path, skip_host=True, skip_accept_encoding=True)
+            if host is not None:
+                c.putheader("Host", host)
+            c.endheaders()
+            r = c.getresponse()
+            return r.status, dict((k.lower(), v) for k, v in r.getheaders()), r.read()
+        finally:
+            c.close()
 
+    def test_11_a_wrong_host_header_gets_a_bare_421_never_a_redirect_to_the_header(self):
+        # Real Caddy 2.11.9 answered this with a 308 to https://evil.example/anything (found on the real host 2026-12-22). The required answer is now exactly 421, no Location, no body.
+        self.start()
+        st, hd, body = self.raw_http("/anything", "evil.example")
+        self.assertEqual(st, 421, (st, hd))
+        self.assertNotIn("location", hd)
+        self.assertEqual(body, b"")
+        self.assertNotIn(b"evil.example", body)
+
+    def test_12_every_unknown_plain_http_host_is_refused_the_same_way(self):
+        self.start()
+        known = "localhost:%d" % self.http
+        for host in ("evil.example", "evil.example:%d" % self.http, "EVIL.EXAMPLE", "127.0.0.1", "127.0.0.1:%d" % self.http, "[::1]", "localhost.evil.example", "localhost:1", "evil.example\t", "", None):
+            for path in ("/", "/anything?x=1", "/.well-known/acme-challenge/tok-abc123", "/feed/gate.json"):
+                st, hd, body = self.raw_http(path, host)
+                label = (host, path, st)
+                self.assertIn(st, (400, 421), label)                                   # a bad or missing Host may be a 400 from Caddy's own parser: never a redirect, never content
+                self.assertNotIn("location", hd, label)
+                self.assertNotIn(b"thumbprint", body, label)                           # the challenge token is served to the exact host only
+                self.assertNotIn(b"gate", body, label)
+        # absolute-URI request lines with a hostile host (a proxy-style request) are not redirected either
+        st, hd, body = self.raw_http(host="evil.example", target="http://evil.example/anything")
+        self.assertIn(st, (400, 421), st)
+        self.assertNotIn("location", hd)
+        # the known host is untouched by the catch-all: the challenge file is still served and everything else still redirects to the fixed https host
+        self.assertEqual(self.plain("/.well-known/acme-challenge/tok-abc123")[0], 200)
+        st, hd, _ = self.plain("/x")
+        self.assertEqual((st, hd.get("location")), (308, "https://localhost:%d/x" % self.https))
+        self.assertNotEqual(known, "")
+
+    def test_13_the_redirect_switch_is_in_exactly_one_global_block_and_nowhere_else(self):
+        text = Path(self.caddyfile).read_text()
+        self.assertEqual(text.count("auto_https"), 1)
+        self.assertEqual(text.count(R.GLOBAL_REDIRECTS_OFF), 1)
+        self.assertTrue(text.lstrip().startswith("{"), "the global options block must come first")
+        self.assertEqual(text[:text.index("}")].count(R.GLOBAL_REDIRECTS_OFF), 1, "the switch is not inside the first (global) block")
+        self.assertNotIn("auto_https", R.render(self.host, "files", self.auth, self.feed, self.site, self.cert, self.key))         # never in a site block
+        self.assertNotIn("auto_https", R.render_acme80("localhost", self.webroot, http_port=self.http, https_port=self.https))
+        # the real top-level file for the isolated host is accepted by the same Caddy (an import of an empty folder is valid)
+        folder = os.path.join(self.d, "conf-empty"); os.makedirs(folder)
+        top = os.path.join(self.d, "Caddyfile.toplevel")
+        Path(top).write_text(R.render_toplevel(folder))
+        r = self.caddy("validate", "--config", top, "--adapter", "caddyfile")
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        r = self.caddy("adapt", "--config", self.caddyfile, "--adapter", "caddyfile")
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        self.assertIn("disable_redirects", r.stdout, "the adapted JSON does not carry the switch")
+
+    def test_14_the_server_rules_also_hold_after_publication(self):
+        # test_04 checks the state before the daemon has written any pointer (404, never cached long). This checks the published state: the pointer, status, clock and schedule exist (200, no-store).
+        # The files are minimal stand-ins for what the daemon writes; they are removed again whatever happens.
+        self.start()
+        made = []
+        old = dict(RC.CLIENT)
+        RC.CLIENT.update(cafile=self.cert, basic=self.user + ":" + self.pw)
+        try:
+            os.makedirs(os.path.join(self.feed, "broadcast"), exist_ok=True)
+            for rel, text in (("status.json", '{"status": "ok"}'), ("broadcast/clock.json", '{"state": "paused", "anchor_pos": 0, "anchor_wall": 0, "epoch": 1}'), ("broadcast/schedule.json", '{"windows": []}')):
+                f = Path(self.feed, rel)
+                self.assertFalse(f.exists(), rel)
+                f.write_text(text)
+                made.append(f)
+            self.assertTrue(Path(self.feed, "latest.json").exists())
+            res = RC.http_rules(self.url(), None, 20, False, self.canary)
+        finally:
+            for f in made:
+                f.unlink()
+            RC.CLIENT.update(old)
+        bad = [w for ok, w in res if not ok]
+        self.assertEqual(bad, [], "\n".join(bad))
+        self.assertGreater(len(res), 40)
 
 if __name__ == "__main__":
     unittest.main()

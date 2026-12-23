@@ -12,6 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 from test_render_rehearsal_caddy import make_pair
+sys.path.insert(0, str(ROOT / 'tools'))
+import render_rehearsal_caddy as R
 DEPLOY = ROOT / 'deploy' / 'rehearsal'
 HOST = '8.8.8.8'
 
@@ -48,7 +50,7 @@ class Issuance(unittest.TestCase):
             if n.endswith('.sh') or n.endswith('.template'):
                 shutil.copy(DEPLOY / n, os.path.join(self.lay, 'deploy', 'rehearsal', n))
         self.conf = os.path.join(self.d, 'caddy', 'conf.d'); os.makedirs(self.conf)
-        Path(self.d, 'caddy', 'Caddyfile').write_text('import /etc/caddy/conf.d/*.caddy\n')
+        Path(self.d, 'caddy', 'Caddyfile').write_text(R.render_toplevel())
         self.web = os.path.join(self.d, 'var', 'lib', 'dfl-acme', 'webroot')
         self.tls = os.path.join(self.d, 'etc-dfl-tls')
         self.acc = os.path.join(self.d, 'le-accounts')
@@ -173,6 +175,86 @@ class Issuance(unittest.TestCase):
     def test_nothing_printed_holds_key_material(self):
         r = self.run_sh()
         self.assertNotIn('PRIVATE KEY', r.stdout + r.stderr + self.calls())
+
+    def test_a_caddyfile_that_is_not_the_rehearsal_top_level_stops_it_before_anything_changes(self):
+        for name, text in (("the import only (no redirect switch)", "import /etc/caddy/conf.d/*.caddy\n"), ("a site of its own", R.render_toplevel() + "example.org {\n\trespond 200\n}\n")):
+            Path(self.d, 'caddy', 'Caddyfile').write_text(text)
+            r = self.run_sh()
+            self.assertEqual(r.returncode, 6, name + r.stdout + r.stderr)
+            self.assertIn('install_toplevel.sh', r.stderr, name)
+            self.assertFalse(os.path.exists(self.block()), name)
+            self.assertNotIn('certbot certonly', self.calls(), name)
+
+
+class InstallToplevel(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.bin = os.path.join(self.d, 'bin'); os.makedirs(self.bin)
+        self.log = os.path.join(self.d, 'calls.log')
+        stub(os.path.join(self.bin, 'caddy'), 'echo "caddy $*" >> %s\nexit ${CADDY_RC:-0}\n' % self.log)
+        stub(os.path.join(self.bin, 'systemctl'), 'echo "systemctl $*" >> %s\nexit ${SYSTEMCTL_RC:-0}\n' % self.log)
+        self.lay = os.path.join(self.d, 'layout')
+        os.makedirs(os.path.join(self.lay, 'tools')); os.makedirs(os.path.join(self.lay, 'deploy', 'rehearsal'))
+        shutil.copy(ROOT / 'tools' / 'render_rehearsal_caddy.py', os.path.join(self.lay, 'tools'))
+        shutil.copy(DEPLOY / 'install_toplevel.sh', os.path.join(self.lay, 'deploy', 'rehearsal'))
+        self.cd = os.path.join(self.d, 'caddy'); os.makedirs(self.cd)
+        self.cf = os.path.join(self.cd, 'Caddyfile')
+        self.keep = os.path.join(self.d, 'original')
+
+    def run_sh(self, **env):
+        e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', CADDY_DIR=self.cd, CONF_D=os.path.join(self.cd, 'conf.d'), ROLLBACK_FILE=self.keep)
+        e.update(env)
+        return subprocess.run(['sh', os.path.join(self.lay, 'deploy', 'rehearsal', 'install_toplevel.sh')], capture_output=True, text=True, env=e)
+
+    def calls(self):
+        return Path(self.log).read_text() if os.path.exists(self.log) else ''
+
+    PACKAGED = ":80 {\n\troot * /usr/share/caddy\n\tfile_server\n}\nimport Caddyfile.d/*.caddyfile\n"
+
+    def test_the_packaged_default_and_an_import_only_file_are_replaced_with_a_validated_reload_and_a_kept_original(self):
+        for original in (self.PACKAGED, "import /etc/caddy/conf.d/*.caddy\n"):
+            for f in (self.keep, self.log):
+                if os.path.exists(f):
+                    os.unlink(f)
+            Path(self.cf).write_text(original)
+            r = self.run_sh()
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(Path(self.cf).read_text(), R.render_toplevel(os.path.join(self.cd, 'conf.d')))
+            self.assertEqual(Path(self.keep).read_text(), original)
+            calls = self.calls().splitlines()
+            self.assertLess(next(i for i, c in enumerate(calls) if c.startswith('caddy validate')), next(i for i, c in enumerate(calls) if c == 'systemctl reload caddy'))
+
+    def test_a_file_with_a_site_of_its_own_is_never_replaced(self):
+        for original in ("example.org {\n\treverse_proxy 127.0.0.1:3000\n}\n", self.PACKAGED + "example.org {\n\trespond 200\n}\n"):
+            Path(self.cf).write_text(original)
+            r = self.run_sh()
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertEqual(Path(self.cf).read_text(), original)
+            self.assertFalse(os.path.exists(self.keep))
+            self.assertEqual(self.calls(), '')
+
+    def test_it_is_idempotent_and_never_overwrites_the_first_original(self):
+        Path(self.cf).write_text(self.PACKAGED)
+        self.assertEqual(self.run_sh().returncode, 0)
+        r = self.run_sh()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn('nothing to do', r.stdout)
+        self.assertEqual(Path(self.keep).read_text(), self.PACKAGED)
+        Path(self.cf).write_text("import /etc/caddy/conf.d/*.caddy\n")          # a second, different original: the first kept copy must not be overwritten
+        r = self.run_sh()
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(Path(self.keep).read_text(), self.PACKAGED)
+
+    def test_a_rejected_file_or_a_failed_reload_puts_the_original_back(self):
+        for env in ({'CADDY_RC': '1'}, {'SYSTEMCTL_RC': '1'}):
+            for f in (self.keep, self.log):
+                if os.path.exists(f):
+                    os.unlink(f)
+            Path(self.cf).write_text(self.PACKAGED)
+            r = self.run_sh(**env)
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertEqual(Path(self.cf).read_text(), self.PACKAGED, env)
 
 
 if __name__ == '__main__':

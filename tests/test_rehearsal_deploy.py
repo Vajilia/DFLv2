@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import build_rehearsal_package as BP
 import rehearsal_check as RC
+import render_rehearsal_caddy as RR
 from test_rehearsal_check import serve
 from dflsite import broadcast as B
 from test_season import Rig
@@ -45,7 +46,7 @@ class Deploy(unittest.TestCase):
         # python3 passes through, except that the pre-flight (proved in test_rehearsal_check) is stood in for: a synthetic three-event store cannot pass its 48-hour test
         stub(os.path.join(self.bin, 'python3'), 'case " $* " in *" preflight "*) [ -n "$REAL_PREFLIGHT" ] || { echo "PASS stand-in pre-flight"; exit 0; };; esac\nexec %s "$@"\n' % sys.executable)
         self.caddy_dir = os.path.join(self.d, 'caddy'); os.makedirs(os.path.join(self.caddy_dir, 'conf.d'))
-        open(os.path.join(self.caddy_dir, 'Caddyfile'), 'w').write('import /etc/caddy/conf.d/*.caddy\n')
+        open(os.path.join(self.caddy_dir, 'Caddyfile'), 'w').write(RR.render_toplevel())
         self.auth = os.path.join(self.d, 'auth.caddy')                                  # throwaway: ONE basic_auth entry with a well-formed (made-up) bcrypt hash
         with open(self.auth, 'w') as f:
             f.write('basic_auth {\n\tviewer $2a$14$' + 'A' * 53 + '\n}\n')
@@ -77,6 +78,14 @@ class Deploy(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.caddy_dir, 'conf.d', 'dflv2-rehearsal.caddy')))
         self.assertFalse(os.path.exists(self.sysd))
         self.assertNotIn('reload', self.calls())
+
+    def test_a_caddyfile_without_the_redirect_switch_is_refused_before_anything_changes(self):
+        for text in ('import /etc/caddy/conf.d/*.caddy\n', RR.render_toplevel() + 'example.org {\n\trespond 200\n}\n'):
+            open(os.path.join(self.caddy_dir, 'Caddyfile'), 'w').write(text)
+            r = self.run_sh('install_rehearsal.sh', self.pkg)
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertIn('install_toplevel.sh', r.stderr)
+            self.untouched()
 
     def test_a_damaged_package_is_refused_before_anything_changes(self):
         with open(os.path.join(self.pkg, 'repo', 'tools', 'broadcast_run.py'), 'a') as f:
@@ -142,7 +151,7 @@ class Deploy(unittest.TestCase):
         self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         self.assertIn('real-Caddy', r.stderr)
         self.untouched()
-        base = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": self.meta['commit'], "caddy_version": "v2 test", "tests_run": 11, "skipped": 0, "failures": 0, "errors": 0, "time": time.time()}
+        base = {"format": "dfl-caddy-tests-receipt", "ok": True, "commit": self.meta['commit'], "caddy_version": "v2 test", "tests_run": 14, "skipped": 0, "failures": 0, "errors": 0, "time": time.time()}
         for bad in ({"skipped": 11, "ok": False}, {"commit": "0" * 40}, {"tests_run": 7}):
             open(rec, 'w').write(json.dumps(dict(base, **bad)))
             r = self.run_sh('install_rehearsal.sh', self.pkg, SKIP_CADDY_RECEIPT='', CADDY_TESTS_RECEIPT=rec)

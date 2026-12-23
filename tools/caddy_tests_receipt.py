@@ -2,7 +2,7 @@
 """Proof that the REAL-Caddy tests actually ran and passed on the rehearsal host, before anything is built.
 
     caddy_tests_receipt.py run --caddy /usr/bin/caddy --out RECEIPT.json [--commit SHA]     (from a checkout of the pinned commit: needs tests/ and tools/; standard library + openssl)
-    caddy_tests_receipt.py verify RECEIPT.json [--commit SHA] [--min-tests 11] [--max-age-h 24]
+    caddy_tests_receipt.py verify RECEIPT.json [--commit SHA] [--min-tests 14] [--max-age-h 24]
 
 `run` executes tests/test_caddy_integration.py with DFL_CADDY set and writes a receipt ONLY if every test ran (none skipped, none failed, at least --min-tests of them) with the named binary.
 A skipped test is NOT a pass: the receipt says ok=false and `verify` refuses it. The receipt holds the binary's version line, the commit, counts and a time: no credentials, no certificate, no key.
@@ -15,7 +15,7 @@ import sys
 import time
 import unittest
 
-MIN_TESTS = 11
+MIN_TESTS = 14
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 

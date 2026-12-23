@@ -106,6 +106,7 @@ case "$REH" in /srv/dflv2|/srv/dflv2/*|/var/www|/var/www/*|/|"") die 2 "REH=$REH
 case "$(basename "$REH")" in *rehearsal*) ;; *) die 2 "REH must be a folder with 'rehearsal' in its name (got $REH)";; esac
 [ ! -e "$REH" ] || die 2 "$REH already exists. Nothing is overwritten: remove it with  sh uninstall_rehearsal.sh --purge  first."
 [ -f "$CADDYFILE" ] || die 2 "no Caddyfile at $CADDYFILE (set CADDYFILE if it lives elsewhere)"
+python3 -I "$PKG/repo/tools/render_rehearsal_caddy.py" check-toplevel "$CADDYFILE" || die 6 "$CADDYFILE is not the rehearsal top-level file (one global block with auto_https disable_redirects, then the conf.d import): run deploy/rehearsal/install_toplevel.sh first. Nothing was changed."
 # the block, rendered, must be accepted by the server's real Caddy on its own BEFORE anything is installed or changed
 RENDERED="$(mktemp)"; trap 'rm -f "$RENDERED"' EXIT
 # the block is PRIVATE: the renderer refuses (and so does this script) unless the credentials file is there, well-formed and not readable by everyone; there is no open variant

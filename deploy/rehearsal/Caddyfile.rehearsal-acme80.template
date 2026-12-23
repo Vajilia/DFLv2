@@ -12,3 +12,10 @@ __SITE__ {
 		redir https://__HTTPS_HOST__{uri} 308
 	}
 }
+
+# Every OTHER plain-HTTP host (a wrong Host header, a scanner asking for the bare name) gets a bare 421: no Location, no body, no redirect, never the Host header echoed.
+# This works together with `auto_https disable_redirects` in the rehearsal top-level file (tools/render_rehearsal_caddy.py render-toplevel); without that option Caddy's own
+# generated redirect would still answer such hosts with a redirect to the header's value (found on the real host as test_11).
+__CATCHALL__ {
+	respond 421
+}

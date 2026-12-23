@@ -248,6 +248,7 @@ class Acme80(unittest.TestCase):
         self.assertIn("redir https://8.8.8.8{uri} 308", code)
         self.assertEqual(R.lint_acme80(t), [])
         self.assertEqual(sum(1 for c in code if c == "file_server"), 1)
+        self.assertEqual(code[-3:], ["http:// {", "respond 421", "}"])                  # every other plain-HTTP host: a bare 421
 
     def test_unsuitable_hosts_and_folders_are_refused(self):
         for host in ("10.0.0.1", "", "*.example.org", "https://8.8.8.8", "8.8.8.8:80"):
@@ -263,6 +264,7 @@ class Acme80(unittest.TestCase):
         t = self.render("localhost", "/tmp/acme-web", http_port=18080, https_port=18443)
         self.assertIn("http://localhost:18080 {", t)
         self.assertIn("redir https://localhost:18443{uri} 308", t)
+        self.assertIn("http://:18080 {", t)                                             # the catch-all names the same test port
 
     def test_the_lint_catches_each_mutant(self):
         good = self.render()
@@ -276,10 +278,59 @@ class Acme80(unittest.TestCase):
             "an import": good.replace("\thandle {", "\timport /etc/caddy/x\n\thandle {", 1),
             "a left-over placeholder": good.replace("8.8.8.8 {", "__SITE__ {", 1),
             "no redirect": "\n".join(ln for ln in good.splitlines() if "redir" not in ln),
+            "no catch-all": good[:good.index("http:// {")],
+            "a catch-all that redirects": good.replace("\trespond 421", "\tredir https://8.8.8.8{uri} 308"),
+            "a catch-all with another status": good.replace("\trespond 421", "\trespond 200"),
+            "a catch-all with a Location header": good.replace("\trespond 421", "\theader Location https://{host}\n\trespond 421"),
+            "a catch-all that echoes the host": good.replace("\trespond 421", "\trespond \"{host}\" 421"),
+            "a catch-all with a host name": good.replace("http:// {", "http://evil.example {"),
+            "a third block": good + "\nhttp://:81 {\n\trespond 421\n}\n",
+            "text outside a block": good + "\nrespond 421\n",
         }
         for name, text in mutants.items():
             self.assertNotEqual(text, good, name)
             self.assertTrue(R.lint_acme80(text), "missed: " + name)
+
+
+class Toplevel(unittest.TestCase):
+    def test_the_rehearsal_top_level_file_is_one_global_switch_and_one_import(self):
+        t = R.render_toplevel()
+        self.assertEqual(R._code(t), ["{", "\tauto_https disable_redirects", "}", "import /etc/caddy/conf.d/*.caddy"])
+        self.assertEqual(R.lint_toplevel(t), [])
+        self.assertIn(R.GLOBAL_REDIRECTS_OFF, t)
+        self.assertEqual(t.count("auto_https"), 1)                                         # the single global options block, the option once
+
+    def test_the_lint_catches_each_mutant(self):
+        good = R.render_toplevel()
+        mutants = {
+            "no switch": good.replace("\tauto_https disable_redirects\n", ""),
+            "another global option": good.replace("\tauto_https disable_redirects\n", "\tauto_https disable_redirects\n\tadmin off\n"),
+            "the switch twice": good.replace("{\n", "{\n\tauto_https disable_redirects\n", 1),
+            "auto_https off": good.replace("disable_redirects", "off"),
+            "a site block": good + "\nexample.org {\n\trespond 200\n}\n",
+            "a glob over everything": good.replace("conf.d/*.caddy", "*"),
+            "no import": good.replace("import /etc/caddy/conf.d/*.caddy\n", ""),
+            "a relative import": good.replace("import /etc/caddy/conf.d/", "import conf.d/"),
+        }
+        for name, text in mutants.items():
+            self.assertNotEqual(text, good, name)
+            self.assertTrue(R.lint_toplevel(text), "missed: " + name)
+
+    def test_only_a_file_that_cannot_hold_a_website_may_be_replaced(self):
+        packaged = ("# The Caddyfile is an easy way to configure your Caddy web server.\n:80 {\n\t# Set this path to your site's directory.\n\troot * /usr/share/caddy\n\t# Enable the static file server.\n"
+                    "\tfile_server\n}\n# Refer to the Caddy docs for more information:\nimport Caddyfile.d/*.caddyfile\n")
+        for name, text in (("empty", ""), ("only comments", "# nothing\n"), ("already ours", R.render_toplevel()), ("import only", "import /etc/caddy/conf.d/*.caddy\n"), ("the packaged default", packaged)):
+            self.assertTrue(R.toplevel_may_replace(text), name)
+        for name, text in (("a real site", "example.org {\n\treverse_proxy 127.0.0.1:3000\n}\n"),
+                           ("a site next to an import", "import /etc/caddy/conf.d/*.caddy\nexample.org {\n\trespond 200\n}\n"),
+                           ("the packaged page plus a proxy", packaged.replace("file_server", "file_server\n\treverse_proxy 127.0.0.1:1")),
+                           ("a global block of someone else", "{\n\temail me@example.org\n}\nimport /etc/caddy/conf.d/*.caddy\n")):
+            self.assertFalse(R.toplevel_may_replace(text), name)
+
+    def test_an_unsafe_folder_is_refused(self):
+        for folder in ("relative", "/etc/caddy/../x", "/etc/caddy/a b"):
+            with self.assertRaises(R.Refused, msg=folder):
+                R.render_toplevel(folder)
 
 
 if __name__ == "__main__":

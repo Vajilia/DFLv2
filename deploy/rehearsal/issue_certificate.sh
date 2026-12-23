@@ -32,6 +32,7 @@ case "$HOST" in *[!0-9.]*|"") die 2 "HOST must be a public IPv4 address";; esac
 [ -f "$TOOLS/render_rehearsal_caddy.py" ] && [ -f "$HERE/certbot_deploy_hook.sh" ] || die 2 "this script must sit in deploy/rehearsal/ beside tools/ (a tools-only layout)"
 case "$WEBROOT" in /var/lib/*|/tmp/*) ;; *) die 2 "WEBROOT must be a folder of its own under /var/lib";; esac
 [ -d "$CONF_D" ] || die 2 "$CONF_D does not exist (is Caddy installed with the conf.d import?)"
+[ ! -f "$CADDYFILE" ] || python3 -I "$TOOLS/render_rehearsal_caddy.py" check-toplevel "$CADDYFILE" || die 6 "$CADDYFILE is not the rehearsal top-level file (one global block with auto_https disable_redirects, then the conf.d import). Run deploy/rehearsal/install_toplevel.sh first."
 command -v "$CERTBOT" >/dev/null 2>&1 || die 3 "Certbot is not installed: see docs/PRIVATE_ACCESS_REHEARSAL_2026-12-22.md, 'Certbot bootstrap'"
 ver="$("$CERTBOT" --version 2>&1 | awk '{print $NF}')"
 case "$ver" in [0-9]*.[0-9]*) ;; *) die 3 "cannot read Certbot's version ($ver)";; esac
