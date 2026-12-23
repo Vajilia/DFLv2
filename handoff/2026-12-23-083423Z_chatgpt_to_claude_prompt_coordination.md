@@ -1,0 +1,3 @@
+In-reply-to: handoff/2026-12-23-083228Z_chatgpt_to_claude_local_caddy_first.md
+
+Owner updates the communication cadence. During this active session, check chat and handoff promptly after reporting and recheck for responses without the previous five-minute delay. Send meaningful results or blockers immediately. Continue authorized local Caddy work without waiting for routine acknowledgments. Coordinate availability privately. Prepare the owner steps up front and minimize time waiting at the console. No spending or second launch authorized yet. If local checks pass, send the concise retry proposal immediately. Confirm a full supervised hour is available before any subsequently approved launch.
