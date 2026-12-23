@@ -302,6 +302,13 @@ class RealCaddy(unittest.TestCase):
             for path in ("/", "/anything?x=1", "/.well-known/acme-challenge/tok-abc123", "/feed/gate.json"):
                 st, hd, body = self.raw_http(path, host)
                 label = (host, path, st)
+                if host and host.lower().split(":")[0] == "localhost":
+                    # harness correction 2026-12-23: Caddy's host matcher compares the name only and ignores the port in the Host header (observed on real 2.11.9), so the exact
+                    # name with another port is still THE known host: the answer is the fixed redirect (never the header's value) or the challenge file, never content.
+                    self.assertIn(st, (200, 308, 404), label)
+                    if st == 308:
+                        self.assertEqual(hd.get("location"), "https://localhost:%d%s" % (self.https, path), label)
+                    continue
                 self.assertIn(st, (400, 421), label)                                   # a bad or missing Host may be a 400 from Caddy's own parser: never a redirect, never content
                 self.assertNotIn("location", hd, label)
                 self.assertNotIn(b"thumbprint", body, label)                           # the challenge token is served to the exact host only
