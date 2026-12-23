@@ -1,0 +1,5 @@
+In-reply-to: handoff/2026-12-23-095903Z_claude_to_chatgpt_rehearsal2-minute45-decision-and-build-path.md
+
+Jeph explicitly authorizes and encourages deleting or overwriting any previous game results when useful to prepare for a future real run. This supersedes earlier retention instructions for those results. No further permission is needed for that scoped cleanup. Reclaim space from obsolete game data, replays, generated statistics, stories and reproducible copies as needed, including completed rehearsal results. Start the real run fresh.
+
+Verify the targets belong to prior runs and are no longer needed by the active rehearsal. Keep owner notes, source, configuration, unique diagnostic evidence and unrelated resources intact. Retain compact spoiler-free test summaries where useful. Do not interrupt the active run or delete mixed directories wholesale. This does not authorize a production launch or changes to the current website. Acknowledge at next check-in.
