@@ -12,6 +12,7 @@ import pwd
 import shutil
 import stat
 import subprocess
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -47,6 +48,20 @@ def narrow(path):
                 os.chmod(p, 0o640)
 
 
+_RECEIPTS = {}
+
+
+def receipt_for(caddy, commit):
+    """A real receipt for `commit`, made once per commit by tools/caddy_tests_receipt.py run (the real-Caddy tests, none skipped); the test fails if the tool cannot make an ok receipt."""
+    if commit not in _RECEIPTS:
+        d = tempfile.mkdtemp(prefix='dfl-receipt-')
+        out = os.path.join(d, 'receipt.json')
+        r = subprocess.run([sys.executable, '-I', str(TD.ROOT / 'tools' / 'caddy_tests_receipt.py'), 'run', '--caddy', caddy, '--out', out, '--commit', commit], capture_output=True, text=True)
+        assert r.returncode == 0 and os.path.exists(out), 'the real-Caddy tests did not produce a passing receipt:\n' + r.stdout[-600:] + r.stderr[-600:]
+        _RECEIPTS[commit] = out
+    return _RECEIPTS[commit]
+
+
 class Umask027(TD.Deploy):
     """All the Deploy tests again, with the caller's umask at 027 (the installer must override it)."""
 
@@ -57,6 +72,19 @@ class Umask027(TD.Deploy):
         os.chmod(os.path.join(self.caddy_dir, 'Caddyfile'), 0o644)
         for n in os.listdir(self.bin):
             os.chmod(os.path.join(self.bin, n), 0o755)      # the stand-ins must be runnable by the unprivileged users too
+        # The installer's safeguards stay ON: it requires a passing real-Caddy test receipt for the package's commit (tools/caddy_tests_receipt.py) and the credentials of its authenticated
+        # checks (a dummy string: nothing here is a real credential). The receipt is a GENUINE one, made by running the real-Caddy tests once per commit; without a Caddy the test is
+        # reported as skipped, never passed.
+        caddy = os.environ.get('DFL_CADDY') or shutil.which('caddy')
+        if not caddy:
+            self.skipTest('no real Caddy (DFL_CADDY or PATH): the installer refuses to run without a real-Caddy receipt, and a skip is NOT a pass')
+        self.receipt = receipt_for(caddy, self.meta['commit'])
+        os.chmod(self.auth, 0o640)
+        try:
+            shutil.chown(self.auth, group='www-data')           # the credentials file must be readable by Caddy's group and nobody else (the installer checks it as the real web user)
+        except (LookupError, PermissionError):
+            self.skipTest('cannot give the credentials file to the web server group (needs root and a www-data group): a skip is NOT a pass')
+        os.chmod(os.path.dirname(self.auth), 0o755)
         # the package as the live Droplet saw it: made and unpacked under umask 027
         narrow(self.pkg)
         self.hold = os.umask(0o027)
@@ -64,7 +92,8 @@ class Umask027(TD.Deploy):
 
     def run_sh(self, script, *args, **env):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', REH=self.reh, SRC_ROOT=self.src, CADDY_DIR=self.caddy_dir,
-                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0')
+                 ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0', DFL_REHEARSAL_BASIC='viewer:dummy-test-password',
+                 CADDY_TESTS_RECEIPT=self.receipt, AUTH_FILE=self.auth)
         e.update(env)
         return subprocess.run(['sh', str(TD.DEPLOY / script), *args], capture_output=True, text=True, env=e, preexec_fn=lambda: os.umask(0o027))
 
