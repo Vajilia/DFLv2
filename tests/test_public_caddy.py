@@ -334,7 +334,7 @@ class OlderTemplateIsAFailingControl(unittest.TestCase):
             cert, key = S.make_cert(d)
             port = free_port()
             tpl = (ROOT / "deploy" / "website" / "Caddyfile.template").read_text()
-            tpl = tpl.replace("/srv/dflv2/site/current", base + "/site/current").replace("/srv/dflv2", base).replace("__HOST__", "localhost:%d" % port)
+            tpl = tpl.replace("/srv/dflv2/site/current", "@@SITE@@").replace("/srv/dflv2", base).replace("@@SITE@@", base + "/site/current").replace("__HOST__", "localhost:%d" % port)   # one pass each: BASE itself contains /srv/dflv2
             tpl = tpl.replace("\tencode gzip", "\ttls %s %s\n\tencode gzip" % (cert, key), 1)
             cf = os.path.join(d, "Caddyfile")
             Path(cf).write_text("{\n\tadmin off\n\thttps_port %d\n\thttp_port %d\n\tskip_install_trust\n\tauto_https disable_redirects\n}\n\n%s" % (port, free_port(), tpl))
@@ -353,6 +353,7 @@ class OlderTemplateIsAFailingControl(unittest.TestCase):
                     RC.CLIENT.update(old)
                 failed = [w for ok, w in res if not ok]
                 self.assertTrue(any("plan.json" in w for w in failed), "the rule checker did not flag the served plan.json: %s" % failed)
+                self.assertFalse([w for w in failed if "site root" in w], "the root page must be served by the older template too (an earlier run of this control failed it because my fixture's path replacement mangled the site root, 2026-12-26): %s" % failed)
                 print("[public caddy] older template (control): %d rules, %d failed: %s" % (len(res), len(failed), "; ".join(w[:70] for w in failed)), file=sys.stderr)
             finally:
                 srv.stop()
