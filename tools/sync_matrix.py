@@ -83,6 +83,15 @@ def truth(base_direct):
     return c["anchor_pos"] + max(0.0, min(now, limit) - c["anchor_wall"])
 
 
+def ideal(clock_json, now):
+    """Where a viewer holding this clock file should be at true time `now` (same machine, so the true offset is 0): the estimate's error without the staleness of the file."""
+    c = json.loads(clock_json)
+    if c["state"] != "running":
+        return c["anchor_pos"]
+    limit = min(c["lease_until"], c["anchor_wall"] + c["ready_until"] - c["anchor_pos"]) if c.get("ready_until") is not None else c["lease_until"]
+    return c["anchor_pos"] + max(0.0, min(now, limit) - c["anchor_wall"])
+
+
 def stats(xs):
     xs = sorted(xs)
     if not xs:
@@ -132,7 +141,8 @@ def main():
         url = base + "/demo/" + ("?sync=date" if a.sync == "legacy" else "")
         pw = sync_playwright().start()
         br = pw.chromium.launch(args=["--disable-renderer-backgrounding", "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows"])
-        read = "() => [parseFloat(document.body.getAttribute('data-pos')), parseInt(document.body.getAttribute('data-play')), (document.getElementById('board')||{}).textContent]"
+        # the viewer's position computed NOW by the page's own pos() (not the 200 ms-old data-pos), the play and board it shows, and the clock file it holds
+        read = "() => [pos(), parseInt(document.body.getAttribute('data-play')), (document.getElementById('board')||{}).textContent, JSON.stringify(clock)]"
         errors = []
         mk = lambda: (lambda pg: (pg.on("pageerror", lambda e: errors.append(str(e)[:200])), pg.on("response", lambda r: r.status >= 400 and errors.append("%d %s" % (r.status, r.url[-80:]))), pg)[2])(br.new_context().new_page())
         p1 = mk(); p1.goto(url)
@@ -141,15 +151,19 @@ def main():
         time.sleep(6)
         if os.environ.get("SM_DEBUG"):
             print("DEBUG", p1.evaluate("() => [document.body.outerHTML.slice(0,600), location.href]"), errors[:8], file=sys.stderr)
-        rows = []
+        rows, ests, t0_run = [], [], time.time()
         end = time.time() + a.steady_s
         while time.time() < end:
-            t = truth(direct); x = p1.evaluate(read); y = p2.evaluate(read)
-            rows.append((x, y, t)); time.sleep(0.25)
-        dpos = [abs(x[0] - y[0]) for x, y, _ in rows]
-        err = [abs(x[0] - t) for x, y, t in rows] + [abs(y[0] - t) for x, y, t in rows]
-        play_dis = sum(1 for x, y, _ in rows if x[1] != y[1])
-        board_dis = sum(1 for x, y, _ in rows if x[2] != y[2])
+            t = truth(direct); x = p1.evaluate(read); y = p2.evaluate(read); now = time.time()
+            rows.append((x, y, t, now - t0_run)); ests.append((x[0] - ideal(x[3], now), y[0] - ideal(y[3], now))); time.sleep(0.25)
+        if os.environ.get('SM_DEBUG'):
+            import urllib.request as U
+            print('CLK_V1', rows[0][0][3], '\nCLK_V2', rows[0][1][3], '\nCLK_NOW', U.urlopen(direct + '/broadcast/clock.json').read().decode(), '\nTIME', time.time(), file=sys.stderr)
+        dpos = [abs(x[0] - y[0]) for x, y, _, _ in rows]
+        err = [abs(x[0] - t) for x, y, t, _ in rows] + [abs(y[0] - t) for x, y, t, _ in rows]
+        est = [abs(v) for pair in ests for v in pair]
+        play_dis = sum(1 for x, y, _, _ in rows if x[1] != y[1])
+        board_dis = sum(1 for x, y, _, _ in rows if x[2] != y[2])
         sh("pause", *common)
         time.sleep(4)
         pa, pb = p1.evaluate(read), p2.evaluate(read)
@@ -164,7 +178,7 @@ def main():
                             "v1_vs_own_paused_plus_true_elapsed": round(x[0] - pa[0] - (t - t_paused), 3), "v2_vs_own_paused_plus_true_elapsed": round(y[0] - pb[0] - (t - t_paused), 3),
                             "v1_v2_gap": round(abs(x[0] - y[0]), 3)})
         result = {"sync": a.sync, "delay": a.delay, "delay_ms": a.delay_ms if a.delay != "none" else 0, "steady_s": a.steady_s, "samples": len(rows),
-                  "viewer_gap_s": stats(dpos), "error_vs_truth_s": stats(err), "gap_over_0_6": sum(1 for d in dpos if d > 0.6), "gap_over_0_8": sum(1 for d in dpos if d > 0.8),
+                  "viewer_gap_s": stats(dpos), "error_vs_truth_s": stats(err), "estimate_error_own_clock_s": stats(est), "series": [[round(r[3], 2), round(r[0][0], 3), round(r[1][0], 3), round(r[2], 3), round(ests[i][0], 3), round(ests[i][1], 3)] for i, r in enumerate(rows)], "gap_over_0_6": sum(1 for d in dpos if d > 0.6), "gap_over_0_8": sum(1 for d in dpos if d > 0.8),
                   "samples_with_different_play": play_dis, "samples_with_different_scoreboard": board_dis, "paused_positions_equal": pa[0] == pb[0],
                   "resume": resumes, "page_errors": errors[:5], "load_1min": os.getloadavg()[0]}
         br.close(); pw.stop()
