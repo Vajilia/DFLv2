@@ -31,6 +31,14 @@ PKGID="$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['id'])"
 say "package $PKGID verified"
 [ -f "$CADDYFILE" ] || die 2 "no Caddyfile at $CADDYFILE (set CADDYFILE if it lives elsewhere)"
 
+# ---- 0b. staging is SEED-ONLY: a feed folder that already holds anything its release manifests do not list, and above all a populated broadcast tree, is refused HERE, before any
+#      directory, symlink, site release, seed or Caddy file is touched (the package's own copy of tools/served_tree_check.py, run without --store on purpose). Run again after the seed is
+#      copied (6b) on the finished tree. A populated tree is accepted only by cutover_production.sh with STORE=<the run store>.
+if [ -d "$BASE/feed" ] && [ -n "$(ls -A "$BASE/feed" 2>/dev/null | grep -v '^\.' || true)" ]; then
+  python3 -I "$PKG/repo/tools/served_tree_check.py" feed --feed-root "$BASE/feed" >"${TMPDIR:-/tmp}/.dfl_staging_feed_check.$$" 2>&1 || { cat "${TMPDIR:-/tmp}/.dfl_staging_feed_check.$$" >&2; rm -f "${TMPDIR:-/tmp}/.dfl_staging_feed_check.$$"; die 5 "the feed folder already holds something its release manifests do not list, or a populated broadcast tree (staging is seed-only): NOTHING was changed"; }
+  rm -f "${TMPDIR:-/tmp}/.dfl_staging_feed_check.$$"
+fi
+
 # ---- 1. a rollback copy must exist and be recent
 if ! find "$ROLLBACK_ROOT" -maxdepth 1 -mindepth 1 -mmin "-$SNAPSHOT_MAX_AGE_MIN" 2>/dev/null | grep -q .; then
   die 3 "no rollback copy newer than $SNAPSHOT_MAX_AGE_MIN minutes in $ROLLBACK_ROOT. Run  sh $PKG/repo/deploy/website/snapshot_config.sh  first (and take the DigitalOcean snapshot)."
@@ -82,11 +90,13 @@ chmod -R a+rX "$BASE/site" "$BASE/feed" "$BASE/repo-releases"
 
 # ---- 6b. allow-list of what the server may serve (tools/served_tree_check.py): the site must be exactly the reviewed site/, the feed only what its release manifests list. The Caddy
 #      rules hide private NAMES; they cannot know that a file with an ordinary public name was never reviewed. A failure stops here, before Caddy is touched.
+#      STAGING IS SEED-ONLY: the feed check is run WITHOUT --store on purpose, so a feed folder that holds a populated broadcast tree (broadcast/, playback/ files) is refused, whatever else is set.
+#      A populated tree is accepted only by cutover_production.sh with STORE=<the run store> (strict eligibility, required files and content, read only).
 CHECK="$BASE/repo/tools/served_tree_check.py"
 [ -f "$CHECK" ] || die 2 "no $CHECK: deploy the site first (deploy_pinned.sh)"
 python3 -I "$CHECK" site --site-root "$BASE/site/current" --reference "$BASE/repo/site" >"$BASE/.served_tree_site.txt" 2>&1 || { cat "$BASE/.served_tree_site.txt" >&2; die 5 "the installed site is not exactly the reviewed site (nothing about Caddy was changed)"; }
 if [ -n "$(ls -A "$BASE/feed" 2>/dev/null | grep -v '^\.' || true)" ]; then
-  python3 -I "$CHECK" feed --feed-root "$BASE/feed" ${STORE:+--store "$STORE"} >"$BASE/.served_tree_feed.txt" 2>&1 || { cat "$BASE/.served_tree_feed.txt" >&2; die 5 "the feed folder holds something its release manifests do not list (nothing about Caddy was changed)"; }
+  python3 -I "$CHECK" feed --feed-root "$BASE/feed" >"$BASE/.served_tree_feed.txt" 2>&1 || { cat "$BASE/.served_tree_feed.txt" >&2; die 5 "the feed folder holds something its release manifests do not list (nothing about Caddy was changed)"; }
   say "served-tree allow-list: site and feed pass"
 else
   say "served-tree allow-list: site passes; the feed folder is empty, so there is nothing to serve from it yet"

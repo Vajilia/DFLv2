@@ -13,8 +13,11 @@
         The BROADCAST folders (broadcast/, playback/, stats/, status.json ...) are not described by a release manifest: their exact file list is the plan's. Without --store the check FAILS
         CLOSED and names them. With --store STORE (the private store of the run that publishes into this feed, read only) every public file must be a name the plan has (the independent
         oracle tools/broadcast_season_check.py, the same list the monitor enforces) and must not be released before its time: nothing may be listed that the broadcast position
-        (--position S, else the store clock, else 0) plus the monitor's tolerance does not allow. Temporary `.tmp-` names fail (the publisher is, or was, in flight). Missing files are
-        allowed (the broadcast is progressive); extra, unknown or early files are not.
+        (--position S, else the store clock, else 0) plus --tolerance (default 0: STRICT, so run it with the daemon stopped or paused; the monitor's own 6 s margin is for a live tick) allows.
+        Four independent layers, each reported on its own line: (1) plan names: a file the plan does not have; (2) eligibility: a file the position does not yet allow; (3) required files:
+        a file the position requires that is absent; (4) content: the tree the daemon's own placement code (broadcast.reconcile) builds from the store at that position, in a scratch folder, must match
+        byte for byte (JSON files by value), so altered content under an allowed name fails. Files from earlier seasons are name-checked only (their source is not in this store). Temporary `.tmp-`
+        names fail (the publisher is, or was, in flight).
   Both modes also scan every served file for credential-looking text (private-key blocks, key=value secrets, token prefixes, the rehearsal canary marker) and fail on any.
 
 Exit status 0 only if nothing FAILED. Every check prints PASS or FAIL; a check that could not be made is a FAIL, never a quiet skip."""
@@ -23,7 +26,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import tempfile
 import sys
 import time
 
@@ -113,7 +118,40 @@ def check_site(site_root, reference, rep):
     scan_secrets(site_root, sorted(mf), rep, "site root")
 
 
-def check_broadcast_tree(feed_root, store, position, rep):
+def reference_tree(store, pos):
+    """The tree the daemon's own placement code (the season broadcaster's schedule and reveals, then broadcast.reconcile) makes at `pos`, in a scratch folder.
+    Read only on the store: the clock and state files live in a second scratch folder and the constructor's carry-record repair is switched off for this
+    instance. Returns (folder, {relpath})."""
+    from dflsite import broadcast as B
+    from dflsite import season as S
+    d = tempfile.mkdtemp(prefix="served-ref-")
+    state = tempfile.mkdtemp(prefix="served-ref-state-")
+    old, repair = B.FSYNC, S.SeasonBroadcaster._sync_carry_commit
+    B.FSYNC = False
+    S.SeasonBroadcaster._sync_carry_commit = lambda self: None
+    try:
+        bc = S.SeasonBroadcaster(store, d, guard_publication=False, state_dir=state)
+        B.reconcile(store, d, bc.schedule(), pos, bc.view().reveals)
+    finally:
+        B.FSYNC = old
+        S.SeasonBroadcaster._sync_carry_commit = repair
+        shutil.rmtree(state, ignore_errors=True)
+    return d, {os.path.relpath(os.path.join(dp, f), d) for dp, _, fs in os.walk(d) for f in fs}
+
+
+def same_content(a, b):
+    """Bytes equal, or (for JSON) values equal: the daemon re-serialises some files."""
+    with open(a, "rb") as f, open(b, "rb") as g:
+        x, y = f.read(), g.read()
+    if x == y:
+        return True
+    try:
+        return json.loads(x) == json.loads(y)
+    except ValueError:
+        return False
+
+
+def check_broadcast_tree(feed_root, store, position, rep, tolerance=0.0):
     """The plan-derived allow-list for a populated broadcast tree. Read only. Returns the served names (for the credential scan)."""
     sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, os.path.join(ROOT, "tools"))
     try:
@@ -135,20 +173,48 @@ def check_broadcast_tree(feed_root, store, position, rep):
         except Exception:
             position = None
         position = 0.0 if position is None else position
-    allowed, _ = oracle.expected(position + RC.TOL_S)
+    tol = float(tolerance)
+    allowed, _ = oracle.expected(position + tol)
+    due, _ = oracle.expected(position - tol) if position - tol > 0 else (set(), None)
     listing = SC.list_public(feed_root)
     tmp = sorted(f for f in listing if RC.under_tmp(f))
-    rep.check(not tmp, "broadcast tree: no temporary file (a publisher is not mid-write)%s" % ("" if not tmp else " (%d, e.g. %s)" % (len(tmp), tmp[:3])))
+    rep.check(not tmp, "broadcast tree (temporary files): none, so no publisher is mid-write%s" % ("" if not tmp else " (%d, e.g. %s)" % (len(tmp), tmp[:3])))
     names = {f for f in listing if not RC.under_tmp(f) and f not in PUBLISHER_DOTFILES}
     unknown = sorted(f for f in names if f not in everything)                 # `Expected` supports membership and `listing - expected`, not set intersection
     early = sorted(f for f in names if f in everything and f not in allowed)
-    rep.check(not unknown, "broadcast tree: every file is a name the plan has%s" % ("" if not unknown else " (%d the plan does not have, e.g. %s)" % (len(unknown), unknown[:3])))
-    rep.check(not early, "broadcast tree: nothing released before its time at position %.1f s%s" % (position, "" if not early else " (%d early, e.g. %s)" % (len(early), early[:3])))
+    missing = sorted(f for f in due if f not in listing and f != "broadcast/clock.json")
+    rep.check(not unknown, "broadcast tree (1, plan names): every file is a name the plan has%s" % ("" if not unknown else " (%d the plan does not have, e.g. %s)" % (len(unknown), unknown[:3])))
+    rep.check(not early, "broadcast tree (2, eligibility): nothing the position does not allow, at %.1f s with tolerance %.1f s%s" % (position, tol, "" if not early else " (%d released before its time, e.g. %s)" % (len(early), early[:3])))
+    rep.check(not missing, "broadcast tree (3, required files): every file the position requires is present%s" % ("" if not missing else " (%d required files missing, e.g. %s)" % (len(missing), missing[:3])))
+    # (4) content: the daemon's own placement code, run into a scratch folder, is the reference
+    refs = []
+    try:
+        n = int(tol) + 1                                                  # every second of the window a live tick may have placed files in (strict: the single position)
+        for p in sorted({max(0.0, position - tol + k * (2 * tol / n if n > 1 else 0)) for k in range(n + 1)} | {position}):
+            refs.append(reference_tree(store, p))
+        altered, extra_vs_ref = [], []
+        past = [f for f in names if f in everything and not any(f in r[1] for r in refs)]
+        for f in sorted(names):
+            hits = [r for r in refs if f in r[1]]
+            if hits:
+                if not any(same_content(os.path.join(feed_root, f), os.path.join(r[0], f)) for r in hits):
+                    altered.append(f)
+        mirror = os.path.join(feed_root, "broadcast", "clock.json")
+        if os.path.exists(mirror) and os.path.exists(os.path.join(store, "clock.json")) and not same_content(mirror, os.path.join(store, "clock.json")):
+            altered.append("broadcast/clock.json")
+        rep.check(not altered, "broadcast tree (4, content): every file matches what the daemon's own placement code builds from the store at this position (%d compared)%s" % (len(names) - len(past), "" if not altered else "; DIFFERENT: %s (%d)" % (altered[:3], len(altered))))
+        if past:
+            rep.check(True, "broadcast tree (name only): %d files the reference does not make (earlier seasons, status.json) are checked by name only" % len(past))
+    except Exception as e:
+        rep.check(False, "broadcast tree (4, content): the reference tree could be built from the store (%s: %s)" % (type(e).__name__, str(e)[:120]))
+    finally:
+        for r in refs:
+            shutil.rmtree(r[0], ignore_errors=True)
     rep.check(True, "broadcast tree: %d files listed, %d allowed at this position, %d in the whole plan" % (len(names), len(allowed), len(everything)))
     return sorted(names)
 
 
-def check_feed(feed_root, rep, store=None, position=None):
+def check_feed(feed_root, rep, store=None, position=None, tolerance=0.0):
     if not rep.check(os.path.isdir(feed_root), "feed root is a directory"):
         return
     entries = walk(feed_root, rep, "feed root")
@@ -157,7 +223,7 @@ def check_feed(feed_root, rep, store=None, position=None):
     broadcast = [t for t in tops if t not in allowed_top and not t.startswith(".")]
     served = []
     if broadcast and store:
-        served = check_broadcast_tree(feed_root, store, position, rep)
+        served = check_broadcast_tree(feed_root, store, position, rep, tolerance)
     else:
         rep.check(not broadcast, "feed root: no top-level name outside latest.json and releases/%s" % ("" if not broadcast else
                   " (FOUND %s: broadcast folders have no release manifest, so without --store this tool refuses them; the list that decides them is the plan's, tools/rehearsal_check.py full)" % broadcast))
@@ -219,13 +285,13 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="mode", required=True)
     s = sub.add_parser("site"); s.add_argument("--site-root", required=True); s.add_argument("--reference", required=True)
-    f = sub.add_parser("feed"); f.add_argument("--feed-root", required=True); f.add_argument("--store"); f.add_argument("--position", type=float)
+    f = sub.add_parser("feed"); f.add_argument("--feed-root", required=True); f.add_argument("--store"); f.add_argument("--position", type=float); f.add_argument("--tolerance", type=float, default=0.0)
     a = ap.parse_args(argv)
     rep = Report()
     if a.mode == "site":
         check_site(os.path.realpath(a.site_root), os.path.realpath(a.reference), rep)
     else:
-        check_feed(os.path.realpath(a.feed_root), rep, os.path.realpath(a.store) if a.store else None, a.position)
+        check_feed(os.path.realpath(a.feed_root), rep, os.path.realpath(a.store) if a.store else None, a.position, a.tolerance)
     print("\n".join(rep.lines))
     print("RESULT: %s (%d failed)" % ("PASSED" if not rep.failed else "FAILED", rep.failed))
     return 0 if not rep.failed else 1

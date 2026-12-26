@@ -239,16 +239,84 @@ class PopulatedBroadcastTree(unittest.TestCase):
                 p.unlink()
         rc, out = self.check(rig); self.assertEqual(rc, 0, "the control: with the extras removed the tree passes again\n" + out)
 
-    def test_the_same_early_file_passes_when_the_position_has_reached_it(self):
+    def layers(self, out):
+        """The four broadcast layers' verdicts, by number."""
+        import re
+        return {m.group(2): m.group(1) for m in re.finditer(r"^(PASS|FAIL) broadcast tree \((\d), ", out, re.M)}
+
+    def test_the_eligibility_layer_alone_accepts_a_file_once_the_position_has_reached_it(self):
+        """The layers are independent: at a much later stated position the early file is eligible (layer 2 passes), but the tree is far behind the clock, so layer 3 (required files) fails."""
         import broadcast_season_check as SC
         rig = self.make(700)
         oracle = SC.FollowingOracle(rig.store)
-        now_ok, _ = oracle.expected(700 + 6.0)
+        now_ok, _ = oracle.expected(700)
         future = sorted(f for f in oracle.expected(10 ** 9)[0] if f not in now_ok and f.startswith("broadcast/replays/"))[0]
         Path(rig.public, future).write_text("{}")
-        self.assertEqual(self.check(rig)[0], 1)
-        rc, out = self.check(rig, "--position", "1000000")
+        rc, out = self.check(rig); L = self.layers(out)
+        self.assertEqual(rc, 1); self.assertEqual(L["2"], "FAIL", out)
+        rc, out = self.check(rig, "--position", "1000000"); L = self.layers(out)
+        self.assertEqual(L["2"], "PASS", out); self.assertEqual(L["3"], "FAIL", out)
+        self.assertEqual(rc, 1)
+
+    def test_a_future_file_inside_the_monitors_margin_fails_by_default_and_passes_with_that_margin(self):
+        """ChatGPT 113432Z: the installer is STRICT (tolerance 0, a stopped or paused daemon); the monitor's 6 s margin is for a live tick and must be asked for. The file is the daemon's
+        own genuine file for a position 4 s later, so only its eligibility is in question: with a frozen clock it fails strictly and passes with --tolerance 6."""
+        import broadcast_season_check as SC
+        import filecmp
+        probe = self.make(700)
+        oracle = SC.FollowingOracle(probe.store)
+        prev, x = set(oracle.expected(700)[0]), None
+        for t in range(702, 1100, 2):                      # the first moment after 700 s at which the plan releases a file
+            cur = set(oracle.expected(t)[0])
+            if cur - prev:
+                x, f = t, sorted(cur - prev)[0]; break
+        self.assertIsNotNone(x, "the fixture releases a file after 700 s")
+        a, b = self.make(x - 2), self.make(x)             # a: the file is 2 s early; b: the daemon's own tree with the file placed
+        self.assertTrue(os.path.exists(os.path.join(b.public, f)), f)
+        os.makedirs(os.path.dirname(os.path.join(a.public, f)), exist_ok=True)
+        shutil.copyfile(os.path.join(b.public, f), os.path.join(a.public, f))
+        rc, out = self.check(a); L = self.layers(out)
+        self.assertEqual(rc, 1, out); self.assertEqual(L["2"], "FAIL", out); self.assertIn("with tolerance 0.0 s", out)
+        rc, out = self.check(a, "--tolerance", "6")
         self.assertEqual(rc, 0, out)
+        # and a file the margin does not reach still fails with the margin
+        far = sorted(y for y in oracle.expected(10 ** 9)[0] if y not in oracle.expected(x - 2 + 6.5)[0] and y.startswith("broadcast/replays/"))[0]
+        Path(a.public, far).write_text("{}")
+        self.assertEqual(self.check(a, "--tolerance", "6")[0], 1)
+
+    def digest(self, root):
+        import hashlib
+        h = hashlib.sha256()
+        for d, dirs, names in sorted(os.walk(root)):
+            dirs.sort()
+            for n in sorted(names):
+                p = os.path.join(d, n); h.update(os.path.relpath(p, root).encode())
+                h.update(open(p, "rb").read()); h.update(repr(os.stat(p).st_mtime_ns).encode())
+        return h.hexdigest()
+
+    def test_altered_content_under_an_allowed_name_fails_in_the_content_layer_only(self):
+        rig = self.make(700)
+        seg = sorted(Path(rig.public, "broadcast", "live").rglob("s0000.json"))[0]
+        doc = json.loads(seg.read_text()); doc["plays"][0]["text"] = "SOMETHING ELSE"; seg.write_text(json.dumps(doc))
+        rc, out = self.check(rig); L = self.layers(out)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual((L["1"], L["2"], L["3"], L["4"]), ("PASS", "PASS", "PASS", "FAIL"), out)
+        self.assertIn("DIFFERENT", out)
+
+    def test_a_missing_required_file_fails_in_the_required_layer_only(self):
+        rig = self.make(700)
+        seg = sorted(Path(rig.public, "broadcast", "live").rglob("s0000.json"))[0]
+        seg.unlink()
+        rc, out = self.check(rig); L = self.layers(out)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual((L["1"], L["2"], L["3"], L["4"]), ("PASS", "PASS", "FAIL", "PASS"), out)
+
+    def test_the_checks_never_change_the_store_or_the_public_tree(self):
+        rig = self.make(700)
+        before = (self.digest(rig.store), self.digest(rig.public))
+        for extra in ((), ("--tolerance", "6"), ("--position", "300")):
+            self.check(rig, *extra)
+        self.assertEqual(before, (self.digest(rig.store), self.digest(rig.public)))
 
     def test_a_checker_that_cannot_load_the_plan_tools_fails_with_a_line_not_a_pass(self):
         rig = self.make(700)

@@ -158,9 +158,41 @@ class Install(unittest.TestCase):
             f.write("{}")
         r = self.run_install()
         self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
-        self.assertIn("nothing about Caddy was changed", r.stdout + r.stderr)
+        self.assertIn("NOTHING was changed", r.stdout + r.stderr)      # refused before anything is installed (step 0b)
+        self.assertFalse(os.path.exists(os.path.join(self.base, "repo")))
         self.assertFalse(os.path.exists(os.path.join(self.caddy_dir, "conf.d", "dflv2-preview.caddy")))
         self.assertFalse([c for c in self.calls() if "reload" in c])
+
+    def test_staging_is_seed_only_a_populated_broadcast_tree_is_refused_without_changing_anything(self):
+        """ChatGPT 113432Z: a feed folder holding a populated broadcast tree is refused by the staging installer even when a STORE is offered; Caddy, the feed, the site and the
+        rollback copies are untouched (digests before and after)."""
+        import hashlib
+        feed = os.path.join(self.base, "feed")
+        for rel, body in (("broadcast/clock.json", "{}"), ("broadcast/schedule.json", "{}"), ("broadcast/live/g1/head.json", "{}"), ("playback/games/g1.json", "{}")):
+            os.makedirs(os.path.dirname(os.path.join(feed, rel)), exist_ok=True)
+            with open(os.path.join(feed, rel), "w") as f:
+                f.write(body)
+
+        def digest():
+            h = hashlib.sha256()
+            for root in (self.base, self.caddy_dir, self.roll):
+                for d, dirs, names in sorted(os.walk(root)):
+                    dirs.sort()
+                    for n in sorted(names):
+                        p = os.path.join(d, n)
+                        if os.path.islink(p) or not os.path.isfile(p) or os.path.basename(p).startswith(".served_tree"):
+                            continue
+                        h.update(os.path.relpath(p, root).encode()); h.update(open(p, "rb").read())
+            return h.hexdigest()
+        before = digest()
+        for env in ({}, {"STORE": os.path.join(self.base, "no-such-store")}):
+            r = self.run_install(**env)
+            self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+            self.assertIn("NOTHING was changed", r.stdout + r.stderr)
+            self.assertIn("without --store this tool refuses them", r.stdout + r.stderr)
+            self.assertFalse(os.path.exists(os.path.join(self.caddy_dir, "conf.d", "dflv2-preview.caddy")))
+            self.assertFalse([c for c in self.calls() if "reload" in c])
+            self.assertEqual(before, digest(), "nothing was changed")
 
     def test_a_good_install_adds_one_block_and_one_import_and_nothing_else_to_caddy(self):
         r = self.run_install()
