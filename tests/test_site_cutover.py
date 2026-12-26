@@ -223,7 +223,9 @@ class Cutover(unittest.TestCase):
             B.put(mp, {"format": "dfl-public-feed", "format_version": 1, "release": rel, "files": {}})
             B.put(os.path.join(rig.store, "feed", "pointers", "e%05d.json" % n), {"format": "dfl-public-feed", "format_version": 1, "release": rel, "manifest_sha256": hashlib.sha256(open(mp, "rb").read()).hexdigest()})
         bc = rig.daemon(); bc.clock.start(T0, 0.0, B.LEASE_S, ready_until=0.0)
-        brun(bc, T0, T0 + at); bc.clock.pause(T0 + at)
+        brun(bc, T0, T0 + at)
+        from dflsite import season as S
+        open(os.path.join(rig.store, S.PAUSE), 'w').close(); bc.tick(T0 + at)     # the operator's PAUSE switch and the daemon's next tick (status.json says paused)
         shutil.rmtree(os.path.join(self.base, "feed")); shutil.copytree(rig.public, os.path.join(self.base, "feed"))
         for sub in ("src", "tools"):                                         # a deployed repo holds all of its code; the scratch one only the files the other tests need
             shutil.copytree(os.path.join(ROOT, sub), os.path.join(self.base, "repo", sub), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
@@ -254,6 +256,40 @@ class Cutover(unittest.TestCase):
         r = self.cutover(STORE=store)
         self.assertEqual(r.returncode, 0, "the control: the valid populated tree is accepted\n" + r.stdout + r.stderr)
         self.assertIn("served-tree allow-list: site and feed pass", r.stdout)
+
+    def test_an_altered_status_or_an_omitted_reference_file_in_a_populated_tree_is_refused_with_nothing_changed(self):
+        """ChatGPT 114938Z: status.json is validated (schema and expected state), a file the daemon's own placement code makes must be present, and both are refused by the ACTUAL
+        installer before anything is changed."""
+        store = self.populated_broadcast_feed()
+        feed = os.path.join(self.base, "feed")
+        sp = os.path.join(feed, "status.json")
+        good = json.loads(read(sp))
+
+        def altered(f):
+            def go():
+                d = json.loads(json.dumps(good)); f(d); write(sp, json.dumps(d))
+            return go
+        cases = [("status: another release", altered(lambda d: d.update(release="e00003-0000000003")), "(6, status.json)"),
+                 ("status: an extra key", altered(lambda d: d.update(note="x")), "(6, status.json)"),
+                 ("status: a path where a word belongs", altered(lambda d: d["export"].update(error="/srv/dflv2/store")), "(6, status.json)"),
+                 ("status: running while the clock is paused", altered(lambda d: d["runner"].update(state="running")), "(6, status.json)"),
+                 ("status: removed", lambda: os.remove(sp), "(6, status.json)")]
+        for rel, why in (("broadcast/schedule.json", "(5, reference completeness)"), ("broadcast/replays/index.json", "(5, reference completeness)")):
+            cases.append(("omitted " + rel, (lambda r=rel: os.remove(os.path.join(feed, r))), why))
+        for name, damage, layer in cases:
+            with self.subTest(name):
+                snapshot = shutil.copytree(feed, os.path.join(self.d, "feed.good"), dirs_exist_ok=False)
+                try:
+                    damage()
+                    before = (self.tree_digest(feed), self.tree_digest(os.path.join(self.base, "site")), read(self.caddyfile))
+                    r = self.cutover(STORE=store)
+                    self.assertEqual(r.returncode, 8, name + r.stdout + r.stderr); self.assertIn("FAIL broadcast tree " + layer, r.stdout + r.stderr)
+                    self.assertEqual((self.tree_digest(feed), self.tree_digest(os.path.join(self.base, "site")), read(self.caddyfile)), before, "a refused cutover changed the live tree")
+                    self.assertFalse(os.path.exists(self.snaps)); self.assertFalse(os.path.exists(os.path.join(self.conf_d, "dflv2-production.caddy")))
+                finally:
+                    shutil.rmtree(feed); shutil.move(snapshot, feed)
+        r = self.cutover(STORE=store)
+        self.assertEqual(r.returncode, 0, "the control: the unaltered tree is accepted\n" + r.stdout + r.stderr)
 
     def test_a_main_caddyfile_without_the_old_block_is_refused_untouched(self):
         write(self.caddyfile, "{\n\temail ops@example.com\n}\nimport %s/*.caddy\n" % self.conf_d)

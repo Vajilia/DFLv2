@@ -201,7 +201,10 @@ class PopulatedBroadcastTree(unittest.TestCase):
             raw = open(mp, "rb").read()
             B.put(os.path.join(rig.store, "feed", "pointers", "e%05d.json" % n), {"format": "dfl-public-feed", "format_version": 1, "release": rel, "manifest_sha256": hashlib.sha256(raw).hexdigest()})
         bc = rig.daemon(); bc.clock.start(T0, 0.0, B.LEASE_S, ready_until=0.0)
-        run(bc, T0, T0 + at); bc.clock.pause(T0 + at)
+        run(bc, T0, T0 + at)
+        from dflsite import season as S
+        open(os.path.join(rig.store, S.PAUSE), 'w').close()      # the operator's PAUSE switch: the daemon's next tick pauses the clock and rewrites status.json as paused at once
+        bc.tick(T0 + at)
         return rig
 
     def check(self, rig, *extra):
@@ -267,20 +270,24 @@ class PopulatedBroadcastTree(unittest.TestCase):
         oracle = SC.FollowingOracle(probe.store)
         prev, x = set(oracle.expected(700)[0]), None
         for t in range(702, 1100, 2):                      # the first moment after 700 s at which the plan releases a file
-            cur = set(oracle.expected(t)[0])
-            if cur - prev:
-                x, f = t, sorted(cur - prev)[0]; break
+            if set(oracle.expected(t)[0]) - prev:
+                x = t; break
         self.assertIsNotNone(x, "the fixture releases a file after 700 s")
-        a, b = self.make(x - 2), self.make(x)             # a: the file is 2 s early; b: the daemon's own tree with the file placed
-        self.assertTrue(os.path.exists(os.path.join(b.public, f)), f)
-        os.makedirs(os.path.dirname(os.path.join(a.public, f)), exist_ok=True)
-        shutil.copyfile(os.path.join(b.public, f), os.path.join(a.public, f))
+        pos = x - 2
+        a, b = self.make(pos), self.make(x + 1)           # a: the files released at x are still in the future; b: the daemon's own tree with them placed
+        oracle = SC.FollowingOracle(a.store)
+        within = sorted(f for f in oracle.expected(pos + 6.0)[0] if f not in oracle.expected(pos)[0] and os.path.exists(os.path.join(b.public, f)))
+        self.assertTrue(within, "files the daemon places inside the margin")
+        for f in within:
+            os.makedirs(os.path.dirname(os.path.join(a.public, f)), exist_ok=True)
+            shutil.copyfile(os.path.join(b.public, f), os.path.join(a.public, f))
+        x = pos + 2
         rc, out = self.check(a); L = self.layers(out)
         self.assertEqual(rc, 1, out); self.assertEqual(L["2"], "FAIL", out); self.assertIn("with tolerance 0.0 s", out)
         rc, out = self.check(a, "--tolerance", "6")
         self.assertEqual(rc, 0, out)
         # and a file the margin does not reach still fails with the margin
-        far = sorted(y for y in oracle.expected(10 ** 9)[0] if y not in oracle.expected(x - 2 + 6.5)[0] and y.startswith("broadcast/replays/"))[0]
+        far = sorted(y for y in oracle.expected(10 ** 9)[0] if y not in oracle.expected(pos + 6.5)[0] and y.startswith("broadcast/replays/"))[0]
         Path(a.public, far).write_text("{}")
         self.assertEqual(self.check(a, "--tolerance", "6")[0], 1)
 
@@ -317,6 +324,67 @@ class PopulatedBroadcastTree(unittest.TestCase):
         for extra in ((), ("--tolerance", "6"), ("--position", "300")):
             self.check(rig, *extra)
         self.assertEqual(before, (self.digest(rig.store), self.digest(rig.public)))
+
+    def status_check(self, rig, mutate):
+        sp = os.path.join(rig.public, "status.json")
+        d = json.load(open(sp)); mutate(d); open(sp, "w").write(json.dumps(d))
+        return self.check(rig)
+
+    def test_status_json_is_validated_never_name_only(self):
+        """ChatGPT 114938Z: layer 6 alone fails for each defect of status.json; the unaltered file passes."""
+        import broadcast_season_check as SC
+        cases = {"another release": lambda d: d.update(release="e00003-0000000003"),
+                 "wrong event count": lambda d: d.update(league_events=3, published_events=3),
+                 "an extra key": lambda d: d.update(debug="x"),
+                 "a missing key": lambda d: d.pop("source"),
+                 "another source": lambda d: d.update(source="exporter"),
+                 "a path as text": lambda d: d["export"].update(last_success_at="/home/x/league.db"),
+                 "an error reported": lambda d: d["export"].update(ok=False, error="OSError"),
+                 "a bad time": lambda d: d.update(checked_at="yesterday"),
+                 "running while the clock is paused": lambda d: d["runner"].update(state="running"),
+                 "an unknown state word": lambda d: d["runner"].update(state="exploding"),
+                 "limit reached": lambda d: d["runner"].update(limit_reached=True)}
+        for name, f in cases.items():
+            with self.subTest(name):
+                rig = self.make(700)
+                rc, out = self.status_check(rig, f); L = self.layers(out)
+                self.assertEqual(rc, 1, out)
+                self.assertEqual((L["1"], L["2"], L["3"], L["4"], L["5"], L["6"]), ("PASS", "PASS", "PASS", "PASS", "PASS", "FAIL"), out)
+        rig = self.make(700)
+        os.remove(os.path.join(rig.public, "status.json"))
+        rc, out = self.check(rig); L = self.layers(out)
+        self.assertEqual((rc, L["6"]), (1, "FAIL"), out)
+
+    def test_a_file_the_reference_makes_but_the_tree_lacks_fails_the_completeness_layer(self):
+        rig = self.make(700)
+        os.remove(os.path.join(rig.public, "broadcast", "replays", "index.json"))
+        rc, out = self.check(rig); L = self.layers(out)
+        self.assertEqual((rc, L["5"]), (1, "FAIL"), out)
+
+    def test_a_file_the_reference_cannot_verify_fails_for_a_single_season_launch_and_needs_an_explicit_flag(self):
+        """Prior seasons' files cannot be rebuilt from this store. Simulated by making the reference omit one served file; layer 7 refuses it unless --allow-unverified-prior-seasons."""
+        import io, contextlib
+        import served_tree_check as V
+        rig = self.make(700)
+        victim = "broadcast/live/S901-reg-w01-g01/head.json"
+        real = V.reference_tree
+
+        def forgetful(store, pos):
+            d, names, ptr = real(store, pos)
+            os.remove(os.path.join(d, victim))
+            return d, names - {victim}, ptr
+        V.reference_tree = forgetful
+        self.addCleanup(setattr, V, "reference_tree", real)
+
+        def run_main(*extra):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = V.main(["feed", "--feed-root", rig.public, "--store", rig.store, *extra])
+            return rc, buf.getvalue()
+        rc, out = run_main(); L = self.layers(out)
+        self.assertEqual(rc, 1, out); self.assertEqual(L["7"], "FAIL", out)
+        rc, out = run_main("--allow-unverified-prior-seasons"); L = self.layers(out)
+        self.assertEqual(L["7"], "PASS", out)
 
     def test_a_checker_that_cannot_load_the_plan_tools_fails_with_a_line_not_a_pass(self):
         rig = self.make(700)
