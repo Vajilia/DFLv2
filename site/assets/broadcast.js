@@ -2,6 +2,33 @@
    Public protocol: docs/BROADCAST_FRONTEND_CONTRACT.md. */
 (function () {
   'use strict';
+// <clocksync>
+// Server time from the HTTP Date header (whole seconds). A response says: the server's clock read D (an integer) at some moment inside the request [s, e] (monotonic seconds), so the
+// offset O (server time minus monotonic time) is in [D - e, D + 1 - s). Several samples intersect: once two of them straddle a rollover of the Date second the interval is as narrow as the
+// gap between them plus the round trips (so sampling gaps AND latency are both counted); with one sample the midpoint is the old estimate (D + .5 - (s + e) / 2). Samples that cannot all be
+// true (a clock step, a cached answer) start the estimate over from the newest one.
+function makeClockSync(maxSamples, maxAgeS) {
+  var samples = [];
+  function bounds() {
+    var lo = -Infinity, hi = Infinity;
+    samples.forEach(function (x) { lo = Math.max(lo, x.d - x.e); hi = Math.min(hi, x.d + 1 - x.s); });
+    return {lo: lo, hi: hi};
+  }
+  return {
+    add: function (d, s, e) {
+      samples = samples.filter(function (x) { return e - x.e <= maxAgeS; });
+      samples.push({d: d, s: s, e: e});
+      if (samples.length > maxSamples) samples.shift();
+      var b = bounds();
+      if (b.lo > b.hi) samples = [{d: d, s: s, e: e}];
+    },
+    offset: function () { var b = bounds(); return (b.lo + b.hi) / 2; },
+    halfWidth: function () { var b = bounds(); return (b.hi - b.lo) / 2; },
+    count: function () { return samples.length; }
+  };
+}
+// </clocksync>
+
   function node(tag, text, cls) {
     var e = document.createElement(tag);
     if (text != null) e.textContent = text;
@@ -50,7 +77,7 @@
     var note3d = node('p', '', 'notice'); note3d.hidden = true;
     leaveYes.type = leaveNo.type = 'button'; leaveBox.setAttribute('role', 'alertdialog'); leaveBox.append(leaveText, leaveYes, leaveNo); leaveBox.hidden = true;
     root.append(title, health, leaveBox, offerBox, node('h2', 'On now'), nowList, message, stage, choiceBox, note3d, gapNote, controls, node('h2', 'Coming up'), upcoming, node('h2', 'Completed broadcasts'), doneList);
-    var clock = null, sampledServer = 0, sampledMono = 0, schedule = null, library = [], selected = opts.gid || null;
+    var clock = null, sync = makeClockSync(40, 120), clockBurst = false, schedule = null, library = [], selected = opts.gid || null;
     var dead = false, busy = false, games = {}, viewer = null, viewerGid = null, viewerMode = null, lastShown = null, ownerBridge = null;
     var lastLists = '', error = '', ticks = 0, ac = new AbortController();
     // ONE viewing position for everything on the page (the field, scores, ticker, facts, lists, final badges). Three states:
@@ -66,7 +93,7 @@
         return r.json().then(function (data) { return {data: data, date: r.headers.get('Date')}; });
       });
     }
-    function serverNow() { return sampledServer + (performance.now() - sampledMono) / 1000; }
+    function serverNow() { return performance.now() / 1000 + sync.offset(); }
     function livePos() { return clock ? clockPosition(clock, serverNow()) : null; }
     function position() { return livePos(); }
     function windowFor(gid) {
@@ -187,15 +214,33 @@
     }
     var webglOk = null;      // probed once: each probe creates a graphics context, which is limited and slow to give back
     function webgl() { if (webglOk === null) { try { var c = document.createElement('canvas'), x = c.getContext('webgl2') || c.getContext('webgl'); webglOk = !!x; if (x && x.getExtension && x.getExtension('WEBGL_lose_context')) x.getExtension('WEBGL_lose_context').loseContext(); } catch (e) { webglOk = false; } } return webglOk; }
-    function loadClock() {
-      var start = performance.now();
+    function sampleClock() {
+      var s = performance.now() / 1000;
       return request('clock.json').then(function (r) {
-        var c = r.data, date = Date.parse(r.date);
+        var e = performance.now() / 1000, c = r.data, date = Date.parse(r.date);
         if (c.format !== 'dfl-broadcast-clock' || !['running', 'paused'].includes(c.state) ||
             !['anchor_pos', 'anchor_wall', 'lease_until', 'epoch'].every(function (k) { return Number.isFinite(c[k]); }) || !Number.isFinite(date) || (c.ready_until != null && !Number.isFinite(c.ready_until))) throw new Error('Broadcast clock is unavailable or incompatible');
         if (clock && c.epoch < clock.epoch) return;
-        sampledMono = performance.now(); sampledServer = date / 1000 + .5 + (sampledMono - start) / 2000;
+        sync.add(Math.floor(date / 1000), s, e);
         clock = c;
+      });
+    }
+    // 3 s after the first load, a few quick extra samples are taken in the background (at most 8 requests in 1.4 s, each cut off after 1 s) so that two of them straddle a rollover of the
+    // Date second: the server time is then known to a fraction of a second instead of plus or minus half a second. Nothing waits for them (the position may move by at most half a second when
+    // they land), and the ordinary loads every 2 s keep adding samples. Pause, epoch, lease and release limits are read from the clock file exactly as before; only the estimate changed.
+    function loadClock() {
+      var first = !clockBurst;
+      return sampleClock().then(function () {
+        if (!first) return;
+        clockBurst = true;
+        var deadline = 0, left = 8;
+        function more() {
+          if (left-- <= 0 || performance.now() > deadline || sync.halfWidth() <= 0.1 || dead) return;
+          return new Promise(function (ok) { setTimeout(ok, 150); })
+            .then(function () { return Promise.race([sampleClock(), new Promise(function (ok) { setTimeout(ok, 1000); })]); })
+            .then(more, function () { /* a failed extra sample is only a sample not taken; the ordinary 2 s loads go on */ });
+        }
+        setTimeout(function () { deadline = performance.now() + 1400; more(); }, 3000);          // 3 s after the first load, in the background: the first load, the schedule and the library do not wait for it (the position may move by at most half a second when it ends)
       });
     }
     function loadSchedule() {

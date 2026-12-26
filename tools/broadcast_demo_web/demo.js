@@ -1,11 +1,38 @@
 "use strict";
+// <clocksync>
+// Server time from the HTTP Date header (whole seconds). A response says: the server's clock read D (an integer) at some moment inside the request [s, e] (monotonic seconds), so the
+// offset O (server time minus monotonic time) is in [D - e, D + 1 - s). Several samples intersect: once two of them straddle a rollover of the Date second the interval is as narrow as the
+// gap between them plus the round trips (so sampling gaps AND latency are both counted); with one sample the midpoint is the old estimate (D + .5 - (s + e) / 2). Samples that cannot all be
+// true (a clock step, a cached answer) start the estimate over from the newest one.
+function makeClockSync(maxSamples, maxAgeS) {
+  var samples = [];
+  function bounds() {
+    var lo = -Infinity, hi = Infinity;
+    samples.forEach(function (x) { lo = Math.max(lo, x.d - x.e); hi = Math.min(hi, x.d + 1 - x.s); });
+    return {lo: lo, hi: hi};
+  }
+  return {
+    add: function (d, s, e) {
+      samples = samples.filter(function (x) { return e - x.e <= maxAgeS; });
+      samples.push({d: d, s: s, e: e});
+      if (samples.length > maxSamples) samples.shift();
+      var b = bounds();
+      if (b.lo > b.hi) samples = [{d: d, s: s, e: e}];
+    },
+    offset: function () { var b = bounds(); return (b.lo + b.hi) / 2; },
+    halfWidth: function () { var b = bounds(); return (b.hi - b.lo) / 2; },
+    count: function () { return samples.length; }
+  };
+}
+// </clocksync>
+
 // A protocol demonstration, not the site: it shows what any viewer can compute from the public files alone.
-var offset = 0, clock = null, sched = null, cur = null, games = {}, tick = 0;
+var sync = makeClockSync(40, 120), clockBurst = false, legacy = /[?&]sync=date\b/.test(location.search), offset = 0, clock = null, sched = null, cur = null, games = {}, tick = 0;
 function $(i) { return document.getElementById(i); }
 function pos() {
   if (!clock) return null;
   if (clock.state !== "running") return clock.anchor_pos;
-  var now = Date.now() / 1000 + offset;
+  var now = legacy ? Date.now() / 1000 + offset : performance.now() / 1000 + sync.offset();
   var limit = Math.min(clock.lease_until, clock.ready_until == null ? Infinity : clock.anchor_wall + clock.ready_until - clock.anchor_pos);
   return clock.anchor_pos + Math.max(0, Math.min(now, limit) - clock.anchor_wall);
 }
@@ -15,12 +42,30 @@ function getJSON(url) {
     return r.json().then(function (j) { return {j: j, date: r.headers.get("Date")}; });
   });
 }
-function syncClock() {
-  var t0 = Date.now();
+function sampleClock() {
+  var t0 = Date.now(), s = performance.now() / 1000;
   return getJSON("/broadcast/clock.json").then(function (r) {
+    var e = performance.now() / 1000;
     clock = r.j;
-    if (r.date) { var rtt = (Date.now() - t0) / 2000; offset = new Date(r.date).getTime() / 1000 + 0.5 + rtt - Date.now() / 1000; }
+    if (r.date) {
+      var rtt = (Date.now() - t0) / 2000; offset = new Date(r.date).getTime() / 1000 + 0.5 + rtt - Date.now() / 1000;   // the old estimate (?sync=date keeps it for comparison)
+      sync.add(Math.floor(new Date(r.date).getTime() / 1000), s, e);
+    }
   }).catch(function () {});
+}
+function syncClock() {
+  var first = !clockBurst;
+  return sampleClock().then(function () {
+    if (!first || legacy) return;
+    clockBurst = true;
+    var deadline = 0, left = 8;
+    function more() {
+      if (left-- <= 0 || performance.now() > deadline || sync.halfWidth() <= 0.1) return;
+      return new Promise(function (ok) { setTimeout(ok, 150); })
+        .then(function () { return Promise.race([sampleClock(), new Promise(function (ok) { setTimeout(ok, 1000); })]); }).then(more);
+    }
+    setTimeout(function () { deadline = performance.now() + 1400; more(); }, 3000);          // 3 s after the first load, in the background
+  });
 }
 function G(gid) { return games[gid] || (games[gid] = {gid: gid, head: null, segs: {}, man: null, end: null, plays: []}); }
 function load(g) {
