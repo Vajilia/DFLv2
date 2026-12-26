@@ -182,6 +182,89 @@ class FeedTree(unittest.TestCase):
         self.assertEqual(rc, 1); self.assertIn("FAIL feed root is a directory", out)
 
 
+class PopulatedBroadcastTree(unittest.TestCase):
+    """ChatGPT 110922Z: a valid POPULATED broadcast tree is accepted and an unexpected ordinary file is rejected. The tree is made by the real broadcast daemon (tests/test_season.Rig,
+    virtual time); the plan is the oracle's. The synthetic rig writes minimal release manifests, so they are rewritten to the real shape (format, files, pointer with the manifest's
+    SHA-256) before the daemon publishes them: that is test-fixture realism, not a relaxation of the check."""
+    def make(self, at):
+        from dflsite import broadcast as B
+        from test_season import Rig, run, T0
+        import hashlib
+        B.FSYNC = False
+        self.addCleanup(setattr, B, "FSYNC", True)
+        d = tempfile.mkdtemp(prefix="dfl-popbc-"); self.addCleanup(shutil.rmtree, d, True)
+        rig = Rig(d)
+        for n in (1, 2, 3):
+            rel = "e%05d-%010d" % (n, n)
+            mp = os.path.join(rig.store, "feed", "releases", rel, "manifest.json")
+            B.put(mp, {"format": "dfl-public-feed", "format_version": 1, "release": rel, "files": {}})
+            raw = open(mp, "rb").read()
+            B.put(os.path.join(rig.store, "feed", "pointers", "e%05d.json" % n), {"format": "dfl-public-feed", "format_version": 1, "release": rel, "manifest_sha256": hashlib.sha256(raw).hexdigest()})
+        bc = rig.daemon(); bc.clock.start(T0, 0.0, B.LEASE_S, ready_until=0.0)
+        run(bc, T0, T0 + at); bc.clock.pause(T0 + at)
+        return rig
+
+    def check(self, rig, *extra):
+        return run("feed", "--feed-root", rig.public, "--store", rig.store, *extra)
+
+    def test_a_valid_populated_tree_passes_at_several_positions(self):
+        for at in (150, 700, 1300, 2100):
+            with self.subTest(at=at):
+                rig = self.make(at)
+                rc, out = self.check(rig)
+                self.assertEqual(rc, 0, out)
+                self.assertRegex(out, r"\d+ files listed")
+
+    def test_without_the_store_the_same_populated_tree_is_refused_closed(self):
+        rig = self.make(700)
+        rc, out = run("feed", "--feed-root", rig.public)
+        self.assertEqual(rc, 1); self.assertIn("without --store this tool refuses them", out)
+
+    def test_unexpected_ordinary_files_unknown_early_and_temporary_files_fail(self):
+        from dflsite import broadcast as B
+        import broadcast_season_check as SC
+        rig = self.make(700)
+        oracle = SC.FollowingOracle(rig.store)
+        now_ok, _ = oracle.expected(700 + 6.0)
+        future = sorted(f for f in oracle.expected(10 ** 9)[0] if f not in now_ok and f.startswith("broadcast/replays/"))
+        self.assertTrue(future, "the plan has no later replay at this position: the fixture changed")
+        cases = {"notes.json": "the plan does not have", "readme.txt": "the plan does not have", "broadcast/notes.json": "the plan does not have",
+                 "playback/games/extra.json": "the plan does not have", "broadcast/replays/readme.txt": "the plan does not have", "releases/e00001-0000000001/readme.txt": "does not list",
+                 future[0]: "released before its time", "broadcast/.tmp-123-clock.json": "temporary"}
+        for rel, why in cases.items():
+            with self.subTest(extra=rel):
+                p = Path(rig.public, rel); p.parent.mkdir(parents=True, exist_ok=True); p.write_text("{}")
+                rc, out = self.check(rig)
+                self.assertEqual(rc, 1, out); self.assertIn(why, "\n".join(l for l in out.splitlines() if l.startswith("FAIL")), out)
+                p.unlink()
+        rc, out = self.check(rig); self.assertEqual(rc, 0, "the control: with the extras removed the tree passes again\n" + out)
+
+    def test_the_same_early_file_passes_when_the_position_has_reached_it(self):
+        import broadcast_season_check as SC
+        rig = self.make(700)
+        oracle = SC.FollowingOracle(rig.store)
+        now_ok, _ = oracle.expected(700 + 6.0)
+        future = sorted(f for f in oracle.expected(10 ** 9)[0] if f not in now_ok and f.startswith("broadcast/replays/"))[0]
+        Path(rig.public, future).write_text("{}")
+        self.assertEqual(self.check(rig)[0], 1)
+        rc, out = self.check(rig, "--position", "1000000")
+        self.assertEqual(rc, 0, out)
+
+    def test_a_checker_that_cannot_load_the_plan_tools_fails_with_a_line_not_a_pass(self):
+        rig = self.make(700)
+        d = tempfile.mkdtemp(prefix="dfl-lonely-"); self.addCleanup(shutil.rmtree, d, True)
+        os.makedirs(os.path.join(d, "tools")); shutil.copy(ROOT / "tools" / "served_tree_check.py", os.path.join(d, "tools"))
+        r = subprocess.run([sys.executable, "-I", os.path.join(d, "tools", "served_tree_check.py"), "feed", "--feed-root", rig.public, "--store", rig.store], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("FAIL the plan tools", r.stdout); self.assertNotIn("Traceback", r.stderr)
+
+    def test_credential_looking_text_in_a_broadcast_file_fails(self):
+        rig = self.make(700)
+        f = next(Path(rig.public, "broadcast").rglob("*.json"))
+        f.write_text(f.read_text() + '\n"password": "hunter2hunter2"')
+        rc, out = self.check(rig); self.assertEqual(rc, 1, out); self.assertIn("credential-looking text", out)
+
+
 @unittest.skipUnless(CADDY and OPENSSL, "SKIPPED: no Caddy binary (DFL_CADDY or PATH) or no openssl: a skip is NOT a pass")
 class WhyTheCheckIsNeeded(unittest.TestCase):
     """The real hardened Caddy block serves a file with an ordinary public name. Only the allow-list check can notice that the file was never reviewed."""

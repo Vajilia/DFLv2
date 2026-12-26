@@ -10,8 +10,11 @@
         files its manifest lists, with the size and SHA-256 it lists, plus the publisher's two own dotfiles (.publish.lock, .export_inputs.json), which the server answers 404 for.
         Anything else fails: another top-level name, a file in a release the manifest does not list, a listed file that is missing or changed, a release name that is not
         e<digits>-<10 hex>, a `.tmp-` leftover (a publisher is, or was, in flight), a symlink, a hard link, a dotfile, an empty directory.
-        The BROADCAST folders (broadcast/, playback/, stats/, status.json ...) are not described by a release manifest: when one exists the check FAILS CLOSED and names it, because their
-        exact file list is the plan's (tools/rehearsal_check.py full: "the public folder is exactly what the plan releases"). This tool does not guess at them.
+        The BROADCAST folders (broadcast/, playback/, stats/, status.json ...) are not described by a release manifest: their exact file list is the plan's. Without --store the check FAILS
+        CLOSED and names them. With --store STORE (the private store of the run that publishes into this feed, read only) every public file must be a name the plan has (the independent
+        oracle tools/broadcast_season_check.py, the same list the monitor enforces) and must not be released before its time: nothing may be listed that the broadcast position
+        (--position S, else the store clock, else 0) plus the monitor's tolerance does not allow. Temporary `.tmp-` names fail (the publisher is, or was, in flight). Missing files are
+        allowed (the broadcast is progressive); extra, unknown or early files are not.
   Both modes also scan every served file for credential-looking text (private-key blocks, key=value secrets, token prefixes, the rehearsal canary marker) and fail on any.
 
 Exit status 0 only if nothing FAILED. Every check prints PASS or FAIL; a check that could not be made is a FAIL, never a quiet skip."""
@@ -22,7 +25,9 @@ import os
 import re
 import stat
 import sys
+import time
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PUBLISHER_DOTFILES = (".publish.lock", ".export_inputs.json")
 RELEASE = re.compile(r"^e\d+-[0-9a-f]{10}$")
 SECRET = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?i:\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token)\b[\"']?\s*[:=]\s*[\"']?[A-Za-z0-9/+_.=-]{8,})|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9]{20,}|DFL-[A-Z]*-?CANARY")
@@ -108,18 +113,56 @@ def check_site(site_root, reference, rep):
     scan_secrets(site_root, sorted(mf), rep, "site root")
 
 
-def check_feed(feed_root, rep):
+def check_broadcast_tree(feed_root, store, position, rep):
+    """The plan-derived allow-list for a populated broadcast tree. Read only. Returns the served names (for the credential scan)."""
+    sys.path.insert(0, os.path.join(ROOT, "src")); sys.path.insert(0, os.path.join(ROOT, "tools"))
+    try:
+        from dflsite import broadcast as B
+        import broadcast_season_check as SC
+        import rehearsal_check as RC
+    except Exception as e:                                                       # fail closed with a readable line, never a traceback and never a pass
+        rep.check(False, "the plan tools (src/dflsite, tools/broadcast_season_check.py, tools/rehearsal_check.py) could be imported from %s (%s: %s)" % (ROOT, type(e).__name__, str(e)[:100]))
+        return []
+    try:
+        oracle = SC.FollowingOracle(store)
+        everything, _ = oracle.expected(10 ** 9)
+    except Exception as e:
+        rep.check(False, "the plan could be read from the store (%s: %s)" % (type(e).__name__, str(e)[:120]))
+        return []
+    if position is None:
+        try:
+            position = B.Clock(store, os.path.join(store, "_unused")).position(time.time())
+        except Exception:
+            position = None
+        position = 0.0 if position is None else position
+    allowed, _ = oracle.expected(position + RC.TOL_S)
+    listing = SC.list_public(feed_root)
+    tmp = sorted(f for f in listing if RC.under_tmp(f))
+    rep.check(not tmp, "broadcast tree: no temporary file (a publisher is not mid-write)%s" % ("" if not tmp else " (%d, e.g. %s)" % (len(tmp), tmp[:3])))
+    names = {f for f in listing if not RC.under_tmp(f) and f not in PUBLISHER_DOTFILES}
+    unknown = sorted(f for f in names if f not in everything)                 # `Expected` supports membership and `listing - expected`, not set intersection
+    early = sorted(f for f in names if f in everything and f not in allowed)
+    rep.check(not unknown, "broadcast tree: every file is a name the plan has%s" % ("" if not unknown else " (%d the plan does not have, e.g. %s)" % (len(unknown), unknown[:3])))
+    rep.check(not early, "broadcast tree: nothing released before its time at position %.1f s%s" % (position, "" if not early else " (%d early, e.g. %s)" % (len(early), early[:3])))
+    rep.check(True, "broadcast tree: %d files listed, %d allowed at this position, %d in the whole plan" % (len(names), len(allowed), len(everything)))
+    return sorted(names)
+
+
+def check_feed(feed_root, rep, store=None, position=None):
     if not rep.check(os.path.isdir(feed_root), "feed root is a directory"):
         return
     entries = walk(feed_root, rep, "feed root")
     tops = sorted({r.split(os.sep)[0] for r in entries})
     allowed_top = {"latest.json", "releases", *PUBLISHER_DOTFILES}
     broadcast = [t for t in tops if t not in allowed_top and not t.startswith(".")]
-    rep.check(not broadcast, "feed root: no top-level name outside latest.json and releases/%s" % ("" if not broadcast else
-              " (FOUND %s: broadcast folders have no release manifest, so this tool refuses them; check them with tools/rehearsal_check.py full, whose list is the plan's)" % broadcast))
+    served = []
+    if broadcast and store:
+        served = check_broadcast_tree(feed_root, store, position, rep)
+    else:
+        rep.check(not broadcast, "feed root: no top-level name outside latest.json and releases/%s" % ("" if not broadcast else
+                  " (FOUND %s: broadcast folders have no release manifest, so without --store this tool refuses them; the list that decides them is the plan's, tools/rehearsal_check.py full)" % broadcast))
     dots = sorted(r for r in entries if any(part.startswith(".") for part in r.split(os.sep)) and r not in PUBLISHER_DOTFILES)
     rep.check(not dots, "feed root: no dotfile or temporary leftover other than the publisher's own%s" % ("" if not dots else " (%d, e.g. %s)" % (len(dots), dots[:3])))
-    served = []
     ptr = None
     lj = os.path.join(feed_root, "latest.json")
     try:
@@ -169,20 +212,20 @@ def check_feed(feed_root, rep):
                     wrong.append(name)
         rep.check(not wrong, "release %s: every listed file has the size and SHA-256 the manifest states (%d)%s" % (n, len(listed), "" if not wrong else "; WRONG: %s" % wrong[:3]))
         served += [os.path.join("releases", n, r) for r in sorted(have)]
-    scan_secrets(feed_root, served, rep, "feed root")
+    scan_secrets(feed_root, sorted(set(served)), rep, "feed root")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="mode", required=True)
     s = sub.add_parser("site"); s.add_argument("--site-root", required=True); s.add_argument("--reference", required=True)
-    f = sub.add_parser("feed"); f.add_argument("--feed-root", required=True)
+    f = sub.add_parser("feed"); f.add_argument("--feed-root", required=True); f.add_argument("--store"); f.add_argument("--position", type=float)
     a = ap.parse_args(argv)
     rep = Report()
     if a.mode == "site":
         check_site(os.path.realpath(a.site_root), os.path.realpath(a.reference), rep)
     else:
-        check_feed(os.path.realpath(a.feed_root), rep)
+        check_feed(os.path.realpath(a.feed_root), rep, os.path.realpath(a.store) if a.store else None, a.position)
     print("\n".join(rep.lines))
     print("RESULT: %s (%d failed)" % ("PASSED" if not rep.failed else "FAILED", rep.failed))
     return 0 if not rep.failed else 1

@@ -6,15 +6,19 @@ reload or local check puts the old configuration back byte for byte and leaves t
 new site answers; the rollback copy is private and checksummed; the rollback restores the old block and services, and its dry run changes nothing; a second
 cutover is refused. What this cannot prove: that the real Caddy accepts the generated block (that is the first thing the script's validate step does on the server).
 """
+import hashlib
 import json
 import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for _p in ("src", "tools", "tests"):
+    sys.path.insert(0, os.path.join(ROOT, _p))
 DEPLOY = os.path.join(ROOT, "deploy", "website")
 HOSTS = "diamondfootballleague.com, www.diamondfootballleague.com, 143-198-130-68.sslip.io"
 OLD_BLOCK = """diamondfootballleague.com, www.diamondfootballleague.com, 143-198-130-68.sslip.io {
@@ -204,6 +208,52 @@ class Cutover(unittest.TestCase):
             self.assertFalse([c for c in self.calls() if "disable" in c or "reload" in c])
             os.remove(path)
         r = self.cutover(); self.assertEqual(r.returncode, 0, "the control: with the extras removed the cutover goes through\n" + r.stdout + r.stderr)
+
+    def populated_broadcast_feed(self, at=1300):
+        """Replace the scratch feed with a tree published by the real broadcast daemon (virtual time), and return the run's private store (a folder that is NOT served)."""
+        from dflsite import broadcast as B
+        from test_season import Rig, run as brun, T0
+        import hashlib
+        B.FSYNC = False
+        self.addCleanup(setattr, B, "FSYNC", True)
+        rig = Rig(os.path.join(self.d, "league"))
+        for n in (1, 2, 3):
+            rel = "e%05d-%010d" % (n, n)
+            mp = os.path.join(rig.store, "feed", "releases", rel, "manifest.json")
+            B.put(mp, {"format": "dfl-public-feed", "format_version": 1, "release": rel, "files": {}})
+            B.put(os.path.join(rig.store, "feed", "pointers", "e%05d.json" % n), {"format": "dfl-public-feed", "format_version": 1, "release": rel, "manifest_sha256": hashlib.sha256(open(mp, "rb").read()).hexdigest()})
+        bc = rig.daemon(); bc.clock.start(T0, 0.0, B.LEASE_S, ready_until=0.0)
+        brun(bc, T0, T0 + at); bc.clock.pause(T0 + at)
+        shutil.rmtree(os.path.join(self.base, "feed")); shutil.copytree(rig.public, os.path.join(self.base, "feed"))
+        for sub in ("src", "tools"):                                         # a deployed repo holds all of its code; the scratch one only the files the other tests need
+            shutil.copytree(os.path.join(ROOT, sub), os.path.join(self.base, "repo", sub), dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
+        return rig.store
+
+    def tree_digest(self, root):
+        h = hashlib.sha256()
+        for dp, dns, fns in sorted(os.walk(root)):
+            dns.sort()
+            for f in sorted(fns):
+                p = os.path.join(dp, f); h.update(os.path.relpath(p, root).encode()); h.update(open(p, "rb").read())
+        return h.hexdigest()
+
+    def test_a_valid_populated_broadcast_tree_is_accepted_and_an_unexpected_ordinary_file_in_it_is_refused_with_nothing_changed(self):
+        """ChatGPT 110922Z: the ACTUAL installer accepts a populated broadcast tree (checked against the plan, read only) and rejects an unexpected ordinary file BEFORE serving it."""
+        store = self.populated_broadcast_feed()
+        feed = os.path.join(self.base, "feed")
+        r = self.cutover(STORE="")                                           # no store given: a populated broadcast tree is refused closed
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr); self.assertIn("without --store", r.stdout + r.stderr)
+        for rel in ("notes.json", "broadcast/notes.json", "playback/games/extra.json", "broadcast/replays/readme.txt"):
+            write(os.path.join(feed, rel), "{}")
+            before_feed, before_site, before_conf = self.tree_digest(feed), self.tree_digest(os.path.join(self.base, "site")), read(self.caddyfile)
+            r = self.cutover(STORE=store)
+            self.assertEqual(r.returncode, 8, rel + r.stdout + r.stderr); self.assertIn("the plan does not have", r.stdout + r.stderr)
+            self.assertEqual((self.tree_digest(feed), self.tree_digest(os.path.join(self.base, "site")), read(self.caddyfile)), (before_feed, before_site, before_conf), "a refused cutover changed the live tree")
+            self.assertFalse(os.path.exists(self.snaps)); self.assertFalse(os.path.exists(os.path.join(self.conf_d, "dflv2-production.caddy")))
+            os.remove(os.path.join(feed, rel))
+        r = self.cutover(STORE=store)
+        self.assertEqual(r.returncode, 0, "the control: the valid populated tree is accepted\n" + r.stdout + r.stderr)
+        self.assertIn("served-tree allow-list: site and feed pass", r.stdout)
 
     def test_a_main_caddyfile_without_the_old_block_is_refused_untouched(self):
         write(self.caddyfile, "{\n\temail ops@example.com\n}\nimport %s/*.caddy\n" % self.conf_d)

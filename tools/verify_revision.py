@@ -6,7 +6,7 @@
 It fetches that commit afresh (nothing it is told about the installed files is trusted) and compares, byte for byte by git's own blob hashes:
   * every file of the installed code ($BASE/repo) with the commit's file, including the executable bit; missing, changed and unexpected files are listed;
   * the installed site ($BASE/site/current) with the commit's site/ directory;
-  * the Caddy block with the commit's template rendered for the host;
+  * the Caddy block with the commit's template rendered for the host (the hardened public block, rendered by the commit's own renderer, for commits whose installer uses it);
   * $BASE/DEPLOYED_REVISION.json with the commit.
 Prints PASS/FAIL lines; exits 0 only if everything matches. Needs only git and Python 3.9+. Changes nothing.
 """
@@ -70,6 +70,7 @@ def main(argv=None):
     ap.add_argument("--repo-url", default="https://github.com/Vajilia/DFLv2.git")
     ap.add_argument("--host", default="preview.diamondfootballleague.com")
     ap.add_argument("--snippet", default="/etc/caddy/conf.d/dflv2-preview.caddy")
+    ap.add_argument("--tls-mode", default="acme-name", help="how the block was rendered at install time (acme-name by default; `files` only in local rehearsals)")
     ap.add_argument("--no-caddy", action="store_true")
     a = ap.parse_args(argv)
     if not re.fullmatch(r"[0-9a-f]{40}", a.commit):
@@ -130,8 +131,23 @@ def main(argv=None):
                 from record_site_revision import tree_sha256
                 line(tree_sha256(site) == srec["site_tree_sha256"], "the served files match the tree hash in the site revision record")
         if not a.no_caddy:
-            tpl = git("show", f"{a.commit}:deploy/website/Caddyfile.template", cwd=work).decode()
-            want = tpl.replace("__HOST__", a.host)
+            installer = git("show", f"{a.commit}:deploy/website/install_staging.sh", cwd=work).decode()
+            if "render_public_caddy.py" in installer:
+                # the installer at this commit renders the HARDENED public block with the commit's own renderer: render it the same way (from the commit's files, not from the installed copy)
+                import tempfile
+                with tempfile.TemporaryDirectory(prefix="verify-render-") as rd:
+                    for rel in ("deploy/public/Caddyfile.public.template", "tools/render_public_caddy.py", "tools/render_rehearsal_caddy.py"):
+                        dst = os.path.join(rd, *rel.split("/")); os.makedirs(os.path.dirname(dst), exist_ok=True)
+                        with open(dst, "wb") as f:
+                            f.write(git("show", f"{a.commit}:{rel}", cwd=work))
+                    r = subprocess.run([sys.executable, "-I", os.path.join(rd, "tools", "render_public_caddy.py"), "render", "--host", a.host, "--tls", a.tls_mode,
+                                        "--feed-root", os.path.join(a.base, "feed"), "--site-root", os.path.join(a.base, "site", "current")], capture_output=True, text=True)
+                    want = r.stdout
+                    if r.returncode:
+                        line(False, "the commit's renderer could render the block for the host", r.stderr.strip()[-200:])
+            else:
+                tpl = git("show", f"{a.commit}:deploy/website/Caddyfile.template", cwd=work).decode()
+                want = tpl.replace("__HOST__", a.host)
             try:
                 have = open(a.snippet).read()
                 line(have == want, "the Caddy block is the commit's template rendered for the host", a.snippet if have == want else "differs from the rendered template")

@@ -13,6 +13,7 @@
 # Environment (defaults in brackets): BASE [/srv/dflv2] CADDY_DIR [/etc/caddy] CONF_D [$CADDY_DIR/conf.d] SNAP_ROOT [/root/dfl-rollback]
 #   HOSTS ["diamondfootballleague.com, www.diamondfootballleague.com, 143-198-130-68.sslip.io"]  OLD_UNITS ["dfl-live dfl-control dfl-chronicle"]
 #   OLD_DIRS ["/opt/dfl /etc/dfl"] (archived privately)  SKIP_LOCAL_CHECK=1 (tests only)
+#   STORE [unset]  the private store of the run that publishes into $BASE/feed (read only): needed when the feed holds a populated broadcast tree, which is then checked against the plan
 set -eu
 BASE="${BASE:-/srv/dflv2}"
 CADDY_DIR="${CADDY_DIR:-/etc/caddy}"
@@ -46,11 +47,12 @@ python3 -I -c "import json,sys; p=json.load(open(sys.argv[1])); assert p['format
 say "preconditions hold; deployed revision: $(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['commit'])" "$BASE/DEPLOYED_REVISION.json"); feed release: $(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['release'])" "$BASE/feed/latest.json")"
 
 # the allow-list of what will be served (tools/served_tree_check.py), before anything is snapshotted or changed: the site must be exactly the reviewed site/, the feed only what its
-# release manifests list. The Caddy rules hide private NAMES; they cannot know that a file with an ordinary public name was never reviewed.
+# release manifests list; with STORE=<the run's private store> a populated broadcast tree is checked against the plan's file list (read only), without it such a tree is refused.
+# The Caddy rules hide private NAMES; they cannot know that a file with an ordinary public name was never reviewed.
 CHECK="$BASE/repo/tools/served_tree_check.py"
 [ -f "$CHECK" ] || die 2 "no $CHECK under $BASE/repo"
 python3 -I "$CHECK" site --site-root "$BASE/site/current" --reference "$BASE/repo/site" || die 8 "the installed site is not exactly the reviewed site: nothing was changed"
-python3 -I "$CHECK" feed --feed-root "$BASE/feed" || die 8 "the feed folder holds something its release manifests do not list: nothing was changed"
+python3 -I "$CHECK" feed --feed-root "$BASE/feed" ${STORE:+--store "$STORE"} || die 8 "the feed folder holds something its release manifests do not list: nothing was changed"
 say "served-tree allow-list: site and feed pass"
 
 # ---- 2. the rollback copy (private; the old application's configuration may hold credentials, so it is never printed)

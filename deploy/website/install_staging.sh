@@ -86,7 +86,7 @@ CHECK="$BASE/repo/tools/served_tree_check.py"
 [ -f "$CHECK" ] || die 2 "no $CHECK: deploy the site first (deploy_pinned.sh)"
 python3 -I "$CHECK" site --site-root "$BASE/site/current" --reference "$BASE/repo/site" >"$BASE/.served_tree_site.txt" 2>&1 || { cat "$BASE/.served_tree_site.txt" >&2; die 5 "the installed site is not exactly the reviewed site (nothing about Caddy was changed)"; }
 if [ -n "$(ls -A "$BASE/feed" 2>/dev/null | grep -v '^\.' || true)" ]; then
-  python3 -I "$CHECK" feed --feed-root "$BASE/feed" >"$BASE/.served_tree_feed.txt" 2>&1 || { cat "$BASE/.served_tree_feed.txt" >&2; die 5 "the feed folder holds something its release manifests do not list (nothing about Caddy was changed)"; }
+  python3 -I "$CHECK" feed --feed-root "$BASE/feed" ${STORE:+--store "$STORE"} >"$BASE/.served_tree_feed.txt" 2>&1 || { cat "$BASE/.served_tree_feed.txt" >&2; die 5 "the feed folder holds something its release manifests do not list (nothing about Caddy was changed)"; }
   say "served-tree allow-list: site and feed pass"
 else
   say "served-tree allow-list: site passes; the feed folder is empty, so there is nothing to serve from it yet"
