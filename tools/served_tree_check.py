@@ -16,7 +16,7 @@
         (--position S, else the store clock, else 0) plus --tolerance (default 0: STRICT, so run it with the daemon stopped or paused; the monitor's own 6 s margin is for a live tick) allows.
         Four independent layers, each reported on its own line: (1) plan names: a file the plan does not have; (2) eligibility: a file the position does not yet allow; (3) required files:
         a file the position requires that is absent; (4) content: the tree the daemon's own placement code (broadcast.reconcile) builds from the store at that position, in a scratch folder, must match
-        byte for byte (JSON files by value), so altered content under an allowed name fails. Files from earlier seasons are name-checked only (their source is not in this store). Temporary `.tmp-`
+        byte for byte (JSON files by value), so altered content under an allowed name fails. Files the reference cannot make (earlier seasons') are refused by layer 7. Temporary `.tmp-`
         names fail (the publisher is, or was, in flight). Further layers: (5) reference completeness: every file the placement code makes at the position (in all sampled positions) must be present; (6) status.json is
         validated against the public schema (dfl-feed-status 1, exact keys, plain words and times only, no path or message) and the state the plan gives (release and event counts from the pointers,
         runner paused when the store clock is paused), never name-only; broadcast/clock.json must equal the store clock; (7) no file may be left to a name check: a file the reference cannot make (a
