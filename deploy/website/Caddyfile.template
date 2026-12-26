@@ -1,3 +1,6 @@
+# DEPRECATED 2026-12-26: no longer installed by install_staging.sh or cutover_production.sh (they render deploy/public/Caddyfile.public.template with tools/render_public_caddy.py).
+# Kept ONLY as a failing control: tests/test_public_caddy.py runs the anonymous rule checker against it and requires the failures it had (it serves a private-named file placed in the feed
+# folder and has no private-name 404 rules or broadcast cache table). Do not use it for a site.
 # The DFLv2 viewer: a static site plus a static feed. Nothing here runs the league; Caddy only serves files.
 # __HOST__ is filled in on the server (never committed): install_staging.sh renders this file for preview.diamondfootballleague.com into
 # /etc/caddy/conf.d/dflv2-preview.caddy. HTTPS is Caddy's automatic certificate (it needs the host's DNS to point at this server

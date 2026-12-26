@@ -16,8 +16,8 @@ def read(p):
 
 
 class SiteCSP(unittest.TestCase):
-    def test_the_policy_in_both_templates_is_the_strict_one(self):
-        for t in ("deploy/website/Caddyfile.template", "deploy/rehearsal/Caddyfile.rehearsal.template"):
+    def test_the_policy_in_every_template_is_the_strict_one(self):
+        for t in ("deploy/website/Caddyfile.template", "deploy/rehearsal/Caddyfile.rehearsal.template", "deploy/public/Caddyfile.public.template"):
             self.assertIn("style-src 'self'", read(os.path.join(ROOT, t)))
             self.assertNotIn("unsafe-inline", read(os.path.join(ROOT, t)))
 

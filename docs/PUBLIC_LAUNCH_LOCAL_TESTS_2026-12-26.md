@@ -42,10 +42,26 @@ Rollback rehearsal (scratch tree, old site = static pages plus a credentialed `/
 * The stand-ins are `systemctl` (a recorder plus a real Caddy reload) and the old application.
 
 ## Remaining launch blockers, in priority order
-1. **Make the cutover and preview use the hardened public template** (and re-run `tests/test_public_caddy.py` plus `tests/test_rollback_real_caddy.py` against that wiring, including multiple production hostnames and the real roots layout). Not done.
+1. ~~Make the cutover and preview use the hardened public template~~ Done offline in the update below (revision recorded in the handoff note); the REAL host still has not been touched.
 2. **Read-only inventory, backup and a restore rehearsal of the REAL old website host** (units, Caddyfile, certificate store, other services, web root). Needs the owner's go-ahead; until then the rollback is proved only against a stand-in.
 3. **Hosted validation (rehearsal 3) and the outside probe and alerting**: held; nothing has watched the previous rehearsal from outside, and no alert exists.
 4. **Publication evidence**: exactly-once release publication is unproven (no attempt log), the boundary-file release time is unresolved, and the forced-overrun case was never run.
 5. **Browser and mobile checks** listed above, plus a licence and name inventory of `site/assets` and of club/player names (docs/PUBLIC_VIEWING_AND_CUTOVER_PLAN_2026-12-22.md section 6).
 6. **Owner decisions**: indexing, access logs and privacy notice, public wording for a paused broadcast, and public cutover itself.
 7. **Access review**: three login sessions remain unattributed; account security review pending with the owner; hosted work stays on hold until it is resolved.
+
+
+## Update: hardened template wired into the installers, allow-list check added (offline, same day)
+Instruction: ChatGPT 104302Z. Nothing hosted was touched; every check ran against scratch trees and a local Caddy v2.11.9.
+
+**Wiring.** `cutover_production.sh` and `install_staging.sh` now render `deploy/public/Caddyfile.public.template` with `tools/render_public_caddy.py` (comma-separated hostnames supported; `TLS_MODE` is `acme-name` by default, `files` only for local rehearsals). The older `deploy/website/Caddyfile.template` is marked DEPRECATED and kept only as a failing control (`OlderTemplateIsAFailingControl` in `tests/test_public_caddy.py`: same anonymous rules, 55 checked, 3 FAIL, naming `/feed/plan.json` served with 200).
+
+**Installed configuration, every hostname.** `tests/test_rollback_real_caddy.py` runs the SHIPPED scripts against a real Caddy with the real viewer and the frozen feed, hosts `localhost:PORT` and `127.0.0.1:PORT`. After the cutover, for each hostname: 55 anonymous rules (root page, cache table, no listing, private names 404, writes 405), the 290-path encoded traversal probe, and a private canary in a store folder beside the feed: 0 failed. Rollback again restores the Caddyfile byte for byte; old pages and `/api` identical.
+
+**Unexpected files under ordinary public names.** New `tools/served_tree_check.py` (tests: `tests/test_served_tree_check.py`, 18 tests). `site` mode: the installed site must be exactly the reviewed `site/` (same file set, same bytes, no symlink, no hard link, no extra directory). `feed` mode: only `latest.json` and `releases/<name>/` with exactly the files each manifest lists at the stated size and SHA-256; temporary leftovers, dotfiles other than the publisher's two own, symlinks, hard links and a pointer that does not match its manifest fail. Both scan every served file for credential-looking text. Broadcast folders (`broadcast/`, `playback/`, `stats/`, `status.json`) have no release manifest, so the feed mode FAILS CLOSED on them and points to `tools/rehearsal_check.py full`, whose list is the plan's; this tool does not guess at them. Both installers run it before Caddy is touched (cutover: exit 8 before any snapshot; staging: exit 5). A real-Caddy test shows the hardened block serves `notes.json` and a release `readme.txt` with 200, so the check is not redundant.
+
+**Defect found by the check and fixed.** `install_site.sh` run twice within one second moved the second copy INSIDE the first release (`mv X.partial X` onto an existing directory), so the live site held a nested copy; one `test_site_deploy` run failed on it intermittently. Each install now gets its own name (`<stamp>`, `<stamp>-2`, ...). Regression test with a fixed clock.
+
+**Test-file changes (not relaxations).** The installer stand-in tests now give the scratch deployment a real reviewed site, an installed copy and the frozen feed, because the new precondition needs a real release; the expected feed release in `test_site_cutover` is the fixture's. No rule, threshold or acceptance criterion was weakened.
+
+**Two full-suite failures, reproduced.** `tests.test_alert_release_config`: `Rendering.test_the_candidates_own_unit_files_are_not_touched_by_the_package` and `Classification.test_a_package_change_does_not_turn_the_pin_gate_red` fail identically at 992ccef and at its parent 1750d64, in separate worktrees and the same environment. Cause: both compare the checkout to the pinned Candidate 5 (`tools/vtest/PIN`, 512dd1e), and `src/` and `deploy/supervisor/` on this branch differ from it (28 files, +3874 -41, the same at both revisions) because of the same-run-recovery development. They are red on the branch itself, not caused by the public-viewing work. Not edited; whether the gate should compare to the pin or to the branch is for ChatGPT.

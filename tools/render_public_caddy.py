@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render and lint the PROPOSED public-viewing Caddy block (deploy/public/Caddyfile.public.template). Standard library only; run with `python3 -I`.
 
-    render_public_caddy.py render --host H --tls MODE --feed-root DIR --site-root DIR [--tls-cert F --tls-key F]
+    render_public_caddy.py render --host H[,H2,...] --tls MODE --feed-root DIR --site-root DIR [--tls-cert F --tls-key F]
 
 Nothing here deploys anything. There is no sign-in layer in this block, so the lint is stricter than the private rehearsal's: the served roots must not sit in or contain a private folder,
 there must be no proxy, no log directive, no owner route and no handler other than the two file servers, and the explicit 404 and 405 rules must be present and in front of them."""
@@ -45,7 +45,10 @@ def lint(text):
 
 
 def render(host, mode, feed_root, site_root, cert=None, key=None, template=TEMPLATE):
-    addr = R.check_host(host, mode)
+    names = [h.strip() for h in str(host).split(",")]
+    if not names or any(not n for n in names) or len(set(names)) != len(names):
+        raise Refused("the host list must be one or more different, non-empty names separated by commas")
+    addr = ", ".join(R.check_host(n, mode) for n in names)
     feed_root, site_root = R._path(feed_root, "the feed root"), R._path(site_root, "the site root")
     for r in (feed_root, site_root):
         if PRIVATE_ROOT_RE.search(r):

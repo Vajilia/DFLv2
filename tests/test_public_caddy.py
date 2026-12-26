@@ -316,5 +316,49 @@ class PublicCaddy(unittest.TestCase):
             self.srv.start()
 
 
+@unittest.skipUnless(CADDY and OPENSSL, "SKIPPED: no Caddy binary (DFL_CADDY or PATH) or no openssl: a skip is NOT a pass")
+class OlderTemplateIsAFailingControl(unittest.TestCase):
+    """deploy/website/Caddyfile.template (no longer installed by any script) run through the SAME anonymous rules: it must keep failing them, so that the rules are known to detect what the hardened block prevents.
+    Its roots are rewritten to a scratch tree and a test certificate is added; nothing else is changed."""
+    def test_it_serves_a_private_named_file_inside_the_feed_folder_and_fails_the_rules(self):
+        d = tempfile.mkdtemp(prefix="dfl-oldtpl-")
+        try:
+            base = os.path.join(d, "srv", "dflv2")
+            for sub in ("feed/releases/e00001", "feed/broadcast", "private/store", "site/current"):
+                os.makedirs(os.path.join(base, sub))
+            shutil.copytree(ROOT / "site", os.path.join(base, "site", "current"), dirs_exist_ok=True)
+            canary = os.path.join(base, "private", "store", "CANARY.txt")
+            Path(canary).write_text("DFL-OLDTPL-CANARY-" + hashlib.sha256(d.encode()).hexdigest()[:16] + "\n")
+            Path(base, "feed", "plan.json").write_text('{"format": "dfl-plan"}')            # a private-named file that ended up INSIDE the served feed folder
+            Path(base, "feed", "releases", "e00001", "manifest.json").write_text("{}")
+            cert, key = S.make_cert(d)
+            port = free_port()
+            tpl = (ROOT / "deploy" / "website" / "Caddyfile.template").read_text()
+            tpl = tpl.replace("/srv/dflv2/site/current", base + "/site/current").replace("/srv/dflv2", base).replace("__HOST__", "localhost:%d" % port)
+            tpl = tpl.replace("\tencode gzip", "\ttls %s %s\n\tencode gzip" % (cert, key), 1)
+            cf = os.path.join(d, "Caddyfile")
+            Path(cf).write_text("{\n\tadmin off\n\thttps_port %d\n\thttp_port %d\n\tskip_install_trust\n\tauto_https disable_redirects\n}\n\n%s" % (port, free_port(), tpl))
+            home = os.path.join(d, "h"); os.makedirs(home)
+            env = dict(os.environ, HOME=home, XDG_DATA_HOME=os.path.join(d, "x"), XDG_CONFIG_HOME=os.path.join(d, "c"))
+            srv = Server(CADDY, env, cf, port)
+            srv.start()
+            try:
+                url = "https://localhost:%d" % port
+                st, h, body = G.fetch(url, "/feed/plan.json", "GET", cert, None)
+                self.assertEqual(st, 200, "the older template no longer serves the misplaced private-named file: re-check whether this control is still needed")
+                old = dict(RC.CLIENT); RC.CLIENT.update(cafile=cert, basic=None)
+                try:
+                    res = RC.http_rules(url, None, 20, True, canary)
+                finally:
+                    RC.CLIENT.update(old)
+                failed = [w for ok, w in res if not ok]
+                self.assertTrue(any("plan.json" in w for w in failed), "the rule checker did not flag the served plan.json: %s" % failed)
+                print("[public caddy] older template (control): %d rules, %d failed: %s" % (len(res), len(failed), "; ".join(w[:70] for w in failed)), file=sys.stderr)
+            finally:
+                srv.stop()
+        finally:
+            shutil.rmtree(d, True)
+
+
 if __name__ == "__main__":
     unittest.main()

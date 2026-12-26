@@ -1,17 +1,18 @@
 """A rehearsal of the website cutover and its ROLLBACK on a disposable local copy, with a REAL Caddy (real `validate`, real `reload` through its admin API, real requests), the real
 deploy/website/cutover_production.sh and rollback_cutover.sh, and tools/verify_deployment.py with a saved baseline. SKIPPED when no Caddy binary is found: a skip is not a pass.
 
-What is real: Caddy 2 (adapt/validate/reload/serve), the two shell scripts, verify_deployment's baseline, the HARDENED public block (deploy/public/Caddyfile.public.template) as the new site.
+What is real: Caddy 2 (adapt/validate/reload/serve), the two shell scripts as shipped (they now render the HARDENED public block with tools/render_public_caddy.py, so the INSTALLED configuration is what is
+tested, for every hostname given), verify_deployment's baseline. Local TLS uses an explicit test certificate, trusted explicitly (SSL_CERT_FILE); nothing is bypassed.
 What is a stand-in (and therefore NOT proved): systemctl (a recorder that also performs the real Caddy reload), the old application (a tiny HTTP backend), the old site's real content, the real
 server's certificates (plain HTTP on localhost here), DNS and cached DNS (nothing here changes DNS: the same-host plan in docs/PUBLIC_VIEWING_AND_CUTOVER_PLAN_2026-12-22.md has no DNS change).
-The shipped deploy/website/Caddyfile.template is NOT used: it is the older preview template without the private-name rules (see docs/PUBLIC_LAUNCH_LOCAL_TESTS_2026-12-26.md); this rehearsal
-installs the hardened public block as the scratch repo's template, which is what the cutover script would have to be given."""
+The older deploy/website/Caddyfile.template is no longer used by either script (it is kept as a failing control in tests/test_public_caddy.py)."""
 import hashlib
 import http.server
 import json
 import os
 import shutil
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,11 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+import rehearsal_check as RC
+import rehearsal_tls_standin as S
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy" / "website"
@@ -42,8 +48,9 @@ def write(path, text, mode=None):
 
 def get(url, method="GET"):
     req = urllib.request.Request(url, method=method)
+    ctx = ssl.create_default_context(cafile=os.environ["SSL_CERT_FILE"])                   # explicit trust of this run's test certificate; never a bypass
     try:
-        with urllib.request.urlopen(req, timeout=10) as r:
+        with urllib.request.urlopen(req, timeout=10, context=ctx) as r:
             return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read()
@@ -56,7 +63,11 @@ class RollbackRehearsal(unittest.TestCase):
         self.env0 = dict(os.environ, HOME=os.path.join(d, "home"), XDG_DATA_HOME=os.path.join(d, "xdata"), XDG_CONFIG_HOME=os.path.join(d, "xcfg"))
         os.makedirs(self.env0["HOME"])
         self.port, self.admin, self.backend = free_port(), free_port(), free_port()
-        self.host = "http://localhost:%d" % self.port
+        self.cert, self.key = S.make_cert(d)
+        self.hosts = "localhost:%d, 127.0.0.1:%d" % (self.port, self.port)          # every supported hostname (the production set is three names; here two that the test certificate covers)
+        self.host = "https://localhost:%d" % self.port
+        os.environ["SSL_CERT_FILE"] = self.cert                                        # explicit trust of the test certificate for urllib and verify_deployment
+        self.env0["SSL_CERT_FILE"] = self.cert
         self.cd = os.path.join(d, "etc_caddy"); self.conf_d = os.path.join(self.cd, "conf.d")
         self.caddyfile = os.path.join(self.cd, "Caddyfile")
         self.base = os.path.join(d, "srv"); self.units = os.path.join(d, "units"); self.snaps = os.path.join(d, "rollback")
@@ -67,25 +78,22 @@ class RollbackRehearsal(unittest.TestCase):
         write(os.path.join(self.web_old, "index.html"), "<html><body>OLD SITE HOME</body></html>")
         write(os.path.join(self.web_old, "about.html"), "<html><body>OLD SITE ABOUT</body></html>")
         pw = subprocess.run([CADDY, "hash-password", "--plaintext", "throwaway-" + hashlib.sha256(d.encode()).hexdigest()[:8]], capture_output=True, text=True, env=self.env0).stdout.strip()
-        old_block = ("%s {\n\tencode gzip\n\thandle /api/* {\n\t\tbasic_auth {\n\t\t\tcontrol %s\n\t\t}\n\t\treverse_proxy 127.0.0.1:%d\n\t}\n\thandle {\n\t\troot * %s\n\t\tfile_server\n\t}\n}\n"
-                     % (self.host, pw, self.backend, self.web_old))
-        write(self.caddyfile, "{\n\tadmin localhost:%d\n\tauto_https off\n}\n\n%s\nimport %s/*.caddy\n" % (self.admin, old_block, self.conf_d))
+        old_block = (("%s {\n\ttls " + self.cert.replace("%", "%%") + " " + self.key.replace("%", "%%") + "\n\tencode gzip\n\thandle /api/* {\n\t\tbasic_auth {\n\t\t\tcontrol %s\n\t\t}\n\t\treverse_proxy 127.0.0.1:%d\n\t}\n\thandle {\n\t\troot * %s\n\t\tfile_server\n\t}\n}\n")
+                     % (self.hosts, pw, self.backend, self.web_old))
+        write(self.caddyfile, "{\n\tadmin localhost:%d\n\tskip_install_trust\n\thttps_port %d\n\thttp_port %d\n\tauto_https disable_redirects\n}\n\n%s\nimport %s/*.caddy\n" % (self.admin, self.port, free_port(), old_block, self.conf_d))
         write(os.path.join(self.conf_d, "dflv2-preview.caddy"), "http://localhost:%d {\n\trespond \"preview\" 200\n}\n" % free_port())
         self.original = Path(self.caddyfile).read_text()
         for u in UNITS:
             write(os.path.join(self.units, u + ".service"), "[Service]\nExecStart=/usr/bin/true %s\n" % u)
         write(os.path.join(d, "opt_dfl", "app.py"), "print('old app')\n"); write(os.path.join(d, "etc_dfl", "c.env"), "SECRET=never-printed\n", 0o600)
-        # ---- the NEW site: the hardened public block as the scratch repo's template (host left as __HOST__ for the script to fill), real roots in the scratch tree
-        tpl = (ROOT / "deploy" / "public" / "Caddyfile.public.template").read_text()
-        out = []
-        for ln in tpl.splitlines(True):
-            if not ln.lstrip().startswith("#"):
-                ln = ln.replace("__TLS__", "# tls: plain http in this rehearsal").replace("__FEED_ROOT__", self.base + "/feed").replace("__SITE_ROOT__", self.base + "/site/current")
-            out.append(ln)
-        write(os.path.join(self.base, "repo", "deploy", "website", "Caddyfile.template"), "".join(out))
+        # ---- the NEW site: the scratch repo holds the real renderer and the hardened template, exactly as a deployed package would
+        for rel in ("deploy/public/Caddyfile.public.template", "tools/render_public_caddy.py", "tools/render_rehearsal_caddy.py", "tools/served_tree_check.py"):
+            write(os.path.join(self.base, "repo", *rel.split("/")), (ROOT / rel).read_text())
         write(os.path.join(self.base, "DEPLOYED_REVISION.json"), json.dumps({"commit": "b" * 40}))
-        write(os.path.join(self.base, "site", "current", "index.html"), "<html><body>Development league NEW VIEWER</body></html>")
-        write(os.path.join(self.base, "feed", "latest.json"), json.dumps({"format": "dfl-public-feed", "release": "e00001-abc"}))
+        shutil.copytree(ROOT / "site", os.path.join(self.base, "site", "current"))               # the real viewer, as installed
+        shutil.copytree(ROOT / "site", os.path.join(self.base, "repo", "site"))                  # and as reviewed: tools/served_tree_check.py compares the two
+        write(os.path.join(self.base, "private", "store", "CANARY.txt"), "DFL-ROLLBACK-CANARY-" + hashlib.sha256(d.encode()).hexdigest()[:20] + "\n")
+        shutil.copytree(ROOT / "tests" / "fixtures" / "feed_v1", os.path.join(self.base, "feed"))   # the frozen real feed
         # a private file BESIDE the feed in the scratch tree: the new site must never serve it
         write(os.path.join(self.base, "private", "plan.json"), '{"format": "dfl-plan"}')
         # ---- stand-ins: systemctl records, flips unit state files, and does the REAL Caddy reload
@@ -120,6 +128,7 @@ class RollbackRehearsal(unittest.TestCase):
             raise AssertionError("the old site did not start: " + (self.proc.stderr.read() or "")[-800:])
 
     def tearDown(self):
+        os.environ.pop("SSL_CERT_FILE", None)
         self.proc.terminate()
         try:
             self.proc.wait(timeout=15)
@@ -130,7 +139,7 @@ class RollbackRehearsal(unittest.TestCase):
 
     def env(self, **extra):
         os.umask(0o022)
-        e = dict(self.env0, PATH=self.bin + os.pathsep + os.environ["PATH"], BASE=self.base, CADDY_DIR=self.cd, SNAP_ROOT=self.snaps, UNIT_DIR=self.units, HOSTS=self.host,
+        e = dict(self.env0, PATH=self.bin + os.pathsep + os.environ["PATH"], BASE=self.base, CADDY_DIR=self.cd, SNAP_ROOT=self.snaps, UNIT_DIR=self.units, HOSTS=self.hosts, TLS_MODE="files", TLS_CERT=self.cert, TLS_KEY=self.key,
                  OLD_DIRS="%s %s" % (os.path.join(self.d, "opt_dfl"), os.path.join(self.d, "etc_dfl")), WEB_ROOT=self.web_old, ALLOW_NON_ROOT="1", SKIP_LOCAL_CHECK="1")
         e.update(extra)
         return e
@@ -157,11 +166,32 @@ class RollbackRehearsal(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         time.sleep(1)
         s, h, b = get(self.host + "/")
-        self.assertEqual(s, 200); self.assertIn(b"NEW VIEWER", b); self.assertNotIn(b"OLD SITE", b)
+        self.assertEqual(s, 200); self.assertIn(b"<script", b); self.assertNotIn(b"OLD SITE", b)
         s, h, b = get(self.host + "/feed/latest.json"); self.assertEqual(s, 200); self.assertEqual(h.get("Cache-Control"), "no-store")
         for p in ("/private/plan.json", "/feed/plan.json", "/plan.json", "/api/x"):
             self.assertNotEqual(get(self.host + p)[0], 200, "after cutover " + p + " is served")
         self.assertEqual(get(self.host + "/", "POST")[0], 405)
+        # the INSTALLED configuration, for every hostname it was installed for: the same anonymous rules that proved the private rehearsal (root page, cache rules, no listing, no private content,
+        # no write), the encoded traversal paths and the private canary. latest.json is set aside for the one check that expects the daemon's files to be absent, then restored.
+        canary = os.path.join(self.base, "private", "store", "CANARY.txt")
+        ptr = Path(self.base, "feed", "latest.json"); kept = ptr.read_text(); old = dict(RC.CLIENT)
+        try:
+            for name in ("localhost", "127.0.0.1"):
+                base = "https://%s:%d" % (name, self.port)
+                RC.CLIENT.update(cafile=self.cert, basic=None)
+                ptr.unlink()
+                res = RC.http_rules(base, None, 20, True, canary)
+                ptr.write_text(kept)
+                bad = [w for ok, w in res if not ok]
+                self.assertEqual(bad, [], name + ": " + "\n".join(bad))
+                self.assertGreater(len(res), 40)
+                self.assertEqual(RC.traversal_probe(base, canary, True), [], name + ": private content reached")
+                self.assertEqual(get(base + "/", "PUT")[0], 405)
+                print("[rollback rehearsal] installed config, host %s: %d anonymous rules, 0 failed" % (name, len(res)), file=sys.stderr)
+        finally:
+            RC.CLIENT.update(old)
+            if not ptr.exists():
+                ptr.write_text(kept)
         for u in UNITS:
             self.assertTrue(os.path.exists(os.path.join(self.state, u + ".off")), u + " was not stopped after the new site answered")
         snaps = os.listdir(self.snaps); self.assertEqual(len(snaps), 1)
@@ -207,7 +237,7 @@ class RollbackRehearsal(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.state, u + ".off")))
         r = self.sh("rollback_cutover.sh", snap); self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         time.sleep(1)
-        bad = os.path.join(self.base, "repo", "deploy", "website", "Caddyfile.template")
+        bad = os.path.join(self.base, "repo", "deploy", "public", "Caddyfile.public.template")
         Path(bad).write_text(Path(bad).read_text().replace("encode gzip", "encode gzip\n\tnot_a_directive"))
         shutil.rmtree(self.snaps)
         r = self.sh("cutover_production.sh")

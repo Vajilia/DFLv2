@@ -33,13 +33,25 @@ FIRST_HOST="$(printf '%s' "$HOSTS" | cut -d, -f1 | tr -d ' ')"
 [ "$(id -u)" = 0 ] || [ "${ALLOW_NON_ROOT:-}" = 1 ] || die 2 "run as root"
 for c in caddy systemctl python3 sha256sum tar; do command -v "$c" >/dev/null 2>&1 || die 2 "missing command: $c"; done
 [ -f "$CADDYFILE" ] || die 2 "no Caddyfile at $CADDYFILE"
-TEMPLATE="$BASE/repo/deploy/website/Caddyfile.template"
-[ -f "$TEMPLATE" ] || die 2 "no Caddy template at $TEMPLATE: deploy the site first (deploy_pinned.sh)"
+# the site block is rendered by the HARDENED public renderer (deploy/public/Caddyfile.public.template: private-name 404s, 405 for writes, the cache table, no listing). The older
+# deploy/website/Caddyfile.template is no longer used here: tests/test_public_caddy.py keeps it as a failing control.
+TEMPLATE="$BASE/repo/deploy/public/Caddyfile.public.template"
+RENDER="$BASE/repo/tools/render_public_caddy.py"
+TLS_MODE="${TLS_MODE:-acme-name}"      # acme-name = Caddy's automatic certificate for each name; `files` (with TLS_CERT and TLS_KEY) is for local rehearsals only
+[ -f "$TEMPLATE" ] && [ -f "$RENDER" ] && [ -f "$BASE/repo/tools/render_rehearsal_caddy.py" ] || die 2 "no hardened public template or renderer under $BASE/repo: deploy the site first (deploy_pinned.sh)"
 [ -f "$BASE/DEPLOYED_REVISION.json" ] || die 2 "no recorded deployed revision"
 [ -e "$BASE/site/current/index.html" ] || die 2 "no installed site at $BASE/site/current"
 python3 -I -c "import json,sys; p=json.load(open(sys.argv[1])); assert p['format']=='dfl-public-feed' and p['release']" "$BASE/feed/latest.json" 2>/dev/null || die 2 "the feed pointer $BASE/feed/latest.json is missing or not a feed pointer"
 [ -f "$SNIPPET" ] && die 7 "$SNIPPET exists: the production hostnames were already cut over (use rollback_cutover.sh to undo)"
 say "preconditions hold; deployed revision: $(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['commit'])" "$BASE/DEPLOYED_REVISION.json"); feed release: $(python3 -I -c "import json,sys; print(json.load(open(sys.argv[1]))['release'])" "$BASE/feed/latest.json")"
+
+# the allow-list of what will be served (tools/served_tree_check.py), before anything is snapshotted or changed: the site must be exactly the reviewed site/, the feed only what its
+# release manifests list. The Caddy rules hide private NAMES; they cannot know that a file with an ordinary public name was never reviewed.
+CHECK="$BASE/repo/tools/served_tree_check.py"
+[ -f "$CHECK" ] || die 2 "no $CHECK under $BASE/repo"
+python3 -I "$CHECK" site --site-root "$BASE/site/current" --reference "$BASE/repo/site" || die 8 "the installed site is not exactly the reviewed site: nothing was changed"
+python3 -I "$CHECK" feed --feed-root "$BASE/feed" || die 8 "the feed folder holds something its release manifests do not list: nothing was changed"
+say "served-tree allow-list: site and feed pass"
 
 # ---- 2. the rollback copy (private; the old application's configuration may hold credentials, so it is never printed)
 SNAP="$(SNAP_ROOT="$SNAP_ROOT" CADDY_DIR="$CADDY_DIR" UNIT_DIR="$UNIT_DIR" sh "$HERE/snapshot_config.sh" | tail -n 1)"
@@ -60,7 +72,8 @@ say "rollback copy: $SNAP"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 cp -a "$CADDYFILE" "$CADDYFILE.dfl-cutover.$stamp.bak"
 mkdir -p "$CONF_D"
-sed "s|__HOST__|$HOSTS|g" "$TEMPLATE" > "$SNIPPET.new"
+python3 -I "$RENDER" render --host "$HOSTS" --tls "$TLS_MODE" --feed-root "$BASE/feed" --site-root "$BASE/site/current" ${TLS_CERT:+--tls-cert "$TLS_CERT"} ${TLS_KEY:+--tls-key "$TLS_KEY"} > "$SNIPPET.new" \
+  || { rm -f "$SNIPPET.new"; die 4 "the hardened public block could not be rendered for $HOSTS: nothing was changed"; }
 python3 -I - "$CADDYFILE" "$HOSTS" "$CONF_D" "$stamp" <<'PY' || { rm -f "$SNIPPET.new"; die 4 "could not find the old production block in $CADDYFILE: nothing was changed"; }
 import re, sys
 path, hosts, conf_d, stamp = sys.argv[1:5]

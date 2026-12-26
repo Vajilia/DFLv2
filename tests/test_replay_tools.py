@@ -370,15 +370,16 @@ class Tools(unittest.TestCase):
     def test_the_caddy_template_keeps_the_playback_rules(self):
         """The server renders its Caddy snippets from the template of whatever commit it was last fully deployed from (docs/COMBINED_RELEASE_PLAN.md, finding 5):
         a template that loses these rules would silently drop them from the next re-render."""
-        with open(os.path.join(ROOT, "deploy", "website", "Caddyfile.template")) as f:
+        with open(os.path.join(ROOT, "deploy", "public", "Caddyfile.public.template")) as f:      # the template the installers now render (the older one is a failing control only)
             t = f.read()
-        self.assertIn("@latest path /feed/latest.json /feed/status.json /feed/playback/index.json", t, "the replay index is never cached as a long-lived file")
-        i = t.index("@playgame {")
-        block = t[i:t.index("\n\t\t}", i)]
-        self.assertIn("path /feed/playback/games/*", block)
+        i = t.index("@pointers path")
+        self.assertIn("/playback/index.json", t[i:t.index("\n", i)], "the replay index is never cached as a long-lived file")
+        i = t.index("@published {")
+        block = t[i:t.index("\n\t\t\t\t}\n", i)]
+        self.assertIn("/playback/games/*", block)
         self.assertIn("file {", block, "the long-cache header applies only where the file exists (an error answer keeps no-cache)")
-        self.assertIn('header @playgame Cache-Control "public, max-age=31536000, immutable"', t)
-        self.assertEqual(t.count("/feed/playback/games/*"), 1)
+        self.assertIn('header @published Cache-Control "public, max-age=31536000, immutable"', t)
+        self.assertEqual(t.count("/playback/games/*"), 1)
 
 
 if __name__ == "__main__":

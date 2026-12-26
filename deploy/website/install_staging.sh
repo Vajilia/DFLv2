@@ -80,12 +80,29 @@ else
 fi
 chmod -R a+rX "$BASE/site" "$BASE/feed" "$BASE/repo-releases"
 
+# ---- 6b. allow-list of what the server may serve (tools/served_tree_check.py): the site must be exactly the reviewed site/, the feed only what its release manifests list. The Caddy
+#      rules hide private NAMES; they cannot know that a file with an ordinary public name was never reviewed. A failure stops here, before Caddy is touched.
+CHECK="$BASE/repo/tools/served_tree_check.py"
+[ -f "$CHECK" ] || die 2 "no $CHECK: deploy the site first (deploy_pinned.sh)"
+python3 -I "$CHECK" site --site-root "$BASE/site/current" --reference "$BASE/repo/site" >"$BASE/.served_tree_site.txt" 2>&1 || { cat "$BASE/.served_tree_site.txt" >&2; die 5 "the installed site is not exactly the reviewed site (nothing about Caddy was changed)"; }
+if [ -n "$(ls -A "$BASE/feed" 2>/dev/null | grep -v '^\.' || true)" ]; then
+  python3 -I "$CHECK" feed --feed-root "$BASE/feed" >"$BASE/.served_tree_feed.txt" 2>&1 || { cat "$BASE/.served_tree_feed.txt" >&2; die 5 "the feed folder holds something its release manifests do not list (nothing about Caddy was changed)"; }
+  say "served-tree allow-list: site and feed pass"
+else
+  say "served-tree allow-list: site passes; the feed folder is empty, so there is nothing to serve from it yet"
+fi
+rm -f "$BASE/.served_tree_site.txt" "$BASE/.served_tree_feed.txt"
+
 # ---- 7. Caddy: add one site block for the staging host in its own file; roll back at once if the configuration does not validate
 mkdir -p "$CONF_D"
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 cp -a "$CADDYFILE" "$CADDYFILE.dfl-staging.$stamp.bak"
 had_snippet=""; [ -f "$SNIPPET" ] && { cp -a "$SNIPPET" "$SNIPPET.$stamp.bak"; had_snippet=1; }
-sed "s/__HOST__/$HOST/g" "$BASE/repo/deploy/website/Caddyfile.template" > "$SNIPPET.new" && chmod 644 "$SNIPPET.new" && mv "$SNIPPET.new" "$SNIPPET"   # explicit mode: Caddy runs as another user, and a root shell with umask 077 once left this 0600 and the reload failed
+TLS_MODE="${TLS_MODE:-acme-name}"      # `files` (with TLS_CERT and TLS_KEY) is for local rehearsals only
+[ -f "$BASE/repo/tools/render_public_caddy.py" ] && [ -f "$BASE/repo/deploy/public/Caddyfile.public.template" ] || die 2 "this package has no hardened public template or renderer"
+python3 -I "$BASE/repo/tools/render_public_caddy.py" render --host "$HOST" --tls "$TLS_MODE" --feed-root "$BASE/feed" --site-root "$BASE/site/current" ${TLS_CERT:+--tls-cert "$TLS_CERT"} ${TLS_KEY:+--tls-key "$TLS_KEY"} > "$SNIPPET.new" \
+  || { rm -f "$SNIPPET.new"; die 5 "the hardened public block could not be rendered for $HOST; the Caddyfile was not changed."; }
+chmod 644 "$SNIPPET.new" && mv "$SNIPPET.new" "$SNIPPET"   # explicit mode: Caddy runs as another user, and a root shell with umask 077 once left this 0600 and the reload failed   # explicit mode: Caddy runs as another user, and a root shell with umask 077 once left this 0600 and the reload failed
 IMPORT="import $CONF_D/*.caddy"
 added=""
 if ! grep -Eq "^[[:space:]]*import[[:space:]]+(\./)?(conf\.d|$CONF_D)/\*" "$CADDYFILE"; then printf '\n# added by install_staging.sh (DFLv2 staging): drop-in site blocks\n%s\n' "$IMPORT" >> "$CADDYFILE"; added=1; fi

@@ -66,10 +66,13 @@ class Cutover(unittest.TestCase):
         self.opt = os.path.join(self.d, "opt_dfl")
         self.etc = os.path.join(self.d, "etc_dfl")
         # the deployed new site
-        write(os.path.join(self.base, "repo", "deploy", "website", "Caddyfile.template"), read(os.path.join(DEPLOY, "Caddyfile.template")))
+        for rel in ("deploy/public/Caddyfile.public.template", "tools/render_public_caddy.py", "tools/render_rehearsal_caddy.py", "tools/served_tree_check.py"):
+            write(os.path.join(self.base, "repo", *rel.split("/")), read(os.path.join(ROOT, *rel.split("/"))))
         write(os.path.join(self.base, "DEPLOYED_REVISION.json"), json.dumps({"commit": "a" * 40}))
-        write(os.path.join(self.base, "site", "current", "index.html"), "<html>Development league</html>")
-        write(os.path.join(self.base, "feed", "latest.json"), json.dumps({"format": "dfl-public-feed", "release": "e00012-0123456789"}))
+        # the real viewer, as reviewed (repo/site) and as installed (site/current), and the frozen real feed: the allow-list check that cutover_production.sh runs must pass on them
+        shutil.copytree(os.path.join(ROOT, "site"), os.path.join(self.base, "repo", "site"))
+        shutil.copytree(os.path.join(ROOT, "site"), os.path.join(self.base, "site", "current"))
+        shutil.copytree(os.path.join(ROOT, "tests", "fixtures", "feed_v1"), os.path.join(self.base, "feed"))
         # the old production set-up
         self.caddyfile = os.path.join(self.cd, "Caddyfile")
         write(self.caddyfile, "{\n\temail ops@example.com\n}\n\n" + OLD_BLOCK + "\nimport %s/*.caddy\n" % self.conf_d)
@@ -114,8 +117,9 @@ class Cutover(unittest.TestCase):
         self.assertEqual(main.count("import %s/*.caddy" % self.conf_d), 1)
         snippet = read(os.path.join(self.conf_d, "dflv2-production.caddy"))
         self.assertIn(HOSTS, snippet)
-        self.assertNotIn("__HOST__", snippet)
-        self.assertIn("/srv/dflv2", snippet)
+        self.assertNotIn("__HOST__", "\n".join(ln for ln in snippet.splitlines() if not ln.lstrip().startswith("#")), "an unfilled placeholder in a code line (comment lines of the hardened template name the placeholders)")
+        self.assertIn("root %s\n" % os.path.join(self.base, "feed"), snippet)
+        self.assertIn("root %s\n" % os.path.join(self.base, "site", "current"), snippet)
         self.assertNotIn("reverse_proxy", snippet)
         for f in (self.caddyfile, os.path.join(self.conf_d, "dflv2-production.caddy")):
             self.assertTrue(os.stat(f).st_mode & stat.S_IROTH, "Caddy runs as another user and must be able to read " + f)
@@ -129,7 +133,7 @@ class Cutover(unittest.TestCase):
             self.assertGreater(calls.index("systemctl disable --now " + u), rl[0], "the old services are stopped only after the new site is live")
         rec = json.loads(read(os.path.join(self.base, "PRODUCTION_CUTOVER.json")))
         self.assertEqual(rec["deployed_commit"], "a" * 40)
-        self.assertEqual(rec["feed_release_at_cutover"], "e00012-0123456789")
+        self.assertEqual(rec["feed_release_at_cutover"], "e00047-5c4dc7bc01")
 
     def test_the_rollback_copy_is_private_checksummed_and_holds_the_old_application_and_configuration(self):
         self.assertEqual(self.cutover().returncode, 0)
@@ -184,6 +188,22 @@ class Cutover(unittest.TestCase):
             self.assertEqual(read(self.caddyfile), self.original)
             self.assertFalse(os.path.exists(self.snaps))
             write(victim, keep)
+
+    def test_a_file_with_an_ordinary_public_name_in_the_site_or_the_feed_stops_the_cutover_before_anything_changes(self):
+        """ChatGPT 104302Z: unexpected files are rejected even under ordinary public filenames. The Caddy rules hide private names; only the allow-list can notice these."""
+        rel = json.loads(read(os.path.join(self.base, "feed", "latest.json")))["release"]
+        for path in (os.path.join(self.base, "site", "current", "notes.json"), os.path.join(self.base, "site", "current", "assets", "extra.js"),
+                     os.path.join(self.base, "feed", "readme.txt"), os.path.join(self.base, "feed", "releases", rel, "notes.json")):
+            write(path, "{}")
+            r = self.cutover()
+            self.assertEqual(r.returncode, 8, path + r.stdout + r.stderr)
+            self.assertIn("nothing was changed", r.stdout + r.stderr)
+            self.assertEqual(read(self.caddyfile), self.original)
+            self.assertFalse(os.path.exists(self.snaps), "a rollback copy was made before the allow-list passed")
+            self.assertFalse(os.path.exists(os.path.join(self.conf_d, "dflv2-production.caddy")))
+            self.assertFalse([c for c in self.calls() if "disable" in c or "reload" in c])
+            os.remove(path)
+        r = self.cutover(); self.assertEqual(r.returncode, 0, "the control: with the extras removed the cutover goes through\n" + r.stdout + r.stderr)
 
     def test_a_main_caddyfile_without_the_old_block_is_refused_untouched(self):
         write(self.caddyfile, "{\n\temail ops@example.com\n}\nimport %s/*.caddy\n" % self.conf_d)

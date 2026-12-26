@@ -151,12 +151,23 @@ class Install(unittest.TestCase):
     def calls(self):
         return read(self.log).splitlines() if os.path.exists(self.log) else []
 
+    def test_an_unreviewed_file_in_the_feed_or_site_folder_stops_the_install_before_caddy_is_touched(self):
+        """ChatGPT 104302Z: the install rejects an unexpected file even under an ordinary public filename (tools/served_tree_check.py); Caddy's configuration is left alone."""
+        os.makedirs(os.path.join(self.base, "feed"), exist_ok=True)
+        with open(os.path.join(self.base, "feed", "notes.json"), "w") as f:
+            f.write("{}")
+        r = self.run_install()
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+        self.assertIn("nothing about Caddy was changed", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.caddy_dir, "conf.d", "dflv2-preview.caddy")))
+        self.assertFalse([c for c in self.calls() if "reload" in c])
+
     def test_a_good_install_adds_one_block_and_one_import_and_nothing_else_to_caddy(self):
         r = self.run_install()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         snippet = read(os.path.join(self.caddy_dir, "conf.d", "dflv2-preview.caddy"))
         self.assertIn("preview.diamondfootballleague.com {", snippet)
-        self.assertNotIn("__HOST__", snippet)
+        self.assertNotIn("__HOST__", "\n".join(ln for ln in snippet.splitlines() if not ln.lstrip().startswith("#")), "an unfilled placeholder in a code line (comment lines of the hardened template name the placeholders)")
         self.assertNotIn("diamondfootballleague.com {\n\troot * /var/www", snippet)
         now = read(self.caddyfile)
         self.assertTrue(now.startswith(self.original), "the existing Caddyfile text must be untouched; only a line is appended")
