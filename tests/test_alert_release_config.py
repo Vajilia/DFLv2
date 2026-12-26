@@ -2,6 +2,7 @@
 hashed in a manifest, recorded with the effective systemd settings, and classified so that a change to any of them says which validation stages repeat.
 Written before alerts/release_config.py and the templates existed (owner, 2026-11-12: "Treat the drop-ins as part of the release configuration. Record exact revisions and effective systemd settings.")."""
 import json
+import os
 import re
 import shutil
 import sys
@@ -110,12 +111,81 @@ class Rendering(unittest.TestCase):
                     self.assertIsNotNone(section, '%s:%d directive before any section' % (path, n))
                     self.assertRegex(s, r'^[A-Za-z]+=.*$', '%s:%d' % (path, n))
 
-    def test_the_candidates_own_unit_files_are_not_touched_by_the_package(self):
-        """The package never edits deploy/supervisor/*: those stay byte-identical to the pin (a drop-in adds OnFailure= beside them)."""
+    PROTECTED = ['deploy/supervisor/', 'src/', 'tools/broadcast_run.py', 'tools/rehearsal_check.py']
+
+    @classmethod
+    def protected_paths_verdict(cls, root, pin):
+        """(ok, why). ok only when git ran successfully (return code 0) AND reported no difference between `pin` and HEAD in the protected paths. A missing repository, an invalid
+        pin or any other git failure is NOT ok: an empty stdout from a failed command must never read as 'unchanged'."""
         import subprocess
+        r = subprocess.run(['git', '-C', str(root), 'diff', '--stat', pin, 'HEAD', '--'] + cls.PROTECTED, capture_output=True, text=True)
+        if r.returncode != 0:
+            return False, 'git failed (exit %d): %s' % (r.returncode, r.stderr.strip()[:200])
+        if r.stdout.strip():
+            return False, 'the code under test differs from the pin'
+        return True, ''
+
+    def test_the_candidates_own_unit_files_are_not_touched_by_the_package(self):
+        """The package never edits deploy/supervisor/*: those stay byte-identical to the pin (a drop-in adds OnFailure= beside them). The git return code is asserted BEFORE stdout is read."""
         pin = C.read_pin(str(ROOT))
-        r = subprocess.run(['git', '-C', str(ROOT), 'diff', '--stat', pin, 'HEAD', '--', 'deploy/supervisor/', 'src/', 'tools/broadcast_run.py', 'tools/rehearsal_check.py'], capture_output=True, text=True)
-        self.assertEqual(r.stdout.strip(), '', 'the code under test differs from the pin')
+        ok, why = self.protected_paths_verdict(ROOT, pin)
+        self.assertTrue(ok, why)
+
+
+class ProtectedPathsVerdict(unittest.TestCase):
+    """ChatGPT 113432Z: the verdict is proved on a scratch repository for the four cases: clean delta, changed protected path, no repository, invalid pin."""
+    @classmethod
+    def setUpClass(cls):
+        import subprocess, tempfile
+        cls.tmp = tempfile.mkdtemp(prefix='dfl-pinverdict-')
+        cls.repo = os.path.join(cls.tmp, 'repo')
+        os.makedirs(cls.repo)
+
+        def git(*a):
+            return subprocess.run(['git', '-C', cls.repo, '-c', 'user.name=t', '-c', 'user.email=t@t'] + list(a), capture_output=True, text=True, check=True).stdout.strip()
+        for rel, body in (('src/a.py', 'a = 1\n'), ('deploy/supervisor/u.service', '[Unit]\n'), ('tools/broadcast_run.py', 'x = 1\n'), ('tools/rehearsal_check.py', 'y = 1\n'), ('docs/n.md', 'n\n')):
+            os.makedirs(os.path.dirname(os.path.join(cls.repo, rel)), exist_ok=True)
+            open(os.path.join(cls.repo, rel), 'w').write(body)
+        git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'pin')
+        cls.pin = git('rev-parse', 'HEAD')
+        open(os.path.join(cls.repo, 'docs', 'n.md'), 'w').write('package delta\n')
+        os.makedirs(os.path.join(cls.repo, 'release_config'))
+        open(os.path.join(cls.repo, 'release_config', 'alert.conf'), 'w').write('k=v\n')
+        git('add', '-A'); git('commit', '-q', '-m', 'clean package delta')
+        cls.clean = git('rev-parse', 'HEAD')
+        open(os.path.join(cls.repo, 'src', 'a.py'), 'w').write('a = 2\n')
+        git('add', '-A'); git('commit', '-q', '-m', 'touch a protected file')
+        cls.changed = git('rev-parse', 'HEAD')
+        cls.git = staticmethod(git)
+
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def at(self, rev):
+        self.git('checkout', '-q', rev)
+
+    def test_a_clean_package_delta_is_ok(self):
+        self.at(self.clean)
+        self.assertEqual(Rendering.protected_paths_verdict(self.repo, self.pin), (True, ''))
+
+    def test_a_changed_protected_path_is_not_ok(self):
+        self.at(self.changed)
+        ok, why = Rendering.protected_paths_verdict(self.repo, self.pin)
+        self.assertFalse(ok); self.assertIn('differs from the pin', why)
+
+    def test_a_missing_repository_is_not_ok(self):
+        d = os.path.join(self.tmp, 'norepo'); os.makedirs(d)
+        ok, why = Rendering.protected_paths_verdict(d, self.pin)
+        self.assertFalse(ok); self.assertIn('git failed', why)
+
+    def test_an_invalid_pin_is_not_ok(self):
+        self.at(self.clean)
+        for bad in ('0' * 40, 'not-a-commit', ''):
+            with self.subTest(pin=bad):
+                ok, why = Rendering.protected_paths_verdict(self.repo, bad)
+                self.assertFalse(ok); self.assertIn('git failed', why)
 
 
 class UnitCheckFiltering(unittest.TestCase):
