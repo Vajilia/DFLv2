@@ -134,7 +134,6 @@ def main(argv=None):
             installer = git("show", f"{a.commit}:deploy/website/install_staging.sh", cwd=work).decode()
             if "render_public_caddy.py" in installer:
                 # the installer at this commit renders the HARDENED public block with the commit's own renderer: render it the same way (from the commit's files, not from the installed copy)
-                import tempfile
                 with tempfile.TemporaryDirectory(prefix="verify-render-") as rd:
                     for rel in ("deploy/public/Caddyfile.public.template", "tools/render_public_caddy.py", "tools/render_rehearsal_caddy.py"):
                         dst = os.path.join(rd, *rel.split("/")); os.makedirs(os.path.dirname(dst), exist_ok=True)
