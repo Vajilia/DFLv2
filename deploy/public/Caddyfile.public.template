@@ -1,0 +1,62 @@
+# The PUBLIC viewing site (PROPOSED; offline-tested only, never deployed): anyone may GET the viewer and the daemon's public folder, nothing else is reachable.
+# Derived from deploy/rehearsal/Caddyfile.rehearsal.template with the sign-in layer removed; EVERYTHING else is the same on purpose, so the rules the private rehearsal proved
+# (explicit 404s for private names and dotfiles, 405 for every method but GET/HEAD/OPTIONS, no listing, the cache table of docs/BROADCAST_FRONTEND_CONTRACT.md, the strict CSP)
+# carry over. Placeholders are filled by tools/render_public_caddy.py:  __HOST__ the exact site address   __TLS__ the certificate block   __FEED_ROOT__ __SITE_ROOT__ the two served roots.
+# There is NO owner route, no proxy and no other handler: the owner control listens on 127.0.0.1 only and is never routed. No `log` directive: visitor addresses are not written by this block
+# (whether access logs are kept is an owner decision, docs/PUBLIC_VIEWING_AND_CUTOVER_PLAN_2026-12-22.md section 6.5). Indexing: `noindex` is kept until the owner decides otherwise.
+# Because there is no sign-in layer, the ONLY barrier for private content is that the roots never contain it plus the explicit 404 rules: tests/test_public_caddy.py proves both with a
+# real Caddy and a negative control (a deliberately wrong root MUST fail the same checks).
+# Cache: published immutable files are `public` (a shared cache may keep them); pointers and live manifests are never stored; everything else no-cache; 404 never cached for long.
+__HOST__ {
+	__TLS__
+	encode gzip
+	route {
+		@writes not method GET HEAD OPTIONS
+		respond @writes 405
+		header {
+			X-Robots-Tag "noindex, nofollow"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Cache-Control "no-cache"
+		}
+		# names starting with a dot, and anything with a `..` segment after decoding, are never served
+		@hidden path_regexp (^|/)\.[^/]
+		respond @hidden 404
+		# the private folders and file names are never served, wherever they are asked for
+		@private path_regexp (?i)(^/(private|monitor|owner_control|league|store|guard)(/|$))|((^|/)(CANARY[^/]*|PAUSE|daemon\.lock|clock_log\.jsonl|clock\.json_|plan\.json|builds\.json|guard_binding[^/]*|[^/]*\.(sqlite|db|token|env|pem|key))$)
+		respond @private 404
+		handle_path /feed/* {
+			route {
+				@pointers path /latest.json /status.json /playback/index.json /broadcast/clock.json /broadcast/schedule.json /broadcast/replays/index.json /broadcast/honors/index.json
+				@livemanifest path /broadcast/live/*/manifest.json
+				@published {
+					path /releases/* /playback/games/* /broadcast/live/*/head.json /broadcast/live/*/s*.json /broadcast/live/*/end.json /broadcast/replays/* /broadcast/honors/s*/*
+					file {
+						root __FEED_ROOT__
+					}
+				}
+				# order matters: later `header` lines replace earlier ones for a path they both match
+				header @published Cache-Control "public, max-age=31536000, immutable"
+				header @pointers Cache-Control "no-store"
+				header @livemanifest Cache-Control "no-store"
+				file_server {
+					root __FEED_ROOT__
+				}
+			}
+		}
+		handle {
+			file_server {
+				root __SITE_ROOT__
+			}
+		}
+	}
+	# a 404 is never cached for long, whatever header the matching rule had set. Only 404 is handled here; every other error takes Caddy's default response untouched.
+	handle_errors {
+		@notfound expression `{http.error.status_code} == 404`
+		handle @notfound {
+			header Cache-Control "no-cache"
+			respond "404 Not Found" 404
+		}
+	}
+}
