@@ -30,7 +30,18 @@
       "Bash(git push -u origin docs/*)",
       "Bash(git push origin docs/*)",
       "Bash(git push -u origin experiment/*)",
-      "Bash(git push origin experiment/*)"
+      "Bash(git push origin experiment/*)",
+      "Bash(git push origin lab)",
+      "Bash(git push -u origin lab)",
+      "Bash(git switch *)",
+      "Bash(git checkout main)",
+      "Bash(git checkout lab)",
+      "Bash(pytest *)",
+      "Bash(python3 -I -m pytest *)",
+      "Bash(mkdir *)",
+      "Bash(mv *)",
+      "Bash(cp *)",
+      "Bash(rm *)"
     ],
     "ask": [
       "Bash(bash deploy/*)",
@@ -40,12 +51,17 @@
       "Bash(git push origin main*)",
       "Bash(git push origin HEAD:main*)",
       "Bash(git push origin HEAD:refs/heads/main*)",
-      "Bash(rm -rf *)"
+      "Bash(rm -rf *)",
+      "Bash(rm -r *)",
+      "Bash(rm -fr *)",
+      "Bash(rm -Rf *)"
     ],
     "deny": [
       "Bash(git push --force *)",
       "Bash(git push -f *)",
-      "Bash(git push * --force*)"
+      "Bash(git push * --force*)",
+      "Bash(git push --force-with-lease*)",
+      "Bash(git push * --force-with-lease*)"
     ]
   }
 }
