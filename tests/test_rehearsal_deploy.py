@@ -3,6 +3,7 @@ Nothing here touches the machine: every path is under a temporary directory. The
 (docs/BROADCAST_REHEARSAL.md, 'Rehearsed here'); these tests cover the refusals and the failure paths, which must change nothing."""
 import os
 import stat
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -28,6 +29,16 @@ def stub(path, body):
     Path(path).write_text('#!/bin/sh\n' + body)
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
+
+
+def as_root(test, argv, env):
+    """The cases that switch ALLOW_NON_ROOT off test what the script does on a real host, which starts after its root guard. A non-root runner is stopped by that guard first ('STOPPED: run as root'),
+    so the script is run through passwordless sudo with the same environment; with neither root nor sudo the case is skipped, naming why (found 2026-12-30: CI failed both cases for this reason alone)."""
+    if os.geteuid() == 0:
+        return argv, env
+    if not shutil.which('sudo') or subprocess.run(['sudo', '-n', 'true'], capture_output=True).returncode:
+        test.skipTest('needs root or passwordless sudo: the script refuses a non-root user before the check under test')
+    return ['sudo', '-n', 'env'] + ['%s=%s' % kv for kv in env.items()] + argv, dict(os.environ)
 
 class Deploy(unittest.TestCase):
     def setUp(self):
@@ -68,7 +79,10 @@ class Deploy(unittest.TestCase):
         e = dict(os.environ, PATH=self.bin + os.pathsep + os.environ['PATH'], ALLOW_NON_ROOT='1', REH=self.reh, SRC_ROOT=self.src, CADDY_DIR=self.caddy_dir,
                  ROLLBACK_ROOT=self.roll, SYSTEMD_DIR=self.sysd, ETC_DIR=self.etc, MIN_FREE_GB='0', AUTH_FILE=self.auth, DFL_REHEARSAL_BASIC='viewer:dummy-test-password', SKIP_CADDY_RECEIPT='1')
         e.update(env)
-        return subprocess.run(['sh', str(DEPLOY / script), *args], capture_output=True, text=True, env=e)
+        argv = ['sh', str(DEPLOY / script), *args]
+        if e.get('ALLOW_NON_ROOT') != '1':
+            argv, e = as_root(self, argv, e)                                   # see access_phase: past the script's own root guard, or skipped with the reason
+        return subprocess.run(argv, capture_output=True, text=True, env=e)
 
     def calls(self):
         return open(self.log).read() if os.path.exists(self.log) else ''

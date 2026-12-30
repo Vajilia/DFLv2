@@ -24,6 +24,16 @@ def stub(path, body):
     os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
 
 
+
+def as_root(test, argv, env):
+    """The cases that switch ALLOW_NON_ROOT off test what the script does on a real host, which starts after its root guard. A non-root runner is stopped by that guard first ('STOPPED: run as root'),
+    so the script is run through passwordless sudo with the same environment; with neither root nor sudo the case is skipped, naming why (found 2026-12-30: CI failed both cases for this reason alone)."""
+    if os.geteuid() == 0:
+        return argv, env
+    if not shutil.which('sudo') or subprocess.run(['sudo', '-n', 'true'], capture_output=True).returncode:
+        test.skipTest('needs root or passwordless sudo: the script refuses a non-root user before the check under test')
+    return ['sudo', '-n', 'env'] + ['%s=%s' % kv for kv in env.items()] + argv, dict(os.environ)
+
 @unittest.skipUnless(shutil.which('openssl'), 'no openssl')
 class AccessPhase(unittest.TestCase):
     def setUp(self):
@@ -58,7 +68,10 @@ class AccessPhase(unittest.TestCase):
                  CADDY_DIR=os.path.join(self.d, 'caddy'), CADDYFILE=os.path.join(self.d, 'caddy', 'Caddyfile'), CHECK_URL=url, CAFILE=self.cert, HTTP_PORT='1', WAIT_S='0',
                  DFL_REHEARSAL_BASIC=basic)
         e.update(env)
-        return subprocess.run(['sh', os.path.join(self.lay, 'deploy', 'rehearsal', 'access_gate.sh'), action], capture_output=True, text=True, env=e, timeout=120)
+        argv = ['sh', os.path.join(self.lay, 'deploy', 'rehearsal', 'access_gate.sh'), action]
+        if e.get('ALLOW_NON_ROOT') != '1':
+            argv, e = as_root(self, argv, e)                                   # the real-host cases only mean something once the script's own root guard is passed
+        return subprocess.run(argv, capture_output=True, text=True, env=e, timeout=120)
 
     def calls(self):
         return Path(self.log).read_text() if os.path.exists(self.log) else ''
