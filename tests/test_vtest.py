@@ -55,6 +55,7 @@ class Pin(unittest.TestCase):
                  'tools/vtest/stage_v0.py': ('harness', {'V0'}), 'tools/vtest/perms.py': ('harness', {'V0'}), 'tools/vtest/durability.py': ('harness', {'V0'}),
                  'tools/vtest/stage_v2.py': ('harness', {'V2'}), 'tools/vtest/stage_v4.py': ('harness', {'V4'}), 'tools/vtest/lifecycle.py': ('harness', {'V2', 'V3', 'V4', 'V5'}),
                  'tools/vtest/loaders.py': ('harness', ALL), 'tools/vtest/sampler.py': ('harness', ALL), 'tools/vtest/PIN': ('harness', ALL), 'tools/vtest/common.py': ('harness', ALL),
+                 'deploy/rehearsal/Caddyfile.rehearsal.template': ('none', set()), 'deploy/website/Caddyfile.template': ('none', set()), 'deploy/rehearsal/install_rehearsal.sh': ('code', ALL), 'deploy/rehearsal/Caddyfile.new.template': ('code', ALL),
                  'tools/vtest/vtest.py': ('none', set()), 'tools/vtest/preflight.py': ('none', set()), 'README.md': ('none', set())}
         for path, want in cases.items():
             self.assertEqual(C.classify(path), want, path)

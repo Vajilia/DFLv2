@@ -432,6 +432,14 @@ def unit_diff_stages(diff_text):
     return stages, why
 
 
+# Web-server templates the rehearsal and the public site render. The candidate's daemon and monitor never read them, so a change to one does not invalidate a result. An explicit list, not a glob:
+# a new file under deploy/ is still code under test until someone names it here (Venice.ai ruling 2026-12-30).
+NOT_CODE_UNDER_TEST = {
+    "deploy/public/Caddyfile.public.template", "deploy/rehearsal/Caddyfile.rehearsal.template",
+    "deploy/rehearsal/Caddyfile.rehearsal-acme80.template", "deploy/website/Caddyfile.template",
+}
+
+
 def classify(path, diff=None):
     """-> (kind, stages): kind is 'docs', 'none', 'harness' or 'code'; stages the set of stages a change invalidates. `diff`: the file's diff, used for unit templates."""
     return classify_why(path, diff)[:2]
@@ -456,6 +464,8 @@ def classify_why(path, diff=None):
         return "code", set(STAGES), "the fixture generator: what the daemon runs on"
     if path.startswith("tests/"):
         return "none", set(), "tests"
+    if path in NOT_CODE_UNDER_TEST:
+        return "none", set(), "web-server template: not read by the daemon or the monitor"
     if path in CODE_BEHAVIOUR:
         return "code", set(CODE_BEHAVIOUR[path][0]), CODE_BEHAVIOUR[path][1]
     if path in DAEMON_UNITS and diff is not None:
