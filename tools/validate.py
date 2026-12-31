@@ -271,8 +271,8 @@ check("TOUR 12 intra-conference and 16 cross-conference", intra == 12, f"{intra}
 weeks_by_round = {int(r["tour_round"]): int(r["calendar_week"]) for r in tour}
 check("TOUR rounds on calendar weeks 1/4/8/11/15/18/22", [weeks_by_round[k] for k in range(1, 8)] == [1, 4, 8, 11, 15, 18, 22])
 cal_by_wk = {int(r["calendar_week"]): r for r in cal}
-pattern = {"1": ("saturday", "17:30"), "2": ("sunday", "10:00"), "3": ("sunday", "13:00"), "4": ("monday", "17:30")}
-check("TOUR game 1 Sat 17:30, games 2-3 Sun 10:00/13:00, game 4 Mon 17:30, dates in the CALENDAR week",
+pattern = {g: ("saturday", "14:00") for g in "1234"}          # owner ruling 2026-12-31: all four Tour games air together on Saturday afternoon
+check("TOUR all four games Saturday 14:00 of the CALENDAR week (the Ambassador afternoon slot)",
       all(r["date"] == cal_by_wk[int(r["calendar_week"])][pattern[r["game"]][0]] and r["kickoff"] == pattern[r["game"]][1] for r in tour))
 rd = {int(r["tour_round"]): d(r["date"]) for r in tour if r["game"] == "1"}
 rd_last = {int(r["tour_round"]): d(r["date"]) for r in tour if r["game"] == "4"}
