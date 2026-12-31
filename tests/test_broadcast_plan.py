@@ -21,7 +21,7 @@ class Plan(unittest.TestCase):
 
     def test_timeline_is_ordered_and_within_the_48_hour_budget(self):
         items = self.plan['items']
-        self.assertEqual(self.plan['total_s'], 135120)
+        self.assertEqual(self.plan['total_s'], 117240)
         self.assertLessEqual(self.plan['total_s'], 48 * 3600)
         for a, b in zip(items, items[1:]):
             end = a['start_s'] + a['slot_s'] if a['kind'] == 'window' else a['end_s']
@@ -32,7 +32,7 @@ class Plan(unittest.TestCase):
         for g, k in self.plan['games'].items():
             counts[k] = counts.get(k, 0) + 1
         wins = [i for i in self.plan['items'] if i['kind'] == 'window']
-        self.assertEqual(len(wins), 106)
+        self.assertEqual(len(wins), 109)
         post = set(sum(self.plan['rounds'].values(), [])) | set(self.plan['single'].values())
         for w in wins:
             if w['key'] not in post:
@@ -41,8 +41,10 @@ class Plan(unittest.TestCase):
         self.assertEqual(len(self.plan['games']), 388)
 
     def test_simultaneous_games_share_one_window_and_calendar_order_is_kept(self):
-        # week 1: the first Saturday window holds one regular and one Tour game that kick off together
-        self.assertEqual(self.plan['games']['reg:w01:g01'], self.plan['games']['tour:r1:g01'])
+        # week 1: the Ambassador slot comes first and holds all four Tour games of round 1; Saturday evening follows with the regular game
+        amb = {self.plan['games']['tour:r1:g%02d' % n] for n in (1, 2, 3, 4)}
+        self.assertEqual(len(amb), 1)
+        self.assertEqual(self.plan['games']['reg:w01:g01'], 'w%03d' % (int(next(iter(amb))[1:]) + 1))
         keys = [i['key'] for i in self.plan['items'] if i['kind'] == 'window']
         self.assertEqual(keys, sorted(keys))
 

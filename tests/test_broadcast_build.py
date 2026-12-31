@@ -450,7 +450,7 @@ class Builder(unittest.TestCase):
     def test_the_plan_places_every_built_game_in_a_window(self):
         plan = B.get(os.path.join(self.store, S.PLAN))
         view = S.materialize(plan, self.builds)
-        self.assertEqual(len(view.windows), 5)
+        self.assertEqual(len(view.windows), 6)                      # week 1: the Ambassador slot and the five kickoff slots
         self.assertEqual(sum(len(w['games']) for w in view.windows), 24)
         self.assertIsNotNone(view.horizon, 'the rest of the year is not built yet')
         self.assertTrue(all(w['overrun_s'] == 0 for w in view.windows))

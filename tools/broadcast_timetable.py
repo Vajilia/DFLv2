@@ -19,8 +19,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # every length is in seconds; the measured watching times (tools/broadcast_measure.py) justify SLOT_S
 PARAMS = {
-    "slot_s": 960,             # nominal window: normal speed; overruns delay later windows
-    "window_gap_s": 300,       # between two windows of one week: scores, "next kickoff" countdown
+    "slot_s": 900,             # nominal window (15 minutes, owner ruling 2026-12-31): normal speed; overruns delay later windows
+    "window_gap_s": 120,       # between two windows of one week: scores, "next kickoff" countdown (two minutes, owner ruling 2026-12-31)
     "week_gap_s": 120,         # after a week's last window: the week's public results (standings, injuries, rosters) are revealed here. Owner ruling 2026-12-31: never more than two minutes between weeks
     "break_s": 120,            # an active-club break week without games (two-minute ceiling, owner ruling 2026-12-31)
     "trade_close_s": 120,       # two-minute ceiling between weeks
@@ -37,6 +37,7 @@ PARAMS = {
     "target_s": 0,             # 0: no padding, the season is as long as its segments. (Until 2026-12-31 the recaps were stretched to fill 48 h; the owner ruled no more than two minutes between weeks.)
 }
 WINDOWS = ["Sat 17:30", "Sun 10:00", "Sun 13:00", "Sun 17:30", "Mon 17:30"]
+AMBASSADOR = "Ambassador"      # the first slot of a week that has Tour games: every Tour game of the week airs together in it (owner ruling 2026-12-31), before Saturday evening
 NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
@@ -82,11 +83,13 @@ def build(params=None):
         if r["phase"] in ("regular", "break"):
             nw = int(r["numbered_week"]) if r["numbered_week"] else None
             counts = {}
+            tour_total = sum(tour.get(cw, {}).values())
+            if tour_total:
+                counts[AMBASSADOR] = (0, tour_total)
             for w in WINDOWS:
                 g = (reg.get(nw, {}).get(w, 0) if nw else 0)
-                tg = tour.get(cw, {}).get(w, 0)
-                if g or tg:
-                    counts[w] = (g, tg)
+                if g:
+                    counts[w] = (g, 0)
             if not counts:
                 add("break", "break (calendar week %d)" % cw, P["break_s"], calendar_week=cw, event="break_%d" % cw)
                 continue
