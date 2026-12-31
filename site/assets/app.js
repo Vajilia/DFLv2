@@ -215,7 +215,15 @@
     if (g.note && g.kind !== 'regular' && g.kind !== 'playoff') tail.push(h('div', { class: 'muted', style: 'font-size:13px', text: g.note }));
     var rp = done ? replayEntry(g, opt.season) : null;
     if (rp) tags.push(h('a', { class: 'replay', href: '#/game/' + encodeURIComponent(rp.gid), title: 'Watch this game replayed from the recorded player movement' }, 'Replay'));
+    var wg = watchGid(g, opt.season);
+    if (wg) tags.push(h('a', { class: 'replay', href: '#/watch/' + encodeURIComponent(wg), title: 'Open this game in the season broadcast' }, 'Watch'));
     return h('div', { class: 'game' }, h('div', { class: 't' }, when, tags), h('div', { class: 'teams' }, side(g.away, g.away_score, aw), side(g.home, g.home_score, hw), tail));
+  }
+  // The season broadcast is reached from the Schedule: a game of the current season in a broadcast feed opens the broadcast on that game (the broadcast names it 'S001/reg:w01:g01').
+  function watchGid(g, season) {
+    var cur = S.manifest && S.manifest.season;
+    if (!broadcastFeed() || !g.id || cur == null || (season != null && +season !== +cur)) return '';
+    return 'S' + String(+cur).padStart(3, '0') + '/' + g.id;
   }
   function replayEntry(g, season) {
     var ix = S.pb.index;

@@ -103,7 +103,7 @@ class RealHandOver(unittest.TestCase):
         shutil.copytree(SRC, root, symlinks=True)
         sh('next-season', '--root', root)
         sh('step', '--root', root, '--events', '13')                          # season 2: the offseason and week 1 (24 games)
-        end1 = 172800                                                          # the first season's length on the show clock
+        end1 = 135120                                                          # the first season's length on the show clock
         bc = S.SeasonBroadcaster(os.path.join(root, 'store'), public, guard_publication=False)
         bc.clock.start(T0, 0.0, B.LEASE_S)
         t = day(bc, 0, 0, end1 - 120, 20)

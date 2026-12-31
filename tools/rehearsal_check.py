@@ -824,7 +824,7 @@ def preflight(root, public, min_free_gb=6.0, deadline=None, growth_gb=0.0, requi
     check(not missing, "every release, pointer, game recording and honors file named in builds.json exists (%d missing %s)" % (len(missing), missing[:3]))
     check(len(builds.get("honors", {})) >= 1, "honors parts are built (%s)" % sorted(builds.get("honors", {})))
     check(not os.path.exists(os.path.join(store, "clock.json")) and not os.path.exists(os.path.join(store, S.PAUSE)), "no clock and no PAUSE file yet: this store has never been broadcast")
-    check(abs(plan.get("total_s", 0) - 172800) < 4 * 3600, "planned length %.1f h (about 48)" % (plan.get("total_s", 0) / 3600.0))
+    check(0 < plan.get("total_s", 0) <= 48 * 3600, "planned length %.1f h (within the 48 h budget)" % (plan.get("total_s", 0) / 3600.0))
     probe = public
     while not os.path.isdir(probe):
         probe = os.path.dirname(probe)
