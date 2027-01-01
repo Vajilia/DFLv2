@@ -178,6 +178,16 @@ for w, g in wk.items():
     if any(n > 1 for n in seen.values()):
         once = False
 check("SCHEDULE no club plays twice in one week", once)
+# per-phase venue balance (tools/schedule_venues.py): weeks 1-4, divisional first and second meeting, cross-division, and the file as a whole
+import os as _os
+sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import schedule_venues as _sv
+_vt = {c: {"conf": r["conference"], "div": r["division"], "div_no": int(r["bed_id"].split("-")[0]), "div_in_conf": (int(r["bed_id"].split("-")[0]) - 1) % 4 + 1,
+           "rank": int(r["division_rank"])} for c, r in CITY.items() if r["club_status"] == "active" and r["is_league_member"] == "true"}
+for _n, _ok, _d in _sv.phase_checks(sched, _vt):
+    if not _n.startswith("ADVISORY"):
+        check("SCHEDULE venues " + _n, _ok, _d)
+
 check("SCHEDULE weeks 1-14: all 40 clubs play", all(len({x for r in wk[w] for x in (r["away"], r["home"])}) == 40 for w in range(1, 15)))
 byes = {}
 for c in gm:

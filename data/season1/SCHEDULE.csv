@@ -1,84 +1,84 @@
 week,game,date,kickoff,away,home
-1,1,2000-07-01,17:30,Oklahoma City,Green Bay
-1,2,2000-07-02,10:00,Las Vegas,New Orleans
+1,1,2000-07-01,17:30,Green Bay,Oklahoma City
+1,2,2000-07-02,10:00,New Orleans,Las Vegas
 1,3,2000-07-02,10:00,Arizona,Carolina
 1,4,2000-07-02,10:00,Kansas City,Philadelphia
 1,5,2000-07-02,10:00,Seattle,Havana
 1,6,2000-07-02,10:00,Mexico City,Chicago
-1,7,2000-07-02,10:00,Dakota,Detroit
+1,7,2000-07-02,10:00,Detroit,Dakota
 1,8,2000-07-02,10:00,Calgary,Atlanta
-1,9,2000-07-02,10:00,Denver,Toronto
+1,9,2000-07-02,10:00,Toronto,Denver
 1,10,2000-07-02,10:00,Omaha,New England
-1,11,2000-07-02,10:00,Montana,St. Louis
-1,12,2000-07-02,13:00,Sacramento,Miami
-1,13,2000-07-02,13:00,San Francisco,Alabama
+1,11,2000-07-02,10:00,St. Louis,Montana
+1,12,2000-07-02,13:00,Miami,Sacramento
+1,13,2000-07-02,13:00,Alabama,San Francisco
 1,14,2000-07-02,13:00,San Antonio,Cleveland
 1,15,2000-07-02,13:00,San Diego,Tennessee
-1,16,2000-07-02,13:00,Houston,Montreal
-1,17,2000-07-02,13:00,Utah,Cincinnati
-1,18,2000-07-02,17:30,New Mexico,Washington
-1,19,2000-07-02,17:30,Idaho,Pittsburgh
-1,20,2000-07-03,17:30,Dallas,New York
+1,16,2000-07-02,13:00,Montreal,Houston
+1,17,2000-07-02,13:00,Cincinnati,Utah
+1,18,2000-07-02,17:30,Washington,New Mexico
+1,19,2000-07-02,17:30,Pittsburgh,Idaho
+1,20,2000-07-03,17:30,New York,Dallas
 2,1,2000-07-08,17:30,Chicago,Omaha
-2,2,2000-07-09,10:00,Montreal,Oklahoma City
-2,3,2000-07-09,10:00,Washington,Denver
+2,2,2000-07-09,10:00,Oklahoma City,Montreal
+2,3,2000-07-09,10:00,Denver,Washington
 2,4,2000-07-09,10:00,Tennessee,Seattle
-2,5,2000-07-09,10:00,Cincinnati,Sacramento
+2,5,2000-07-09,10:00,Sacramento,Cincinnati
 2,6,2000-07-09,10:00,Carolina,Calgary
-2,7,2000-07-09,10:00,Pittsburgh,Las Vegas
+2,7,2000-07-09,10:00,Las Vegas,Pittsburgh
 2,8,2000-07-09,10:00,Philadelphia,San Antonio
-2,9,2000-07-09,10:00,Detroit,Dallas
+2,9,2000-07-09,10:00,Dallas,Detroit
 2,10,2000-07-09,10:00,New England,Mexico City
-2,11,2000-07-09,10:00,St. Louis,San Francisco
-2,12,2000-07-09,13:00,Alabama,Montana
+2,11,2000-07-09,10:00,San Francisco,St. Louis
+2,12,2000-07-09,13:00,Montana,Alabama
 2,13,2000-07-09,13:00,Cleveland,Kansas City
 2,14,2000-07-09,13:00,Havana,San Diego
-2,15,2000-07-09,13:00,New Orleans,Idaho
-2,16,2000-07-09,13:00,Miami,Utah
+2,15,2000-07-09,13:00,Idaho,New Orleans
+2,16,2000-07-09,13:00,Utah,Miami
 2,17,2000-07-09,13:00,Atlanta,Arizona
-2,18,2000-07-09,17:30,Green Bay,Houston
-2,19,2000-07-09,17:30,New York,Dakota
-2,20,2000-07-10,17:30,Toronto,New Mexico
-3,1,2000-07-15,17:30,Montana,Green Bay
-3,2,2000-07-16,10:00,Cincinnati,Dallas
-3,3,2000-07-16,10:00,St. Louis,Houston
+2,18,2000-07-09,17:30,Houston,Green Bay
+2,19,2000-07-09,17:30,Dakota,New York
+2,20,2000-07-10,17:30,New Mexico,Toronto
+3,1,2000-07-15,17:30,Green Bay,Montana
+3,2,2000-07-16,10:00,Dallas,Cincinnati
+3,3,2000-07-16,10:00,Houston,St. Louis
 3,4,2000-07-16,10:00,Arizona,Cleveland
 3,5,2000-07-16,10:00,Seattle,New England
-3,6,2000-07-16,10:00,San Francisco,Montreal
-3,7,2000-07-16,10:00,New Orleans,Denver
+3,6,2000-07-16,10:00,Montreal,San Francisco
+3,7,2000-07-16,10:00,Denver,New Orleans
 3,8,2000-07-16,10:00,Havana,Mexico City
-3,9,2000-07-16,10:00,Miami,Dakota
+3,9,2000-07-16,10:00,Dakota,Miami
 3,10,2000-07-16,10:00,Calgary,Philadelphia
 3,11,2000-07-16,10:00,San Diego,Chicago
-3,12,2000-07-16,13:00,Sacramento,New York
-3,13,2000-07-16,13:00,Idaho,Toronto
-3,14,2000-07-16,13:00,Alabama,Oklahoma City
-3,15,2000-07-16,13:00,Las Vegas,Washington
+3,12,2000-07-16,13:00,New York,Sacramento
+3,13,2000-07-16,13:00,Toronto,Idaho
+3,14,2000-07-16,13:00,Oklahoma City,Alabama
+3,15,2000-07-16,13:00,Washington,Las Vegas
 3,16,2000-07-16,13:00,Atlanta,San Antonio
-3,17,2000-07-16,13:00,Pittsburgh,New Mexico
-3,18,2000-07-16,17:30,Utah,Detroit
+3,17,2000-07-16,13:00,New Mexico,Pittsburgh
+3,18,2000-07-16,17:30,Detroit,Utah
 3,19,2000-07-16,17:30,Carolina,Kansas City
 3,20,2000-07-17,17:30,Tennessee,Omaha
 4,1,2000-07-22,17:30,Chicago,Seattle
 4,2,2000-07-23,10:00,New England,San Diego
-4,3,2000-07-23,10:00,Detroit,Sacramento
+4,3,2000-07-23,10:00,Sacramento,Detroit
 4,4,2000-07-23,10:00,San Antonio,Carolina
-4,5,2000-07-23,10:00,Toronto,Las Vegas
+4,5,2000-07-23,10:00,Las Vegas,Toronto
 4,6,2000-07-23,10:00,Cleveland,Calgary
-4,7,2000-07-23,10:00,Denver,Pittsburgh
+4,7,2000-07-23,10:00,Pittsburgh,Denver
 4,8,2000-07-23,10:00,Omaha,Havana
-4,9,2000-07-23,10:00,Green Bay,San Francisco
-4,10,2000-07-23,10:00,Dakota,Cincinnati
+4,9,2000-07-23,10:00,San Francisco,Green Bay
+4,10,2000-07-23,10:00,Cincinnati,Dakota
 4,11,2000-07-23,10:00,Kansas City,Atlanta
-4,12,2000-07-23,13:00,New York,Utah
-4,13,2000-07-23,13:00,Washington,Idaho
-4,14,2000-07-23,13:00,Dallas,Miami
-4,15,2000-07-23,13:00,New Mexico,New Orleans
+4,12,2000-07-23,13:00,Utah,New York
+4,13,2000-07-23,13:00,Idaho,Washington
+4,14,2000-07-23,13:00,Miami,Dallas
+4,15,2000-07-23,13:00,New Orleans,New Mexico
 4,16,2000-07-23,13:00,Philadelphia,Arizona
 4,17,2000-07-23,13:00,Mexico City,Tennessee
-4,18,2000-07-23,17:30,Oklahoma City,St. Louis
-4,19,2000-07-23,17:30,Montreal,Montana
-4,20,2000-07-24,17:30,Houston,Alabama
+4,18,2000-07-23,17:30,St. Louis,Oklahoma City
+4,19,2000-07-23,17:30,Montana,Montreal
+4,20,2000-07-24,17:30,Alabama,Houston
 5,1,2000-08-05,17:30,Havana,New Orleans
 5,2,2000-08-06,10:00,Washington,Montreal
 5,3,2000-08-06,10:00,San Francisco,Montana

@@ -40,7 +40,7 @@ DEPLOYED_FINGERPRINT = "efaa7167832713d771942b9504f72f25edb0793af6fa6d2fa2593a87
 # fingerprint is no longer the deployed one. This is the fingerprint of exactly those two changes on top of the deployed engine; any further change to src/dfl/
 # or data/ moves it and must move this constant deliberately. Leagues written by the deployed release are carried over with persist.upgrade
 # (docs/DEV_LEAGUE_RUNBOOK.md); production is not touched by this.
-CANDIDATE_FINGERPRINT = "5164b80b8637049355f19f29e93b2fec4f5d7c39eabdb9e19d468b895728514e"       # candidate 5 plus the Tour kickoffs moved to Saturday 14:00 (owner ruling 2026-12-31); was 059667d2... before that data change
+CANDIDATE_FINGERPRINT = "d862ea158804077b953fc42fea5f1827a433151b8004577daf543ab1593c6867"       # candidate 5 plus the Tour kickoffs moved to Saturday 14:00 and the weeks 1-4 venues set by the division-pair rule (owner rulings 2026-12-31); was 5164b80b... before the venues, 059667d2... before the Tour data change
 
 
 def clone_rows(src, extra):
