@@ -54,7 +54,7 @@ def build_plan(params=None, season=1, event_base=0):
             wcount += 1
             it = {"kind": "window", "key": key, "label": s["label"], "start_s": s["start_s"], "slot_s": s["end_s"] - s["start_s"], "expected": s.get("games", 0) + s.get("tour_games", 0),
                   "gated": s.get("event") in GATED, "event": s.get("event")}
-            if s.get("calendar_week") is not None and s.get("window") in T.WINDOWS:
+            if s.get("calendar_week") is not None and s.get("window") in T.WINDOWS + [T.AMBASSADOR]:
                 cal_windows[(s["calendar_week"], s["window"])] = key
                 it["week"], it["calendar_week"], it["window"] = s.get("week"), s["calendar_week"], s["window"]
             elif s.get("event") in ("wild_card", "divisional", "conference_championships"):
@@ -95,8 +95,7 @@ def build_plan(params=None, season=1, event_base=0):
         name = window_name(r["date"], r["kickoff"])
         games["reg:w%02d:g%02d" % (wk, int(r["game"]))] = _need(cal_windows, (cw_of_week[wk], name), "regular week %d %s" % (wk, name))
     for r in tour:
-        name = window_name(r["date"], r["kickoff"])
-        games["tour:r%d:g%02d" % (int(r["tour_round"]), int(r["game"]))] = _need(cal_windows, (int(r["calendar_week"]), name), "tour round %s %s" % (r["tour_round"], name))
+        games["tour:r%d:g%02d" % (int(r["tour_round"]), int(r["game"]))] = _need(cal_windows, (int(r["calendar_week"]), T.AMBASSADOR), "tour round %s" % r["tour_round"])      # every Tour game of a week airs in that week's Ambassador slot
     per_window = {}
     for g, k in games.items():
         per_window[k] = per_window.get(k, 0) + 1

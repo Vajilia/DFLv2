@@ -170,5 +170,5 @@ class HonorsPage(unittest.TestCase):
         p.wait_for_selector('[data-part="rings"]')
         self.assertFalse(any('/feed/latest.json' in u or '/feed/status.json' in u or '/feed/playback/' in u for u in self.requests))
         visible=p.locator('#tabs a:visible').all_text_contents()
-        self.assertEqual([s.lower() for s in visible],['watch now','honors'])
+        self.assertEqual([s.lower() for s in visible],['honors'])
         self.assertEqual(self.errors,[])
