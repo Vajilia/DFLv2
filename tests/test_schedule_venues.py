@@ -28,8 +28,15 @@ class Venues(unittest.TestCase):
     def first(self, phase):
         return next(i for i, r in enumerate(self.rows) if V.kind(r, self.teams) == phase)
 
-    def test_the_schedule_as_it_stands_passes_every_required_check(self):
-        self.assertEqual(V.failures(V.phase_checks(self.rows, self.teams)), [])
+    def test_the_schedule_as_it_stands_passes_every_check_including_the_advisory_one(self):
+        # weeks 1-4 were oriented by the division-pair rule with the owner's yes on 2026-12-31; the other phases were already balanced
+        self.assertEqual(V.failures(V.phase_checks(self.rows, self.teams), strict=True), [])
+
+    def test_the_generator_reproduces_the_weeks_1_to_4_venues_exactly(self):
+        built = V.build(self.rows, self.teams)
+        for i, r in enumerate(self.rows):
+            if V.kind(r, self.teams) == "P1":
+                self.assertEqual((r["away"], r["home"]), built[i])
 
     def test_every_game_belongs_to_one_phase_and_the_phases_have_the_expected_sizes(self):
         from collections import Counter
@@ -76,11 +83,18 @@ class Venues(unittest.TestCase):
             self.assertEqual(V.main(["x", tmp, "--write"]), 0)
             teams, rows = V.load(tmp)
             self.assertEqual(V.failures(V.phase_checks(rows, teams), strict=True), [])
-            self.assertNotEqual(rows, self.rows)
+            self.assertNotEqual(rows, self.rows)  # the full rewrite differs from the file, which keeps the other phases as they were
             for r0, r1 in zip(self.rows, rows):
                 self.assertEqual((r0["week"], r0["game"], r0["date"], r0["kickoff"]), (r1["week"], r1["game"], r1["date"], r1["kickoff"]))
         finally:
             shutil.rmtree(tmp)
+
+    def test_a_phase_limited_write_changes_only_games_of_that_phase(self):
+        new = V.apply(self.rows, V.build(self.rows, self.teams), self.teams, {"P3"})
+        for r0, r1 in zip(self.rows, new):
+            if V.kind(r0, self.teams) != "P3":
+                self.assertEqual(r0, r1)
+        self.assertNotEqual(new, self.rows)
 
     def test_the_generator_stops_and_writes_nothing_when_a_pairing_does_not_fit(self):
         tmp = tempfile.mkdtemp()

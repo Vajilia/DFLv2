@@ -21,11 +21,11 @@ from dfl.year import Universe  # noqa: E402
 TABLES = os.path.join(ROOT, "data", "season1")
 FAILING_FOUNDING_SEED = 7771413          # raised "sign: breaks the cap for Tampa Bay" on 4a1f26e
 # Founding digests produced by the baseline code (4a1f26e) for seeds that founded without trouble: the fix must not move them.
-# Re-recorded 2026-12-31 after the owner moved the Tour kickoffs to Saturday 14:00: the digest covers the whole founded world, the Tour table included.
+# Re-recorded 2026-12-31 after the owner moved the Tour kickoffs to Saturday 14:00 and (second time) set the weeks 1-4 venues by the division-pair rule: the digest covers the whole founded world, the Tour table included.
 # Checked: with the previous TOUR.csv these seeds still give the previous digests, so the founding draws are unchanged.
-BASELINE_FOUNDING = {7771400: "111c885ca1f8e2770e01089469429964b9e2d636a34f2c27c3a587f17cca4137",
-                     7771401: "806fcccd9eb5a4f1cbf91f02746a7ce91f96ae03ef9ab3746a118fce25ff0f59",
-                     7771405: "5bf81d38f1aff7ba70fad00df46e9b73d06381972276357fba94d26c06bf538b"}
+BASELINE_FOUNDING = {7771400: "5cbb3abe5c8797580a68fdf2be4864b1128b950e9f6da96bdf118ed3ab16badc",
+                     7771401: "82b1f606cdfb8c4b8adf38c01cc6afa8fd458c98f6201d57e06dd82321b8272d",
+                     7771405: "da75f8c509e40937d4b2afe1688e3b740f48f390ee90c7da3cfcf343de3e3e2f"}
 
 
 def fast(seed, **kw):

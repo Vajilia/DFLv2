@@ -2,7 +2,8 @@
 """Home/away assignment for data/season1/SCHEDULE.csv, built phase by phase and checked phase by phase.
 
   schedule_venues.py <tables_dir> --check     check the file as it stands; exit code = failed checks
-  schedule_venues.py <tables_dir> --write     rewrite the away and home columns only, after every phase builds and checks clean
+  schedule_venues.py <tables_dir> --write [--phases P1,P3]
+                                              rewrite the away and home columns only (of the named phases, default all), after every phase builds and checks clean
 
 Only the venues are chosen here. Every pairing, week, date and kickoff is read from the file and left exactly as it is. Clubs are the 40 active
 league members; a division's number is the leading part of its clubs' bed_id (1-4 Western, 5-8 Eastern), a club's rank is division_rank.
@@ -104,11 +105,13 @@ def build(rows, teams):
     return out
 
 
-def apply(rows, built):
+def apply(rows, built, teams=None, phases=None):
+    """The rows with the built venues; with `phases` (and `teams`), only games of those phases change and the rest keep the file's venues."""
     new = []
     for i, r in enumerate(rows):
         n = dict(r)
-        n["away"], n["home"] = built[i]
+        if phases is None or kind(r, teams) in phases:
+            n["away"], n["home"] = built[i]
         new.append(n)
     return new
 
@@ -234,7 +237,13 @@ def main(argv):
         if len(built) != len(rows):
             print("FAIL-CLOSED: not every row was given a venue")
             return 2
-        new = apply(rows, built)
+        phases = None
+        if "--phases" in argv:
+            phases = set(argv[argv.index("--phases") + 1].split(","))
+            if not phases <= {"P1", "P2", "P3", "P4"}:
+                print("FAIL-CLOSED: --phases takes P1, P2, P3, P4")
+                return 2
+        new = apply(rows, built, teams, phases)
         failed = failures(phase_checks(new, teams), strict=True)
         if failed:
             for n in failed:
