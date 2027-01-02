@@ -1,6 +1,6 @@
 # DFL — Living Design Document
-**Edition 8.62 · 2027-01-02** (amends Edition 8.61; changes listed in §19)
-**Content hash (SHA-256 of this file with this line removed):** `065640ab009493465911f61787aeb399e2406265a86355ccddab671ce1a20c7f`
+**Edition 8.63 · 2027-01-02** (amends Edition 8.62; changes listed in §19)
+**Content hash (SHA-256 of this file with this line removed):** `8dc0e7b8376f0e8b90bb6aa88524d5259d0c3f983021422a350f870fabe5ac81`
 
 **Normative fence.** §0–§20 are normative. Where this document and any earlier artifact disagree, this document wins. Reference code: `tools/validate.py`, `tools/run_seasons.py`, `src/dfl/` and `tests/` in the DFLv2 repository (§18). The old archive, the "Audit changes" list, and the workbook are all superseded by this text.
 
@@ -557,7 +557,7 @@ Composition per club: 18 games, 9H/9A; 8 divisional (4H/4A, each rival twice); 4
 
 ## §7 Ambassador Tour and Ambassador Bowl
 - The Tour is a single round robin: 7 rounds, 28 games, among the 8 ambassadors, on calendar weeks 1, 4, 8, 11, 15, 18, 22. Consecutive rounds are 21 or 28 days apart.
-- Each Tour round is played at one League-assigned international venue: all four games of the round are played there over the round's weekend (game 1 Saturday 17:30, games 2 and 3 Sunday 10:00 and 13:00, game 4 Monday 17:30). The Bowl has its own venue. No venue is any club's home ground.
+- Each Tour round is played at one League-assigned international venue: all four games of the round are played there and kick off together on Saturday 14:00 of the round's calendar week, the Ambassador afternoon slot (owner's ruling of 2026-12-31, Edition 8.63). The Bowl has its own venue. No venue is any club's home ground.
 - Eight venues are drawn per season from `INTL_VENUES` under the season seed, one per Tour round plus one for the Bowl, from a single pool with no reserved tier and with no venue reused within a season. The draw is recorded in the year-end handoff.
 - Each game carries a template-assigned nominal home tag, balanced to 3–4 per club, with no club nominally home, and none nominally away, in three consecutive rounds. (Never home in consecutive rounds is unsatisfiable for eight clubs in a single round robin; this template has six repeats in total, the minimum possible.) The nominal home kicks the first half.
 - The Bowl is the Sunday immediately preceding the Coronation, at noon league time, between Western and Eastern Ambassador All-Stars.
@@ -580,34 +580,34 @@ Composition per club: 18 games, 9H/9A; 8 divisional (4H/4A, each rival twice); 4
 
 ```
 tour_round,calendar_week,date,kickoff,game,away_nominal,home_nominal,venue_slot
-1,1,2000-07-01,17:30,1,Tampa Bay,Portland,TR-1
-1,1,2000-07-02,10:00,2,Baja,Indianapolis,TR-1
-1,1,2000-07-02,13:00,3,Los Angeles,Baltimore,TR-1
-1,1,2000-07-03,17:30,4,Minnesota,Buffalo,TR-1
-2,4,2000-07-22,17:30,1,Portland,Baja,TR-2
-2,4,2000-07-23,10:00,2,Baltimore,Tampa Bay,TR-2
-2,4,2000-07-23,13:00,3,Indianapolis,Minnesota,TR-2
-2,4,2000-07-24,17:30,4,Buffalo,Los Angeles,TR-2
-3,8,2000-08-19,17:30,1,Baltimore,Portland,TR-3
-3,8,2000-08-20,10:00,2,Minnesota,Baja,TR-3
-3,8,2000-08-20,13:00,3,Tampa Bay,Buffalo,TR-3
-3,8,2000-08-21,17:30,4,Los Angeles,Indianapolis,TR-3
-4,11,2000-09-09,17:30,1,Portland,Minnesota,TR-4
-4,11,2000-09-10,10:00,2,Buffalo,Baltimore,TR-4
-4,11,2000-09-10,13:00,3,Baja,Los Angeles,TR-4
-4,11,2000-09-11,17:30,4,Indianapolis,Tampa Bay,TR-4
-5,15,2000-10-07,17:30,1,Buffalo,Portland,TR-5
-5,15,2000-10-08,10:00,2,Los Angeles,Minnesota,TR-5
-5,15,2000-10-08,13:00,3,Baltimore,Indianapolis,TR-5
-5,15,2000-10-09,17:30,4,Tampa Bay,Baja,TR-5
-6,18,2000-10-28,17:30,1,Portland,Los Angeles,TR-6
-6,18,2000-10-29,10:00,2,Indianapolis,Buffalo,TR-6
-6,18,2000-10-29,13:00,3,Minnesota,Tampa Bay,TR-6
-6,18,2000-10-30,17:30,4,Baja,Baltimore,TR-6
-7,22,2000-11-25,17:30,1,Indianapolis,Portland,TR-7
-7,22,2000-11-26,10:00,2,Los Angeles,Tampa Bay,TR-7
-7,22,2000-11-26,13:00,3,Buffalo,Baja,TR-7
-7,22,2000-11-27,17:30,4,Baltimore,Minnesota,TR-7
+1,1,2000-07-01,14:00,1,Tampa Bay,Portland,TR-1
+1,1,2000-07-01,14:00,2,Baja,Indianapolis,TR-1
+1,1,2000-07-01,14:00,3,Los Angeles,Baltimore,TR-1
+1,1,2000-07-01,14:00,4,Minnesota,Buffalo,TR-1
+2,4,2000-07-22,14:00,1,Portland,Baja,TR-2
+2,4,2000-07-22,14:00,2,Baltimore,Tampa Bay,TR-2
+2,4,2000-07-22,14:00,3,Indianapolis,Minnesota,TR-2
+2,4,2000-07-22,14:00,4,Buffalo,Los Angeles,TR-2
+3,8,2000-08-19,14:00,1,Baltimore,Portland,TR-3
+3,8,2000-08-19,14:00,2,Minnesota,Baja,TR-3
+3,8,2000-08-19,14:00,3,Tampa Bay,Buffalo,TR-3
+3,8,2000-08-19,14:00,4,Los Angeles,Indianapolis,TR-3
+4,11,2000-09-09,14:00,1,Portland,Minnesota,TR-4
+4,11,2000-09-09,14:00,2,Buffalo,Baltimore,TR-4
+4,11,2000-09-09,14:00,3,Baja,Los Angeles,TR-4
+4,11,2000-09-09,14:00,4,Indianapolis,Tampa Bay,TR-4
+5,15,2000-10-07,14:00,1,Buffalo,Portland,TR-5
+5,15,2000-10-07,14:00,2,Los Angeles,Minnesota,TR-5
+5,15,2000-10-07,14:00,3,Baltimore,Indianapolis,TR-5
+5,15,2000-10-07,14:00,4,Tampa Bay,Baja,TR-5
+6,18,2000-10-28,14:00,1,Portland,Los Angeles,TR-6
+6,18,2000-10-28,14:00,2,Indianapolis,Buffalo,TR-6
+6,18,2000-10-28,14:00,3,Minnesota,Tampa Bay,TR-6
+6,18,2000-10-28,14:00,4,Baja,Baltimore,TR-6
+7,22,2000-11-25,14:00,1,Indianapolis,Portland,TR-7
+7,22,2000-11-25,14:00,2,Los Angeles,Tampa Bay,TR-7
+7,22,2000-11-25,14:00,3,Buffalo,Baja,TR-7
+7,22,2000-11-25,14:00,4,Baltimore,Minnesota,TR-7
 ```
 
 ## §8 INTL_VENUES
@@ -862,7 +862,7 @@ Reference implementation: `tools/validate.py <tables_dir> [--season N]`; exit co
 
 **CALENDAR** — final regular-season Monday = last Sunday of December − 34; wild card/divisional/conference at C−28/C−21/C−14; Bowl at C−7; Coronation at C; all rungs Sundays exactly 7 days apart; Coronation is the last Sunday of the year; 27 calendar weeks containing 19 numbered fixture weeks.
 
-**TOUR** — 28 rows, 7 rounds × 4 games; no self-fixtures; every club 7 games against 7 distinct opponents; 3–4 nominal homes per club, none nominally home and none nominally away in three consecutive rounds; 12 intra-conference and 16 cross-conference; rounds on calendar weeks 1/4/8/11/15/18/22 with 21- or 28-day gaps between rounds' first games; last round ≥14 days before the Bowl; each round's four games share one `venue_slot` and the seven slots are distinct; game 1 of a round is Saturday 17:30, games 2 and 3 Sunday 10:00 and 13:00, game 4 Monday 17:30; no venue is a club home.
+**TOUR** — 28 rows, 7 rounds × 4 games; no self-fixtures; every club 7 games against 7 distinct opponents; 3–4 nominal homes per club, none nominally home and none nominally away in three consecutive rounds; 12 intra-conference and 16 cross-conference; rounds on calendar weeks 1/4/8/11/15/18/22 with 21- or 28-day gaps between rounds' first games; last round ≥14 days before the Bowl; each round's four games share one `venue_slot` and the seven slots are distinct; all four games of a round kick off together on Saturday 14:00 of the round's calendar week; no venue is a club home.
 
 **VENUES** — `venue_id` and `venue_name` unique; no city equals a club `team_city`; pool ≥8 (one season's draw: 7 Tour rounds + the Bowl); every active row has capacity > 0.
 
@@ -995,6 +995,7 @@ Reference implementation: `tools/validate.py <tables_dir> [--season N]`; exit co
 | 2026-10-31 | §14, §20 | reconciliation with the 2026-10-08 CEO proposal proposed → approved (outside income none, one pooled common fund, no CEO take built, no unit conversion, equal charges, fan card and recall unchanged, no payroll floor); item 52 reworded; item 53 opens the CEO salary question (amount unchanged) | owner's approval of 2026-10-31 (recorded only; nothing built, no league state changed) | 8.60 |
 | 2026-10-31 | §0, §14, §20 | §0 "CEO salary $2,000" removed; outside income "not assumed" → prohibited with fan spending the only revenue source; assessments weekly, shortfalls covered and allocated at each weekly settlement; CEO compensation recorded as unresolved (not zero, not prohibited); items 52 and 53 reworded | owner's corrections of 2026-10-31 (documentation and one test line only; no code, data or league state changed) | 8.61 |
 | 2027-01-02 | §6, §18 | no recorded opponent-seed distribution → the opponent-seed matrix recorded as permanent invariant SCH-SEED, with the engine check and its place in the validator | owner-confirmed permanent scheduling invariant; documentation only, no table, rule value or schedule changed (every generated schedule is identical to Edition 8.61's) | 8.62 |
+| 2027-01-02 | §7, §18 | Tour kickoffs game 1 Saturday 17:30, games 2 and 3 Sunday 10:00 and 13:00, game 4 Monday 17:30 → all four games of a round kick off together on Saturday 14:00 of the round's calendar week; the embedded TOUR table re-copied from `data/season1/TOUR.csv` | owner's ruling of 2026-12-31 (parallel 15-minute slots; a dedicated Ambassador slot; explicit yes 02:04 PST, built and recorded in `docs/DECIDED_WITHOUT_ASKING.md`); the data table had superseded the document since then and the validator already expects it; the Edition 8.2 reason for distinct kickoff slots is superseded | 8.63 |
 
 ## §20 Open items
 1. Analytics definitions: approved by the owner on 2026-10-24 and built in Edition 8.30 (§15); every number is a placeholder (item 29).
