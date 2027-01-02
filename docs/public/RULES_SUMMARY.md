@@ -1,6 +1,6 @@
 ---
-spec_edition: 8.61
-spec_hash: 26ccd1dd2269425a1aa41a3683188fa6b7fbb5ed53811e60488725836e84e92a
+spec_edition: 8.62
+spec_hash: 065640ab009493465911f61787aeb399e2406265a86355ccddab671ce1a20c7f
 updated: 2026-10-31
 ---
 # Approved rules (public summary)

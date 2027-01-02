@@ -5,7 +5,7 @@
 > **Edition 8.56 (2026-10-30, Step 8).** The Ambassador Bowl's ballots and voted rosters are built (`src/dfl/stv.py`, `src/dfl/ledger/bowl.py`); the "Bowl plays composite sides" notes in older sections no longer apply when the ledger is present. See `REVIEW_HANDOFF_9211b28.md` section 12.
 
 
-**Authority.** The owner ruled on 2026-10-22 that anything decided in the Design Document (`docs/spec/DFL_Design_Document_Ed8.61.md`) takes priority over anything salvaged from `Vajilia/DFL` (v1). Where v1 code or docs disagree with the spec, the spec wins; v1 is a library of ideas, ported only after checking it against the spec.
+**Authority.** The owner ruled on 2026-10-22 that anything decided in the Design Document (`docs/spec/DFL_Design_Document_Ed8.62.md`) takes priority over anything salvaged from `Vajilia/DFL` (v1). Where v1 code or docs disagree with the spec, the spec wins; v1 is a library of ideas, ported only after checking it against the spec.
 
 ## Milestone 1: league layer (this branch)
 Verified on a clean clone (`python3 -I -m unittest discover -s tests`, then `python3 -I tools/run_seasons.py`):
@@ -16,6 +16,7 @@ Verified on a clean clone (`python3 -I -m unittest discover -s tests`, then `pyt
 | Season 1 tables (the schedule template) | `data/season1/` | verified: validator, 75 checks |
 | Standings, tiebreak cascade, six-club playoffs, exile hand-off, Week 4 Coronation designation | `src/dfl/standings.py` | verified: 15 tests incl. mutation-checked rules |
 | Eight-season bed rotation | `src/dfl/schedule_bed_rotation.py` (pre-existing) | verified against spec section 3 for 64 seasons |
+| Scheduling invariants (opponent-seed matrix, structure, reseeding; owner-confirmed permanent) | `src/dfl/schedule_invariants.py`, `docs/SCHEDULE_INVARIANTS.md` | verified on the branch `feature/schedule-seed-matrix-invariant`: 104 seasons, negative controls (not yet merged) |
 | Season loop: relabel template by (bed, seed), play, rank, exile/return, playoffs, Coronation | `src/dfl/league.py` | verified: 9 tests, 120 seasons |
 | Game resolver seam and a **placeholder** resolver | `src/dfl/resolver.py` | placeholder only |
 | Multi-season runner and report | `tools/run_seasons.py` | verified: 100 seasons, 0 validator failures |

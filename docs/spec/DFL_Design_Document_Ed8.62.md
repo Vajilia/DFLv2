@@ -1,6 +1,6 @@
 # DFL — Living Design Document
-**Edition 8.61 · 2026-10-31** (amends Edition 8.60; changes listed in §19)
-**Content hash (SHA-256 of this file with this line removed):** `26ccd1dd2269425a1aa41a3683188fa6b7fbb5ed53811e60488725836e84e92a`
+**Edition 8.62 · 2027-01-02** (amends Edition 8.61; changes listed in §19)
+**Content hash (SHA-256 of this file with this line removed):** `065640ab009493465911f61787aeb399e2406265a86355ccddab671ce1a20c7f`
 
 **Normative fence.** §0–§20 are normative. Where this document and any earlier artifact disagree, this document wins. Reference code: `tools/validate.py`, `tools/run_seasons.py`, `src/dfl/` and `tests/` in the DFLv2 repository (§18). The old archive, the "Audit changes" list, and the workbook are all superseded by this text.
 
@@ -176,6 +176,18 @@ team_id,abbr,team_city,team_name,conference,division,bed_id,division_rank,club_s
 
 ## §6 SCHEDULE
 Season 1, which is the bed template. Sorted week → game. 360 rows; weeks 1–14 have 20 games, weeks 15–19 have 16. Beds are derivable: `away_bed = bed_id(away)`, `home_bed = bed_id(home)`. Game 1 of each week is Saturday 17:30, the last game is Monday 17:30, all others on Sunday at 10:00, 13:00 or 17:30. Kickoff-slot points: Monday 17:30 = 5, Saturday 17:30 = 4, Sunday 17:30 = 3, Sunday 13:00 = 2, Sunday 10:00 = 1; each active club's 18 games total 33 to 38 points. Tour games carry no slot points. Every later season uses these same games, each bed-and-seed position filled by the club holding it that season (§3); dates come from that year's calendar.
+
+**Opponent-seed matrix (SCH-SEED, permanent invariant; owner-confirmed 2027-01-01, recorded here with the owner's approval of 2027-01-02, Edition 8.62).** Seeds are the preseason seeds of §3, frozen for the season. Every active club plays her 18 games against opposing seeds 1–5 in exactly these counts (row = own seed, column = opposing seed):
+
+| own seed | vs #1 | vs #2 | vs #3 | vs #4 | vs #5 |
+|---|---|---|---|---|---|
+| 1 | 7 | 5 | 2 | 2 | 2 |
+| 2 | 5 | 4 | 5 | 2 | 2 |
+| 3 | 2 | 5 | 4 | 5 | 2 |
+| 4 | 2 | 2 | 5 | 4 | 5 |
+| 5 | 2 | 2 | 2 | 5 | 7 |
+
+The matrix follows from the structure above and is not a separate design: each club's eight divisional games (each rival once home and once away), four interconference games (identical seed, one per opposing division) and six non-divisional intraconference games (the seeded template of Season 1 as relabelled by bed and seed) together give these counts. It is part of the league's scheduling mathematics and is not redesigned, optimised or rebalanced. It changes only on the owner's explicit written authorisation, recorded in §19. The engine checks it, and every other structural rule of this section and of §3, on every generated season (the founding season and every rollover, including the annual reseeding and ambassador replacement) and refuses to commit, publish or play a season that fails (`src/dfl/schedule_invariants.py`; record and tests: `docs/SCHEDULE_INVARIANTS.md`, `tests/test_schedule_invariants.py`).
 
 ```
 week,game,date,kickoff,away,home
@@ -846,7 +858,7 @@ Approved direction, recorded only. Nothing here exists in the code, the data or 
 ## §18 Validator
 Reference implementation: `tools/validate.py <tables_dir> [--season N]`; exit code is the number of failed checks. `tools/run_seasons.py` generates any season from the Season 1 template and runs the validator over many seasons of simulated results. Checks that depend on an open item (§20) are reported as warnings.
 
-**SCHEDULE** — 360 rows; no self-fixtures; per club 18 games, 9H/9A; per club 8 divisional (4H/4A, each rival twice), 4 interconference (equal-seed, one per opposing division), 6 same-conference non-division; weeks 1–14 have 20 games and weeks 15–19 have 16; exactly 3 breaks after weeks 4/9/14; per club exactly one bye in weeks 15–19 and each such week's byes form one complete seed group across all eight divisions; all dates are Sat/Sun/Mon; no game inside Tue 00:01–Fri 23:59 and no regular-season game on an active-club break date; every week 1 pairing is equal-seed; per club, kickoff-slot points (§6) total 33–38.
+**SCHEDULE** — 360 rows; no self-fixtures; per club 18 games, 9H/9A; per club 8 divisional (4H/4A, each rival twice), 4 interconference (equal-seed, one per opposing division), 6 same-conference non-division; weeks 1–14 have 20 games and weeks 15–19 have 16; exactly 3 breaks after weeks 4/9/14; per club exactly one bye in weeks 15–19 and each such week's byes form one complete seed group across all eight divisions; all dates are Sat/Sun/Mon; no game inside Tue 00:01–Fri 23:59 and no regular-season game on an active-club break date; every week 1 pairing is equal-seed; per club, kickoff-slot points (§6) total 33–38. Per club, the counts against opposing seeds 1–5 equal the §6 matrix exactly (SCH-SEED); the same check runs inside the engine on every generated season and fails closed.
 
 **CALENDAR** — final regular-season Monday = last Sunday of December − 34; wild card/divisional/conference at C−28/C−21/C−14; Bowl at C−7; Coronation at C; all rungs Sundays exactly 7 days apart; Coronation is the last Sunday of the year; 27 calendar weeks containing 19 numbered fixture weeks.
 
@@ -982,6 +994,7 @@ Reference implementation: `tools/validate.py <tables_dir> [--season N]`; exit co
 | 2026-10-31 | §14, §20 | no club revenue rule → club revenue, equal common funding, league guarantee and immediate rescue recorded as DESIGNED, NOT BUILT; item 52 opened | owner's approved economy design of 2026-10-31 (recorded only; no code, data or running league changed) | 8.59 |
 | 2026-10-31 | §14, §20 | reconciliation with the 2026-10-08 CEO proposal proposed → approved (outside income none, one pooled common fund, no CEO take built, no unit conversion, equal charges, fan card and recall unchanged, no payroll floor); item 52 reworded; item 53 opens the CEO salary question (amount unchanged) | owner's approval of 2026-10-31 (recorded only; nothing built, no league state changed) | 8.60 |
 | 2026-10-31 | §0, §14, §20 | §0 "CEO salary $2,000" removed; outside income "not assumed" → prohibited with fan spending the only revenue source; assessments weekly, shortfalls covered and allocated at each weekly settlement; CEO compensation recorded as unresolved (not zero, not prohibited); items 52 and 53 reworded | owner's corrections of 2026-10-31 (documentation and one test line only; no code, data or league state changed) | 8.61 |
+| 2027-01-02 | §6, §18 | no recorded opponent-seed distribution → the opponent-seed matrix recorded as permanent invariant SCH-SEED, with the engine check and its place in the validator | owner-confirmed permanent scheduling invariant; documentation only, no table, rule value or schedule changed (every generated schedule is identical to Edition 8.61's) | 8.62 |
 
 ## §20 Open items
 1. Analytics definitions: approved by the owner on 2026-10-24 and built in Edition 8.30 (§15); every number is a placeholder (item 29).
