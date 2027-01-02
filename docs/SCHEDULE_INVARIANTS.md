@@ -50,3 +50,5 @@ A violation is reported with the season, franchise, seed, expected distribution,
 Do not edit the matrix, the validator's rules, the pinned digest or these invariants without the owner's explicit authorization in the chat, recorded in `docs/DECIDED_WITHOUT_ASKING.md`. A test that fails here is a finding, not something to patch green.
 
 Note on the engine fingerprint: `src/dfl/schedule_invariants.py` and its hooks in `src/dfl/league.py` are part of the engine fingerprint (`persist.fingerprint`, which covers `src/dfl/` and `data/`). The gate changes no schedule and no result (104 seasons played on two seeds give identical digests before and after), but a league is bound to the fingerprint of the code that founded it.
+
+Recorded in the Design Document as rule SCH-SEED (section 6, Edition 8.62); section 18 (SCHEDULE) points to the same check. Changing the matrix needs the owner's explicit written authorisation recorded in the section 19 changelog.
