@@ -12,6 +12,7 @@ import random
 import shutil
 
 from . import calendar as C
+from . import schedule_invariants as SI
 from . import standings
 from .schedule_bed_rotation import bed_of_division
 
@@ -58,6 +59,7 @@ class Template:
         self.s1_ambassador_division = {t["team_city"]: self.division_of[t["team_city"]]
                                        for t in self.teams if t["club_status"] == "ambassador"}
         self.venue = {c: t["venue"] for c, t in by_city.items()}
+        SI.enforce(1, self.teams, self.sched, calendar=_read(f"{directory}/CALENDAR.csv"))        # owner-confirmed permanent invariant: fail closed on load
 
     def initial_state(self):
         """{division: {"seeds": {1..5: club}, "amb": club}} for Season 1."""
@@ -96,6 +98,9 @@ def season_tables(tpl, state, season):
     sched = [dict(r, away=slot[a], home=slot[h], date=_moved(r["date"], days)) for a, h, r in tpl.games]
     tour = [dict(r, **{c: state[tpl.s1_ambassador_division[r[c]]]["amb"] for c in ("away_nominal", "home_nominal")},
                  date=_moved(r["date"], days)) for r in tpl.tour]
+    # Owner-confirmed permanent invariant (docs/SCHEDULE_INVARIANTS.md): no season's tables leave here unless they satisfy it, so an invalid
+    # schedule can never be played, committed or published. The check is pure: it draws no random numbers and changes nothing.
+    SI.enforce(season, teams, sched, calendar=C.season_weeks(FOUNDING_YEAR + season - 1), template_games=tpl.games)
     return teams, sched, tour
 
 
@@ -106,6 +111,8 @@ def _moved(iso, days):
 def write_tables(tpl, directory, teams, sched, tour, year=None):
     """Write a season's tables. With `year`, CALENDAR.csv is that year's calendar (the schedule's dates are that year's); without it the
     Season 1 calendar is copied, which is only right for Season 1's own dates."""
+    SI.enforce(1 if year is None else year - FOUNDING_YEAR + 1, teams, sched,          # refuse to write an invalid season's tables
+               calendar=_read(f"{tpl.dir}/CALENDAR.csv") if year is None else C.season_weeks(year), template_games=tpl.games)
     os.makedirs(directory, exist_ok=True)
     _write(f"{directory}/TEAMS.csv", teams, tpl.team_header)
     _write(f"{directory}/SCHEDULE.csv", sched, tpl.sched_header)
@@ -317,6 +324,7 @@ class SeasonRun:
             order = self.outcome["division_orders"][dv]
             nxt = standings.next_division_state(order, self.state[dv]["amb"])
             new_state[dv] = {"seeds": nxt["seeds"], "amb": nxt["ambassador"]}
+        SI.enforce_rollover(self.season, self.state, self.outcome["division_orders"], new_state)      # annual reseeding and ambassador replacement
         c = self.coronation
         result = {"season": self.season, "year": self.year, "teams": self.teams, "schedule": self.sched, "tour": self.tour,
                   "games": self.games, "outcome": self.outcome, "champions": self.champs, "playoff_log": self.playoff_log,

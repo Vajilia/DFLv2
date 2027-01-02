@@ -188,6 +188,24 @@ for _n, _ok, _d in _sv.phase_checks(sched, _vt):
     if not _n.startswith("ADVISORY"):
         check("SCHEDULE venues " + _n, _ok, _d)
 
+# owner-confirmed permanent invariant (docs/SCHEDULE_INVARIANTS.md): the opponent-seed matrix and the seeded structure, per franchise, by the independent
+# validator in src/dfl/schedule_invariants.py (fail closed: a missing module is a failure)
+import importlib.util as _iu
+_inv_path = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))), "src", "dfl", "schedule_invariants.py")
+if _os.path.exists(_inv_path):
+    _spec = _iu.spec_from_file_location("schedule_invariants", _inv_path)
+    _si = _iu.module_from_spec(_spec)
+    sys.modules["schedule_invariants"] = _si
+    _spec.loader.exec_module(_si)
+    _found = _si.check_season(SEASON, teams, sched, calendar=cal)
+    _fmt = lambda xs: "; ".join(_si.format_violation(x) for x in xs[:3]) + (f" (+{len(xs) - 3} more)" if len(xs) > 3 else "")
+    _m = [x for x in _found if x["rule"] == "seed-matrix"]
+    _o = [x for x in _found if x["rule"] != "seed-matrix"]
+    check("SCHEDULE per club opponent-seed matrix (owner-confirmed permanent invariant)", not _m, _fmt(_m))
+    check("SCHEDULE owner-confirmed structure per club: divisional, interconference, seeded non-divisional template, byes, rotation", not _o, _fmt(_o))
+else:
+    check("SCHEDULE per club opponent-seed matrix (owner-confirmed permanent invariant)", False, f"validator module missing: {_inv_path}")
+
 check("SCHEDULE weeks 1-14: all 40 clubs play", all(len({x for r in wk[w] for x in (r["away"], r["home"])}) == 40 for w in range(1, 15)))
 byes = {}
 for c in gm:

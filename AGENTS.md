@@ -35,6 +35,7 @@ These are the operational rules inside gates (a)-(c); they do not add gates. Rea
 - Engine changes after a league has started can change results already played. Pause a run rather than stop it, and do not deploy engine code during a run.
 - Do not reveal future results. Reports, logs and commits must not show a game, score or season outcome the viewer has not yet reached on the viewing clock.
 - Do not report exact simulated outcomes (win rates, title counts, exile rates, single results) for the club the owner follows. Report only: whether the mechanism is effective, broadly meets its objectives, whether the evidence is reliable, whether more testing is needed, and whether adoption is recommended.
+- The seeded scheduling system is an owner-confirmed permanent invariant (`docs/SCHEDULE_INVARIANTS.md`): every active club's opponent-seed matrix, the structural rules and the annual reseeding are validated for every generated season by `src/dfl/schedule_invariants.py`, which fails closed. Never weaken, bypass or re-record it (its tests, matrix or pinned digest) without the owner's explicit authorization in the chat.
 - Agents select among legal actions; they never manufacture results. The media layer reports events and never fabricates them.
 - Keep secrets out of prompts, commits, logs, issues and PRs. Never record a password, token or private key, or an address for a private host.
 - Do not confuse a proposal with an accepted decision.
