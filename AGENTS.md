@@ -7,7 +7,7 @@
 
 ## First five minutes
 1. Read `BRANCHES.md`, `README.md`, `docs/BUILD_STATUS.md` and `docs/PROJECT_STATE.md`.
-2. The design authority is `docs/spec/DFL_Design_Document_Ed8.62.md`. It takes priority over anything salvaged from DFL (v1).
+2. The design authority is `docs/spec/DFL_Design_Document_Ed8.63.md`. It takes priority over anything salvaged from DFL (v1).
 3. Check the branch, its head commit and what is deployed before relying on a status document. Status files are snapshots and can be stale.
 4. Read the code and tests for the part you touch. Do not assume a feature is missing because an old roadmap said so.
 5. Label observations **verified**, **untested** or **proposed**. When requirements conflict, decide, log it, and continue (see Standing authority).
